@@ -19,3 +19,11 @@ _Avoid_: daily summary, quick export row
 **Health Index**:
 The cloud query store built from raw S3 exports that the remote MCP server reads.
 _Avoid_: query DB, summary cache
+
+**Upload Inbox**:
+Where raw exports arrive from the phone. Short-lived: nothing may rely on a file staying there.
+_Avoid_: landing zone, staging, uploads folder
+
+**Raw Archive**:
+The permanent, unmodified copy of raw exports, from which the Health Index can always be rebuilt.
+_Avoid_: backup, history bucket
