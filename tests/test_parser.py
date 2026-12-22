@@ -7,6 +7,7 @@ import openpyxl
 import pytest
 import yaml
 
+from omni_pilot.macrofactor import MacroFactorError
 from omni_pilot.parser import (
     check_last_day,
     extract_unique_foods,
@@ -16,7 +17,17 @@ from omni_pilot.parser import (
     parse_daily_expenditure,
     parse_food_log,
 )
-from tests.helpers import FOOD_LOG_HEADERS, food_entry, food_row, write_food_log, write_strength_export
+from tests.helpers import (
+    FOOD_LOG_HEADERS,
+    QUICK_EXPORT_HEADERS,
+    WORKOUT_LOG_HEADERS,
+    food_entry,
+    food_row,
+    sheet,
+    write_food_log,
+    write_strength_export,
+    write_workbook,
+)
 
 
 class TestParseFoodLog:
@@ -123,8 +134,6 @@ class TestGenerateFoodMappings:
 
         mtime_after = os.path.getmtime(output_path)
         assert mtime_after == mtime_before
-
-
 
 
 def _write_export(path, quick_export: list[list] | None) -> str:
@@ -245,3 +254,60 @@ def test_food_names_in_exports_does_not_warn_about_quick_add(tmp_path, caplog):
 
     assert names == {"Apfel", "Quick Add"}
     assert caplog.records == []
+
+
+NEEDED = [
+    "Date", "Food Name", "Serving Qty", "Serving Weight (g)", "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)",
+]
+
+
+@pytest.mark.parametrize("column", NEEDED)
+def test_a_missing_needed_column_stops_the_run(tmp_path, column):
+    headers = [h if h != column else "Renamed" for h in FOOD_LOG_HEADERS]
+    path = write_food_log(tmp_path / "export.xlsx", [food_row("Test Porridge")], headers=headers)
+    with pytest.raises(MacroFactorError) as exc:
+        parse_food_log(path)
+    assert str(exc.value) == f'{path}: the Food Log sheet has no column "{column}" (renamed by MacroFactor?)'
+
+
+def test_other_missing_columns_count_as_empty(tmp_path):
+    headers = [h for h in FOOD_LOG_HEADERS if h not in ("Time", "Serving Size", "Fiber (g)")]
+    row = {"Date": "2026-01-05", "Food Name": "Test Porridge", "Serving Qty": 2, "Serving Weight (g)": 150}
+    [entry] = parse_food_log(write_workbook(tmp_path / "e.xlsx", {"Food Log": sheet(headers, row)}))
+    assert (entry["time"], entry["serving_size"], entry["fiber_g"]) == ("", "", None)
+
+
+def test_columns_can_move(tmp_path):
+    row = dict(zip(FOOD_LOG_HEADERS, food_row("Test Porridge", fiber=3.0)))
+    usual = write_workbook(tmp_path / "a.xlsx", {"Food Log": sheet(FOOD_LOG_HEADERS, row)})
+    moved = write_workbook(tmp_path / "b.xlsx", {"Food Log": sheet(FOOD_LOG_HEADERS[::-1], row)})
+    assert parse_food_log(moved) == parse_food_log(usual) != []
+
+
+def test_an_odd_strength_sheet_does_not_stop_reading_food(tmp_path):
+    path = write_workbook(tmp_path / "e.xlsx", {
+        "Food Log": [FOOD_LOG_HEADERS, food_row("Test Porridge")],
+        "Workout Log": sheet(WORKOUT_LOG_HEADERS, {"Date": "2026-01-05", "Reps": "many"}),
+    })
+    assert len(parse_food_log(path)) == 1
+
+
+def test_several_missing_needed_columns_are_all_named(tmp_path):
+    headers = [h for h in FOOD_LOG_HEADERS if h not in ("Serving Qty", "Protein (g)")]
+    path = write_workbook(tmp_path / "e.xlsx", {"Food Log": sheet(headers, {"Food Name": "Test Porridge"})})
+    with pytest.raises(MacroFactorError) as exc:
+        parse_food_log(path)
+    assert str(exc.value) == (
+        f'{path}: the Food Log sheet has no columns "Serving Qty", "Protein (g)" (renamed by MacroFactor?)'
+    )
+
+
+@pytest.mark.parametrize("sheet_name, headers, column, parse", [
+    ("Food Log", FOOD_LOG_HEADERS, "Serving Qty", parse_food_log),
+    ("Quick Export", QUICK_EXPORT_HEADERS, "Expenditure", parse_daily_expenditure),
+])
+def test_an_unusable_cell_is_named_with_the_file(tmp_path, sheet_name, headers, column, parse):
+    path = write_workbook(tmp_path / "e.xlsx", {sheet_name: sheet(headers, {"Date": "2026-01-05", column: "many"})})
+    with pytest.raises(MacroFactorError) as exc:
+        parse(path)
+    assert str(exc.value) == f'{path}: {sheet_name}, row 2: "{column}" is not a number'

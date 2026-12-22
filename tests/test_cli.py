@@ -896,6 +896,19 @@ class TestCLIAnalyzeS3:
         assert not (tmp_path / "reports" / "latest.html").exists()
         assert self.puts(fake) == []
 
+    def test_analyze_renamed_column_stops_before_report_and_upload(self, mocker, tmp_path, capsys):
+        headers = ["Energy (kcal)" if h == "Calories (kcal)" else h for h in FOOD_LOG_HEADERS]
+        self.export = write_food_log(tmp_path / "renamed.xlsx", [food_row("Apple")], headers=headers)
+        fake = self.fake()
+        mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, tmp_path, s3=self.FULL_S3, html=True)
+        assert exc.value.code == 1
+        assert 'has no column "Calories (kcal)"' in capsys.readouterr().out
+        self.mock_report.assert_not_called()
+        self.mock_html.assert_not_called()
+        assert self.puts(fake) == []
+
     def test_analyze_pulls_before_reading_custom_foods(self, mocker, tmp_path, capsys):
         fake = self.fake(**{"custom_foods.yaml": (CAPRESE_RECIPE.encode(), '"rec-1"')})
         mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
@@ -1100,6 +1113,17 @@ class TestCLIUpdateMapping:
         assert code == 0
         assert '"Haferflocken": "cereals, oats, dry" (set)' in capsys.readouterr().out
         assert stored_mappings(str(self.db), str(self.mappings)) == {"Haferflocken": "cereals, oats, dry"}
+
+    def test_an_export_with_a_renamed_column_exits_1(self, mocker, tmp_path, capsys):
+        headers = ["Energy (kcal)" if h == "Calories (kcal)" else h for h in FOOD_LOG_HEADERS]
+        (tmp_path / "data").mkdir()
+        write_food_log(tmp_path / "data" / "export.xlsx", [food_row("Haferflocken")], headers=headers)
+
+        code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry")
+
+        assert code == 1
+        assert 'has no column "Calories (kcal)"' in capsys.readouterr().out
+        assert not self.mappings.exists()
 
     def test_does_not_read_exports_when_the_database_knows_the_food(self, mocker, tmp_path):
         self.write_db()
