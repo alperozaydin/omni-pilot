@@ -23,3 +23,9 @@ Put `PROTO_MCP_HOST`, `PROTO_MCP_ZONE_NAME` and `PROTO_MCP_ZONE_ID` in `.env.loc
 - **Antigravity:** runs calls one after another; `agy -p` asks for no approval, with or without `readOnlyHint`; a wrong
   token shows as "Unauthorized".
 - **Replacing the function behind the domain:** no client change; 2 of 60 calls got a 500 during the swap.
+- **claude.ai (web, iPhone, Watch):** all work with the fixed token. First answer after a pause: 1.7 s at the gateway;
+  other requests under 0.1 s. The Watch speaks MCP 2025-11-25, web and iPhone 2026-07-28, so the server needs both.
+  With "Always allow" set in the connector's settings, no device asked. A connector added on the web also appears in
+  Claude Code by itself.
+
+The stack, its tokens and the certificate's DNS record were deleted on 22 Dec 2026.
