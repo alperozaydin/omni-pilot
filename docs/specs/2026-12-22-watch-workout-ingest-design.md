@@ -86,6 +86,8 @@ The function picks the job from the event:
 
 - It lists `archive/workouts/` and adds each file to an empty index, then writes it under the same condition as above.
 - A file that can't be indexed doesn't stop the others. It is logged by its key and left out.
+- An S3 error stops the rebuild, and the old index stays. Otherwise a short network problem would write an index with holes.
+- A file whose `workout.id` doesn't match its key counts as one that can't be indexed. Otherwise two files could fight over one row.
 - **By command:** the result has the number of indexed files and the keys that failed.
 - **Because of a changed schema:** the run fails only if the file it was started for failed.
 - A changed schema is noticed at the next file or command, not at the deploy. After such a deploy, run `make rebuild-index`.
@@ -103,14 +105,15 @@ Everything in the file except `series`, `routes` and `conventions`. Only the tab
 | `watch_workout_steps` | one row per entry of `activities`: position, type, start, end, duration; JSON for statistics, zones, events, metadata |
 
 - **Local date:** the day of `workout.start` in the file's own offset.
-- **Zone number:** index in the file + 1.
+- **Zone number:** index in the file + 1, also inside the steps' JSON.
+- **Distance:** the first distance type with a total above zero, in the order the watch app uses for its file names.
 - **Steps:** every workout has at least one `activities` entry, so one row doesn't mean an interval run. The tools decide (BAR-147).
 - **No time of indexing** is stored. Two indexes built from the same archive then have the same rows and can be compared directly.
 
 ### 5.4 Reading values
 
 - Required: `workout.id`, `exportedAt` and `workout.start`. Anything else may be missing and becomes `NULL`, never zero.
-- The app writes unusable numbers as the texts `NaN`, `Infinity` and `-Infinity`. In a number column they become `NULL`.
+- The app writes unusable numbers as the texts `NaN`, `Infinity` and `-Infinity`. They become `NULL` in a column and `null` inside JSON.
 - Any other wrong type is an error that names the field, never its value. The file then isn't indexed.
 - **Humidity above 100 is divided by 100** in both places: `weather.humidityPercent` and `metadata.HKWeatherHumidity`. The archived file stays as it is.
 
