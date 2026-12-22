@@ -60,7 +60,7 @@ It takes the file's bytes, because the backend gets bytes from S3 and the name n
 - **A row without any value is skipped.** Every other row is kept, even if its food or exercise name is empty.
 - **Dates are ISO text** (`2026-01-05`), whether the cell holds text or a real date.
 - **A missing sheet, or one without a header row, means no data** and is not reported as a problem. Its list is empty (`program` is `None`).
-- **Text where a number belongs, or a date that is none, is an error** that names the sheet and the column. The reader never guesses and never turns such a cell into `None` silently.
+- **Text where a number belongs, or a date that is none, is an error** that names the sheet, row and column. The reader never guesses and never turns such a cell into `None` silently. The message never repeats the cell's value, because in the cloud it ends up in logs.
 - **A file that can't be opened** raises openpyxl's own error, as today.
 
 ### 3.2 Reporting changed columns
@@ -94,7 +94,7 @@ Field names carry their unit, as `FoodEntry` does (`calories_kcal`, `weight_kg`)
 - Rows belong to one session when date, workout name and duration are all equal. Sessions and sets keep the order of the file. This matters: Workout Links (BAR-144) pair sessions by their order.
 - The superset suffix is split off: `Test Row ∈ SS1` becomes exercise `Test Row`, superset `SS1`, raw name `Test Row ∈ SS1`. Without a suffix, superset is `None`.
 - Set type is MacroFactor's own text. What counts as a Working Set is for the backend to decide.
-- Base weight, duration and both distances are empty in every export seen so far. They are read anyway.
+- Base weight, a set's duration and both distances are empty in every export seen so far. They are read anyway. The duration's header has no unit, so its value is kept as the cell has it.
 
 **Muscle group.** One record per date and muscle group, joining both muscle-group sheets. The name comes from the header without its unit (`Chest (sets)` → `Chest`). A value only one sheet has leaves the other `None`.
 
