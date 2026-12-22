@@ -11,6 +11,8 @@ from typing import TypedDict
 import openpyxl
 import yaml
 
+from omni_pilot.macrofactor import is_placeholder_weight as is_placeholder_weight
+
 logger = logging.getLogger(__name__)
 
 
@@ -45,14 +47,6 @@ class LastDayCheck(TypedDict):
 # Full days in the exports so far reached at least 79%; the partly logged last
 # days 47% and 52% (a lunch-time export), which a cutoff of half let through.
 PARTIAL_DAY_SHARE = 0.7
-
-# Meals logged from a photo get a serving weight of 100 g whatever their size,
-# while their macros are right for the whole meal. Such an entry gives itself
-# away when its protein, fat and carbs weigh more than the entry, which no food
-# can; the margin absorbs whole-gram rounding.
-PLACEHOLDER_SERVING_G = 100.0
-PLACEHOLDER_MACRO_MARGIN = 1.05
-
 
 FOOD_LOG_SHEET = "Food Log"
 
@@ -134,16 +128,6 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
 
     wb.close()
     return entries
-
-
-def is_placeholder_weight(
-    serving_weight_g: float, total_weight_g: float, protein_g: float, fat_g: float, carbs_g: float,
-) -> bool:
-    """Whether an entry's weight is MacroFactor's 100 g placeholder for a photo-logged meal."""
-    return (
-        serving_weight_g == PLACEHOLDER_SERVING_G
-        and protein_g + fat_g + carbs_g > PLACEHOLDER_MACRO_MARGIN * total_weight_g
-    )
 
 
 def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:

@@ -1,0 +1,288 @@
+"""Read MacroFactor's xlsx exports: the only reader, for the app and the cloud backend.
+
+Columns are found by name. An empty cell is None, never zero. Columns that are
+missing or that the reader doesn't know are reported by name, and everything else
+is still read. This module needs only openpyxl and imports nothing from the app.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import date
+from io import BytesIO
+from typing import BinaryIO, TypedDict
+
+import openpyxl
+from openpyxl.workbook import Workbook
+
+FOOD_LOG_SHEET = "Food Log"
+QUICK_EXPORT_SHEET = "Quick Export"
+WORKOUT_LOG_SHEET = "Workout Log"
+MUSCLE_SETS_SHEET = "Muscle Groups - Sets"
+MUSCLE_VOLUME_SHEET = "Muscle Groups - Volume"
+PROGRAM_SHEET = "Active Program"
+
+_KNOWN_SHEETS = {
+    FOOD_LOG_SHEET, QUICK_EXPORT_SHEET, WORKOUT_LOG_SHEET, MUSCLE_SETS_SHEET, MUSCLE_VOLUME_SHEET, PROGRAM_SHEET,
+}
+
+# Known, so that a change is noticed, but not read (except the Food Log's fiber).
+_NUTRIENT_COLUMNS = (
+    "Alcohol (g)", "B12, Cobalamin (mcg)", "B1, Thiamine (mg)", "B2, Riboflavin (mg)", "B3, Niacin (mg)",
+    "B5, Pantothenic Acid (mg)", "B6, Pyridoxine (mg)", "Caffeine (mg)", "Calcium (mg)", "Cholesterol (mg)",
+    "Choline (mg)", "Copper (mg)", "Cysteine (g)", "Monounsaturated Fat (g)", "Polyunsaturated Fat (g)",
+    "Saturated Fat (g)", "Trans Fat (g)", "Fiber (g)", "Folate (mcg)", "Histidine (g)", "Iron (mg)",
+    "Isoleucine (g)", "Leucine (g)", "Lysine (g)", "Magnesium (mg)", "Manganese (mg)", "Methionine (g)",
+    "Omega-3 ALA (g)", "Omega-3 DHA (g)", "Omega-3 EPA (g)", "Omega-3 (g)", "Omega-6 (g)", "Phenylalanine (g)",
+    "Phosphorus (mg)", "Potassium (mg)", "Selenium (mcg)", "Sodium (mg)", "Starch (g)", "Sugars (g)",
+    "Sugars Added (g)", "Threonine (g)", "Tryptophan (g)", "Tyrosine (g)", "Valine (g)", "Vitamin A (mcg)",
+    "Vitamin C (mg)", "Vitamin D (mcg)", "Vitamin E (mg)", "Vitamin K (mcg)", "Water (g)", "Zinc (mg)",
+)
+
+# Every column MacroFactor writes in the sheets that are plain tables.
+_KNOWN_COLUMNS: dict[str, tuple[str, ...]] = {
+    FOOD_LOG_SHEET: (
+        "Date", "Time", "Food Name", "Serving Size", "Serving Qty", "Serving Weight (g)",
+        "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)", *_NUTRIENT_COLUMNS,
+    ),
+    QUICK_EXPORT_SHEET: (
+        "Date", "Expenditure", "Trend Weight (kg)", "Weight (kg)", "Calories (kcal)", "Protein (g)", "Fat (g)",
+        "Carbs (g)", "Target Calories (kcal)", "Target Protein (g)", "Target Fat (g)", "Target Carbs (g)", "Steps",
+        *_NUTRIENT_COLUMNS,
+    ),
+}
+
+# Meals logged from a photo get a serving weight of 100 g whatever their size,
+# while their macros are right for the whole meal. Such an entry gives itself
+# away when its protein, fat and carbs weigh more than the entry, which no food
+# can; the margin absorbs whole-gram rounding.
+PLACEHOLDER_SERVING_G = 100.0
+PLACEHOLDER_MACRO_MARGIN = 1.05
+
+
+class MacroFactorError(ValueError):
+    """An export can't be used as it is. The message never repeats a cell's value: it may end up in a log."""
+
+
+class NutritionDay(TypedDict):
+    """A day's row in "Quick Export"."""
+
+    date: str | None
+    expenditure_kcal: float | None
+    trend_weight_kg: float | None
+    weight_kg: float | None
+    calories_kcal: float | None
+    protein_g: float | None
+    fat_g: float | None
+    carbs_g: float | None
+    target_calories_kcal: float | None
+    target_protein_g: float | None
+    target_fat_g: float | None
+    target_carbs_g: float | None
+    steps: float | None
+
+
+class FoodRow(TypedDict):
+    """A row in "Food Log"."""
+
+    date: str | None
+    time: str | None
+    food_name: str | None
+    serving_size: str | None
+    serving_qty: float | None
+    serving_weight_g: float | None
+    total_weight_g: float | None
+    calories_kcal: float | None
+    protein_g: float | None
+    fat_g: float | None
+    carbs_g: float | None
+    fiber_g: float | None
+    # total_weight_g is a placeholder, not what was eaten (see is_placeholder_weight).
+    weight_is_placeholder: bool
+
+
+@dataclass
+class MacroFactorExport:
+    """All that an export holds. A missing sheet leaves its part empty and is not a problem."""
+
+    days: list[NutritionDay] = field(default_factory=list)
+    foods: list[FoodRow] = field(default_factory=list)
+    sessions: list = field(default_factory=list)
+    muscle_groups: list = field(default_factory=list)
+    program: None = None
+    # By sheet; only sheets with a change are listed. A renamed column is in both.
+    missing_columns: dict[str, list[str]] = field(default_factory=dict)
+    unknown_columns: dict[str, list[str]] = field(default_factory=dict)
+    unknown_sheets: list[str] = field(default_factory=list)
+
+
+def read_export(file_bytes: bytes) -> MacroFactorExport:
+    """Read every sheet of an export."""
+    export = MacroFactorExport()
+    with _open(BytesIO(file_bytes)) as wb:
+        export.unknown_sheets = [name for name in wb.sheetnames if name not in _KNOWN_SHEETS]
+        tables = {name: _read_table(wb, name) for name in _KNOWN_COLUMNS}
+    for name, table in tables.items():
+        if table.missing:
+            export.missing_columns[name] = table.missing
+        if table.unknown:
+            export.unknown_columns[name] = table.unknown
+    export.days = _days(tables[QUICK_EXPORT_SHEET])
+    export.foods = _foods(tables[FOOD_LOG_SHEET])
+    return export
+
+
+def read_food_log(file: str | BinaryIO) -> tuple[list[FoodRow], list[str]]:
+    """Read only the "Food Log" sheet: its rows and the known columns it lacks."""
+    with _open(file) as wb:
+        table = _read_table(wb, FOOD_LOG_SHEET)
+    return _foods(table), table.missing
+
+
+def read_quick_export(file: str | BinaryIO) -> list[NutritionDay]:
+    """Read only the "Quick Export" sheet."""
+    with _open(file) as wb:
+        table = _read_table(wb, QUICK_EXPORT_SHEET)
+    return _days(table)
+
+
+def is_placeholder_weight(
+    serving_weight_g: float, total_weight_g: float, protein_g: float, fat_g: float, carbs_g: float,
+) -> bool:
+    """Whether an entry's weight is MacroFactor's 100 g placeholder for a photo-logged meal."""
+    return (
+        serving_weight_g == PLACEHOLDER_SERVING_G
+        and protein_g + fat_g + carbs_g > PLACEHOLDER_MACRO_MARGIN * total_weight_g
+    )
+
+
+@contextmanager
+def _open(file: str | BinaryIO) -> Iterator[Workbook]:
+    wb = openpyxl.load_workbook(file, read_only=True)
+    try:
+        yield wb
+    finally:
+        wb.close()
+
+
+def _is_blank(cell: object) -> bool:
+    return cell is None or (isinstance(cell, str) and not cell.strip())
+
+
+@dataclass
+class _Row:
+    """A row that holds at least one value, with its cells by column name."""
+
+    sheet: str
+    row_number: int
+    cells: dict[str, object]
+
+    def text(self, column: str) -> str | None:
+        cell = self.cells.get(column)
+        return None if _is_blank(cell) else str(cell)
+
+    def name(self, column: str) -> str | None:
+        text = self.text(column)
+        return text.strip() if text is not None else None
+
+    def number(self, column: str) -> float | None:
+        cell = self.cells.get(column)
+        if _is_blank(cell):
+            return None
+        try:
+            return float(cell)
+        except (TypeError, ValueError):
+            raise self._error(column, "a number") from None
+
+    def date(self, column: str) -> str | None:
+        cell = self.cells.get(column)
+        if _is_blank(cell):
+            return None
+        # A date cell's text starts with its ISO date too.
+        try:
+            return date.fromisoformat(str(cell).strip()[:10]).isoformat()
+        except ValueError:
+            raise self._error(column, "a date") from None
+
+    def _error(self, column: str, expected: str) -> MacroFactorError:
+        return MacroFactorError(f'{self.sheet}, row {self.row_number}: "{column}" is not {expected}')
+
+
+@dataclass
+class _Table:
+    rows: list[_Row] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)
+
+
+def _read_table(wb: Workbook, sheet: str) -> _Table:
+    """A sheet with one header row. Without the sheet or its headers there is no data and nothing to report."""
+    if sheet not in wb.sheetnames:
+        return _Table()
+    rows = wb[sheet].iter_rows(values_only=True)
+    columns: dict[str, int] = {}
+    for index, cell in enumerate(next(rows, ())):
+        if not _is_blank(cell):
+            columns.setdefault(str(cell).strip(), index)
+    if not columns:
+        return _Table()
+    known = _KNOWN_COLUMNS[sheet]
+    return _Table(
+        rows=[
+            _Row(sheet, number, {name: row[index] for name, index in columns.items() if index < len(row)})
+            for number, row in enumerate(rows, start=2)
+            if not all(_is_blank(cell) for cell in row)
+        ],
+        missing=[name for name in known if name not in columns],
+        unknown=[name for name in columns if name not in known],
+    )
+
+
+def _days(table: _Table) -> list[NutritionDay]:
+    return [
+        NutritionDay(
+            date=row.date("Date"),
+            expenditure_kcal=row.number("Expenditure"),
+            trend_weight_kg=row.number("Trend Weight (kg)"),
+            weight_kg=row.number("Weight (kg)"),
+            calories_kcal=row.number("Calories (kcal)"),
+            protein_g=row.number("Protein (g)"),
+            fat_g=row.number("Fat (g)"),
+            carbs_g=row.number("Carbs (g)"),
+            target_calories_kcal=row.number("Target Calories (kcal)"),
+            target_protein_g=row.number("Target Protein (g)"),
+            target_fat_g=row.number("Target Fat (g)"),
+            target_carbs_g=row.number("Target Carbs (g)"),
+            steps=row.number("Steps"),
+        )
+        for row in table.rows
+    ]
+
+
+def _foods(table: _Table) -> list[FoodRow]:
+    return [_food(row) for row in table.rows]
+
+
+def _food(row: _Row) -> FoodRow:
+    serving_qty = row.number("Serving Qty")
+    serving_weight_g = row.number("Serving Weight (g)")
+    total_weight_g = None if serving_qty is None or serving_weight_g is None else serving_qty * serving_weight_g
+    protein_g, fat_g, carbs_g = row.number("Protein (g)"), row.number("Fat (g)"), row.number("Carbs (g)")
+    return FoodRow(
+        date=row.date("Date"),
+        time=row.text("Time"),
+        food_name=row.name("Food Name"),
+        serving_size=row.text("Serving Size"),
+        serving_qty=serving_qty,
+        serving_weight_g=serving_weight_g,
+        total_weight_g=total_weight_g,
+        calories_kcal=row.number("Calories (kcal)"),
+        protein_g=protein_g,
+        fat_g=fat_g,
+        carbs_g=carbs_g,
+        fiber_g=row.number("Fiber (g)"),
+        weight_is_placeholder=is_placeholder_weight(
+            serving_weight_g or 0.0, total_weight_g or 0.0, protein_g or 0.0, fat_g or 0.0, carbs_g or 0.0,
+        ),
+    )

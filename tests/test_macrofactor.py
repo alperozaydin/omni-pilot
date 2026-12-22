@@ -1,0 +1,134 @@
+"""The MacroFactor reader and the names of exports, with made-up workbooks."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+import pytest
+
+from omni_pilot.macrofactor import MacroFactorError, read_export
+from tests.helpers import FOOD_LOG_HEADERS, QUICK_EXPORT_HEADERS, sheet, write_workbook
+
+FOOD = {
+    "Date": "2026-01-05", "Time": "08:00", "Food Name": "Test Porridge", "Serving Size": "bowl",
+    "Serving Qty": 2.0, "Serving Weight (g)": 150.0, "Calories (kcal)": 320.0, "Fat (g)": 6.0,
+    "Carbs (g)": 54.0, "Protein (g)": 12.0, "Fiber (g)": 8.0, "Iron (mg)": 3.0,
+}
+
+
+FOOD_RECORD = {
+    "date": "2026-01-05", "time": "08:00", "food_name": "Test Porridge", "serving_size": "bowl",
+    "serving_qty": 2.0, "serving_weight_g": 150.0, "total_weight_g": 300.0, "calories_kcal": 320.0,
+    "protein_g": 12.0, "fat_g": 6.0, "carbs_g": 54.0, "fiber_g": 8.0, "weight_is_placeholder": False,
+}
+
+
+@pytest.fixture
+def read(tmp_path):
+    """read({"Food Log": rows, …}) → the export read from a workbook with these sheets."""
+    return lambda sheets: read_export(Path(write_workbook(tmp_path / "export.xlsx", sheets)).read_bytes())
+
+
+def test_reads_a_food_row(read):
+    export = read({"Food Log": sheet(FOOD_LOG_HEADERS, FOOD)})
+    assert export.foods == [FOOD_RECORD]
+    assert (export.missing_columns, export.unknown_columns, export.unknown_sheets) == ({}, {}, [])
+
+
+def test_reads_a_day(read):
+    row = {"Date": datetime(2026, 1, 5), "Expenditure": 2400.0, "Trend Weight (kg)": 70.5, "Weight (kg)": 70.0,
+           "Calories (kcal)": 2200.0, "Protein (g)": 120.0, "Fat (g)": 70.0, "Carbs (g)": 260.0,
+           "Target Calories (kcal)": 2300.0, "Target Protein (g)": 130.0, "Target Fat (g)": 75.0,
+           "Target Carbs (g)": 270.0, "Steps": 9000.0}
+    [day] = read({"Quick Export": sheet(QUICK_EXPORT_HEADERS, row)}).days
+    assert day == {
+        "date": "2026-01-05", "expenditure_kcal": 2400.0, "trend_weight_kg": 70.5, "weight_kg": 70.0,
+        "calories_kcal": 2200.0, "protein_g": 120.0, "fat_g": 70.0, "carbs_g": 260.0,
+        "target_calories_kcal": 2300.0, "target_protein_g": 130.0, "target_fat_g": 75.0,
+        "target_carbs_g": 270.0, "steps": 9000.0,
+    }
+
+
+def test_empty_cells_stay_empty(read):
+    export = read({"Food Log": sheet(FOOD_LOG_HEADERS, {"Date": "2026-01-05", "Serving Qty": 2.0}),
+                   "Quick Export": sheet(QUICK_EXPORT_HEADERS, {"Date": datetime(2026, 1, 5)})})
+    [food], [day] = export.foods, export.days
+    assert {k: v for k, v in food.items() if v is not None} == {
+        "date": "2026-01-05", "serving_qty": 2.0, "weight_is_placeholder": False}   # kept without a name
+    assert {k: v for k, v in day.items() if v is not None} == {"date": "2026-01-05"}
+
+
+def test_a_logged_zero_stays_zero(read):
+    [food] = read({"Food Log": sheet(FOOD_LOG_HEADERS, {**FOOD, "Fiber (g)": 0.0})}).foods
+    assert food["fiber_g"] == 0.0
+
+
+def test_columns_can_move(read):
+    assert read({"Food Log": sheet(FOOD_LOG_HEADERS[::-1], FOOD)}).foods == [FOOD_RECORD]
+
+
+def test_a_renamed_column_is_reported_twice_and_the_rest_is_read(read):
+    headers = ["Energy (kcal)" if h == "Calories (kcal)" else h for h in FOOD_LOG_HEADERS]
+    row = {("Energy (kcal)" if k == "Calories (kcal)" else k): v for k, v in FOOD.items()}
+    export = read({"Food Log": sheet(headers, row)})
+    assert export.missing_columns == {"Food Log": ["Calories (kcal)"]}
+    assert export.unknown_columns == {"Food Log": ["Energy (kcal)"]}
+    assert export.foods == [{**FOOD_RECORD, "calories_kcal": None}]
+
+
+def test_a_missing_nutrient_column_is_reported_although_it_is_not_read(read):
+    headers = [h for h in QUICK_EXPORT_HEADERS if h != "Zinc (mg)"]
+    assert read({"Quick Export": sheet(headers)}).missing_columns == {"Quick Export": ["Zinc (mg)"]}
+
+
+def test_missing_and_blank_sheets_mean_no_data(read):
+    export = read({"Food Log": []})
+    assert (export.foods, export.days, export.missing_columns) == ([], [], {})
+
+
+def test_an_unknown_sheet_is_reported(read):
+    assert read({"Food Log": sheet(FOOD_LOG_HEADERS), "Sleep": [["Date"]]}).unknown_sheets == ["Sleep"]
+
+
+def test_rows_without_any_value_are_skipped(read):
+    rows = sheet(FOOD_LOG_HEADERS, {}, FOOD, {"Food Name": "  "})
+    assert read({"Food Log": rows}).foods == [FOOD_RECORD]
+
+
+def test_placeholder_weight_is_marked(read):
+    row = {**FOOD, "Serving Qty": 1.0, "Serving Weight (g)": 100.0, "Carbs (g)": 90.0, "Fat (g)": 30.0}
+    assert read({"Food Log": sheet(FOOD_LOG_HEADERS, row)}).foods[0]["weight_is_placeholder"] is True
+
+
+def test_text_in_a_number_cell_is_an_error_without_the_value(read):
+    with pytest.raises(MacroFactorError) as exc:
+        read({"Food Log": sheet(FOOD_LOG_HEADERS, FOOD, {**FOOD, "Calories (kcal)": "about 731"})})
+    assert str(exc.value) == 'Food Log, row 3: "Calories (kcal)" is not a number'
+    assert exc.value.__cause__ is None and exc.value.__suppress_context__
+
+
+def test_empty_header_cells_and_short_rows(read):
+    export = read({"Food Log": [[*FOOD_LOG_HEADERS, None, "  "], ["2026-01-05", "08:00", "Test Porridge"]]})
+    assert export.unknown_columns == {}
+    assert export.foods[0]["food_name"] == "Test Porridge" and export.foods[0]["calories_kcal"] is None
+
+
+@pytest.mark.parametrize("cell", ["2026-01-05", "2026-01-05 00:00:00", datetime(2026, 1, 5, 8), date(2026, 1, 5)])
+def test_every_kind_of_date_cell_gives_the_iso_date(read, cell):
+    export = read({"Food Log": sheet(FOOD_LOG_HEADERS, {**FOOD, "Date": cell}),
+                   "Quick Export": sheet(QUICK_EXPORT_HEADERS, {"Date": cell})})
+    assert export.foods[0]["date"] == export.days[0]["date"] == "2026-01-05"
+
+
+def test_text_that_is_no_date_is_an_error(read):
+    with pytest.raises(MacroFactorError, match='Quick Export, row 2: "Date" is not a date'):
+        read({"Quick Export": sheet(QUICK_EXPORT_HEADERS, {"Date": "yesterday"})})
+
+
+def test_importing_the_reader_does_not_load_requests():
+    code = "import sys, omni_pilot.macrofactor; sys.exit('requests' in sys.modules)"
+    src = Path(__file__).parent.parent / "src"
+    assert subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(src)}).returncode == 0
