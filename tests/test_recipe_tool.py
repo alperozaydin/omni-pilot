@@ -340,6 +340,21 @@ EGGS_ROW = ["2026-10-15", "08:00", "Boiled Eggs", "g", 100, 1, 155.0, 10.6, 1.1,
 EGGS_IMPOSSIBLE_ROW = ["2026-10-15", "08:00", "Boiled Eggs", "g", 100, 1, 1200.0, 100.0, 50.0, 50.0]
 
 
+@pytest.mark.parametrize("command", ["pending", "review", "flagged"])
+def test_a_strength_only_export_changes_nothing(ws, run, command):
+    """An export without a Food Log sheet in data/ must not stop the reviews (BAR-143)."""
+    from tests.helpers import write_strength_export
+
+    ws.add(EGGS, _entry("Risotto Alla Milanese", 168943, "Rice and vermicelli mix",
+                        confidence="weak", macro_distance=0.34))
+    _export(ws, EGGS_ROW)
+    before = run(command)
+    write_strength_export(ws.root / "data/strength.xlsx")
+
+    assert run(command) == before
+    assert before[0] == 0
+
+
 class TestPending:
     def test_lists_new_changed_weak_and_not_found_foods(self, ws, run):
         weak = _entry("Risotto Alla Milanese", 168943, "Rice and vermicelli mix",

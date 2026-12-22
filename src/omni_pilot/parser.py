@@ -54,6 +54,8 @@ PLACEHOLDER_SERVING_G = 100.0
 PLACEHOLDER_MACRO_MARGIN = 1.05
 
 
+FOOD_LOG_SHEET = "Food Log"
+
 # Column indices in the "Food Log" sheet (0-indexed)
 _COL_DATE = 0
 _COL_TIME = 1
@@ -68,13 +70,26 @@ _COL_PROTEIN = 9
 _COL_FIBER = 27
 
 
+def has_food_log(xlsx_path: str) -> bool:
+    """Whether a MacroFactor export has a "Food Log" sheet; a strength-only export has none."""
+    wb = openpyxl.load_workbook(xlsx_path, read_only=True)
+    try:
+        return FOOD_LOG_SHEET in wb.sheetnames
+    finally:
+        wb.close()
+
+
 def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
     """Parse the 'Food Log' sheet from a MacroFactor export.
 
     Returns a list of FoodEntry dicts. Skips rows with no food name.
+    An export without the sheet (strength data only) gives an empty list.
     """
     wb = openpyxl.load_workbook(xlsx_path, read_only=True)
-    ws = wb["Food Log"]
+    if FOOD_LOG_SHEET not in wb.sheetnames:
+        wb.close()
+        return []
+    ws = wb[FOOD_LOG_SHEET]
 
     entries: list[FoodEntry] = []
     for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):

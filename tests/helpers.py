@@ -69,6 +69,17 @@ def write_food_log(path, rows: list[list]) -> str:
     return str(path)
 
 
+def write_strength_export(path) -> str:
+    """Write a MacroFactor export with strength data only: no "Food Log" and no "Quick Export" sheet."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Workout Log"
+    ws.append(["Date", "Workout", "Exercise", "Set Type", "Weight (kg)", "Reps"])
+    ws.append(["2026-10-04", "Test Workout", "Test Squat", "Standard", 50, 8])
+    wb.save(path)
+    return str(path)
+
+
 def food_row(
     food_name: str, fiber: float | None = None, columns: int = 61, date: str = "2026-10-04"
 ) -> list:

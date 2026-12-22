@@ -156,7 +156,7 @@ def export_key(path: str) -> str | None:
     """S3 key for a MacroFactor export: its Food Log date range and a content hash.
 
     The same file always gets the same key, whatever it is called locally.
-    None when the Food Log has no entries.
+    None when the export has no Food Log entries.
     """
     logging.disable(logging.WARNING)  # the parser warns about every "Quick Add" row
     try:
