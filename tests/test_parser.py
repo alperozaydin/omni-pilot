@@ -16,7 +16,7 @@ from omni_pilot.parser import (
     parse_daily_expenditure,
     parse_food_log,
 )
-from tests.helpers import food_entry, food_row, write_food_log
+from tests.helpers import food_entry, food_row, write_food_log, write_strength_export
 
 
 class TestParseFoodLog:
@@ -48,6 +48,10 @@ class TestParseFoodLog:
         for entry in entries:
             assert entry["food_name"] is not None
             assert entry["food_name"] != ""
+
+    def test_export_without_food_log_sheet_has_no_entries(self, tmp_path):
+        """A strength-only export (BAR-143)."""
+        assert parse_food_log(write_strength_export(tmp_path / "strength.xlsx")) == []
 
 
 class TestParseLoggedFiber:

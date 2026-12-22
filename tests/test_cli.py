@@ -905,6 +905,22 @@ class TestCLIAnalyzeS3:
         assert "S3: export has no Food Log entries — not uploaded" in out
         assert "S3: database" in out
 
+    def test_analyze_export_without_food_log_sheet_stops_without_a_report(self, mocker, tmp_path, capsys):
+        """A strength-only export would read as every nutrient deficient (BAR-143)."""
+        from tests.helpers import write_strength_export
+
+        self.export = write_strength_export(tmp_path / "strength.xlsx")
+        fake = self.fake()
+        mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, tmp_path, s3=self.FULL_S3, html=True)
+        assert exc.value.code == 1
+        assert self.puts(fake) == []
+        self.mock_enrich.assert_not_called()
+        self.mock_report.assert_not_called()
+        self.mock_html.assert_not_called()
+        assert "has no Food Log sheet" in self.output(capsys)
+
     def test_analyze_export_upload_failure_pushes_no_data_file(self, mocker, tmp_path, capsys):
         from omni_pilot.s3 import S3Error
 

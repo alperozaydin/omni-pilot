@@ -33,6 +33,7 @@ from omni_pilot.parser import (
     check_last_day,
     extract_unique_foods,
     food_names_in_exports,
+    has_food_log,
     parse_daily_expenditure,
     parse_food_log,
 )
@@ -294,6 +295,10 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     # 1. Parse Excel Food Log
     print(f"Parsing {xlsx_path}...")
     entries = parse_food_log(xlsx_path)
+    if not entries and not has_food_log(xlsx_path):
+        # Every nutrient would read as deficient, from no data at all (BAR-143).
+        print(f"Error: {xlsx_path} has no Food Log sheet (a strength-only export?). No report written.")
+        sys.exit(1)
     print(f"  Found {len(entries)} food entries.")
     last_day = check_last_day(entries, parse_daily_expenditure(xlsx_path))
     if last_day and last_day["partial"]:

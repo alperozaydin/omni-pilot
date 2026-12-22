@@ -16,7 +16,7 @@ from omni_pilot.sync import (
     state_path,
     upload_export,
 )
-from tests.helpers import FakeS3Client, food_row, write_food_log
+from tests.helpers import FakeS3Client, food_row, write_food_log, write_strength_export
 
 
 def setup(tmp_path):
@@ -288,6 +288,15 @@ def test_same_file_same_key(tmp_path):
 
 def test_empty_export_has_no_key_and_is_not_uploaded(tmp_path):
     path = write_food_log(tmp_path / "empty.xlsx", [])
+    client = FakeS3Client()
+
+    assert export_key(path) is None
+    assert upload_export(client, path) is None
+    assert client.calls == []
+
+
+def test_strength_only_export_has_no_key_and_is_not_uploaded(tmp_path):
+    path = write_strength_export(tmp_path / "strength.xlsx")
     client = FakeS3Client()
 
     assert export_key(path) is None
