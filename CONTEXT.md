@@ -16,6 +16,22 @@ _Avoid_: lifting workout, MacroFactor workout
 The match between a Watch Workout and the Strength Session it recorded. Either side can be two records of the same day; both sides stay separate records.
 _Avoid_: merge, combined workout
 
+**Workout Entry**:
+One training as an answer shows it: a Watch Workout and a Strength Session joined by a Workout Link, or either one alone. It counts once in lists and totals.
+_Avoid_: training entry, activity, merged workout
+
+**Working Set**:
+Any set of a Strength Session that isn't a warm-up, including sets taken to failure. Only Working Sets count in strength figures.
+_Avoid_: hard set, real set
+
+**Estimated One-Rep Max (e1RM)**:
+The load one could lift once, estimated from a Working Set's load, reps and RIR. Given only for sets of at most 12 reps including RIR, and never for exercises done without load or with load added to body weight.
+_Avoid_: max, 1RM, PR
+
+**Zone 3+ Time**:
+The time a Watch Workout spent in heart rate zone 3 or above, with zones numbered 1 to 5 as in the Fitness app.
+_Avoid_: hard minutes, intensity minutes
+
 **Daily Nutrition Log**:
 One day's summary row from MacroFactor's `Quick Export` (calories, macros, expenditure, scale weight, trend weight, and targets).
 _Avoid_: daily summary, quick export row
