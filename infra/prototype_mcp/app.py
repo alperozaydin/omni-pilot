@@ -30,7 +30,7 @@ Tags.of(stack).add("purpose", "throwaway-prototype")
 
 function = lambda_.Function(
     stack,
-    "Server",
+    "ServerV2",  # renamed once, to test replacing the function behind the domain
     runtime=lambda_.Runtime.PYTHON_3_14,
     architecture=lambda_.Architecture.ARM_64,
     handler="handler.handler",
@@ -78,7 +78,7 @@ access_logs = logs.LogGroup(
 stage.node.default_child.access_log_settings = apigw.CfnStage.AccessLogSettingsProperty(
     destination_arn=access_logs.log_group_arn,
     format=(
-        '{"time":"$context.requestTime","method":"$context.httpMethod","path":"$context.path",'
+        '{"request_id":"$context.requestId","time":"$context.requestTime","method":"$context.httpMethod","path":"$context.path",'
         '"status":"$context.status","latency_ms":"$context.responseLatency",'
         '"integration_ms":"$context.integrationLatency","error":"$context.error.message",'
         '"user_agent":"$context.identity.userAgent"}'

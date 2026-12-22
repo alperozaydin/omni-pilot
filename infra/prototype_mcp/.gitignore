@@ -4,3 +4,4 @@ build/
 cdk.out/
 cdk.context.json
 results/
+results_*.txt
