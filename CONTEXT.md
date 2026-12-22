@@ -31,3 +31,7 @@ _Avoid_: landing zone, staging, uploads folder
 **Raw Archive**:
 The permanent, unmodified copy of raw exports, from which the Health Index can always be rebuilt.
 _Avoid_: backup, history bucket
+
+**Ingest Check**:
+The daily comparison of the Upload Inbox, the Raw Archive and the Health Index. It processes what is missing and tells the user what still needs them.
+_Avoid_: health check, monitor, reconciliation
