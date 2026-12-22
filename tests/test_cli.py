@@ -15,7 +15,17 @@ from omni_pilot.cli import main
 from omni_pilot.config import load_food_mappings
 from omni_pilot.enricher import MATCH_VERSION
 from omni_pilot.translator import stored_mappings
-from tests.helpers import enrichment, food_entry, food_row, write_example_export, write_food_log
+from tests.helpers import (
+    FOOD_LOG_HEADERS,
+    WORKOUT_LOG_HEADERS,
+    enrichment,
+    food_entry,
+    food_row,
+    sheet,
+    write_example_export,
+    write_food_log,
+    write_workbook,
+)
 
 CAPRESE_RECIPE = "caprese:\n  foods: [Salat Caprese]\n  ingredients:\n    - {fdc_id: 170457, amount: 1}\n"
 
@@ -24,6 +34,14 @@ CAPRESE_RECIPE = "caprese:\n  foods: [Salat Caprese]\n  ingredients:\n    - {fdc
 def _custom_foods_in_tmp(monkeypatch, tmp_path):
     """Point the default custom_foods path into tmp_path; it's absent unless a test writes it."""
     monkeypatch.setattr("omni_pilot.cli.DEFAULT_CUSTOM_FOODS", str(tmp_path / "custom_foods.yaml"))
+
+
+def write_odd_strength_export(path) -> str:
+    """Write an export with a good Food Log and text in a number cell of the Workout Log."""
+    return write_workbook(path, {
+        "Food Log": [FOOD_LOG_HEADERS, food_row("Apple")],
+        "Workout Log": sheet(WORKOUT_LOG_HEADERS, {"Date": "2026-01-05", "Reps": "many"}),
+    })
 
 
 class TestCLIHelp:
@@ -710,6 +728,31 @@ class TestCLIPullPush:
         self.run(mocker, *argv)
         assert "already in S3" in capsys.readouterr().out
 
+    def test_push_skips_an_export_without_dates_and_uploads_the_others(self, mocker, tmp_path, capsys):
+        from tests.helpers import FakeS3Client
+
+        fake = FakeS3Client()
+        mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
+        empty = write_food_log(tmp_path / "empty.xlsx", [])
+        self.run(mocker, "push", "--export", empty, self.export(tmp_path),
+                 "--settings", self.settings(tmp_path, self.FULL_S3))
+        assert f"{empty}: no dates, not uploaded" in capsys.readouterr().out
+        assert len([p for p in fake.puts if p["key"].startswith("exports/")]) == 1
+
+    def test_push_unreadable_cell_exits_1_and_pushes_nothing(self, mocker, tmp_path, capsys):
+        from tests.helpers import FakeS3Client
+
+        self.db.parent.mkdir()
+        self.db.write_text("{}")
+        fake = FakeS3Client()
+        mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, "push", "--export", write_odd_strength_export(tmp_path / "odd.xlsx"),
+                     "--settings", self.settings(tmp_path, self.FULL_S3))
+        assert exc.value.code == 1
+        assert '"Reps" is not a number' in capsys.readouterr().out
+        assert fake.puts == []
+
     def test_push_export_failure_pushes_no_data_file(self, mocker, tmp_path, capsys):
         from omni_pilot.s3 import S3Error
         from tests.helpers import FakeS3Client
@@ -906,7 +949,7 @@ class TestCLIAnalyzeS3:
         self.run(mocker, tmp_path, s3=self.FULL_S3)
         assert self.puts(fake) == ["food_db.json"]
         out = capsys.readouterr().out
-        assert "S3: export has no Food Log entries — not uploaded" in out
+        assert "S3: export has no dates — not uploaded" in out
         assert "S3: database" in out
 
     def test_analyze_export_without_food_log_sheet_stops_without_a_report(self, mocker, tmp_path, capsys):
@@ -924,6 +967,19 @@ class TestCLIAnalyzeS3:
         self.mock_report.assert_not_called()
         self.mock_html.assert_not_called()
         assert "has no Food Log sheet" in self.output(capsys)
+
+    def test_analyze_keeps_the_report_when_the_export_cannot_be_named(self, mocker, tmp_path, capsys):
+        self.export = write_odd_strength_export(tmp_path / "odd.xlsx")
+        fake = self.fake()
+        mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, tmp_path, s3=self.FULL_S3)
+        assert exc.value.code == 1
+        self.mock_report.assert_called_once()
+        out = self.output(capsys)
+        assert "Results were not saved to S3:" in out
+        assert "Run analyze again." in out
+        assert fake.puts == []
 
     def test_analyze_export_upload_failure_pushes_no_data_file(self, mocker, tmp_path, capsys):
         from omni_pilot.s3 import S3Error

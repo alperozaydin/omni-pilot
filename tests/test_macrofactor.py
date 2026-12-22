@@ -1,6 +1,7 @@
 """The MacroFactor reader and the names of exports, with made-up workbooks."""
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from omni_pilot.macrofactor import MacroFactorError, read_export
+from omni_pilot.macrofactor import MacroFactorError, export_key, read_export
 from tests.helpers import (
     FOOD_LOG_HEADERS,
     MUSCLE_GROUPS,
@@ -263,3 +264,40 @@ def test_an_unexpected_program_layout_does_not_stop_the_other_sheets(read):
     [block] = export.program["blocks"]
     assert block["name"] is None
     assert [e["exercise"] for e in block["cycles"][0]["days"][0]["exercises"]] == ["Test Row"]
+
+
+def key_of(tmp_path, sheets):
+    body = Path(write_workbook(tmp_path / "export.xlsx", sheets)).read_bytes()
+    return export_key(body, read_export(body)), hashlib.sha256(body).hexdigest()[:8]
+
+
+def foods_on(*dates):
+    return sheet(FOOD_LOG_HEADERS, *({**FOOD, "Date": d} for d in dates))
+
+
+DAYS = sheet(QUICK_EXPORT_HEADERS, {"Date": datetime(2026, 1, 1)}, {"Date": datetime(2026, 1, 9)})
+
+
+SETS = sheet(WORKOUT_LOG_HEADERS, set_row("Test Row", date="2026-01-12"))
+
+
+def test_named_by_the_food_dates_when_there_are_any(tmp_path):
+    foods = foods_on("2026-01-06", "2026-01-04", "2026-01-05")
+    key, digest = key_of(tmp_path, {"Food Log": foods, "Quick Export": DAYS, "Workout Log": SETS})
+    assert key == f"exports/2026-01-04_2026-01-06_{digest}.xlsx"
+
+
+@pytest.mark.parametrize("sheets, dates", [
+    ({"Food Log": foods_on(), "Quick Export": DAYS, "Workout Log": SETS}, "2026-01-01_2026-01-12"),
+    ({"Quick Export": DAYS}, "2026-01-01_2026-01-09"),
+    ({"Workout Log": SETS}, "2026-01-12_2026-01-12"),
+])
+
+
+def test_named_by_the_other_sheets_without_food(tmp_path, sheets, dates):
+    key, digest = key_of(tmp_path, sheets)
+    assert key == f"exports/{dates}_{digest}.xlsx"
+
+
+def test_no_name_without_a_date(tmp_path):
+    assert key_of(tmp_path, {"Food Log": foods_on(), "Active Program": [["Program: Test Plan"]]})[0] is None

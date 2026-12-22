@@ -5,18 +5,26 @@ import shutil
 
 import pytest
 
+from omni_pilot.macrofactor import MacroFactorError
 from omni_pilot.s3 import S3Error
 from omni_pilot.sync import (
     SyncError,
     data_files,
-    export_key,
     pull,
     pull_exports,
     push,
     state_path,
     upload_export,
 )
-from tests.helpers import FakeS3Client, food_row, write_food_log, write_strength_export
+from tests.helpers import (
+    WORKOUT_LOG_HEADERS,
+    FakeS3Client,
+    food_row,
+    sheet,
+    write_food_log,
+    write_strength_export,
+    write_workbook,
+)
 
 
 def setup(tmp_path):
@@ -271,36 +279,43 @@ def make_export(tmp_path, name="export.xlsx", dates=("2026-10-04", "2026-10-02",
     return write_food_log(tmp_path / name, rows)
 
 
-def test_export_key_uses_food_log_dates_and_hash(tmp_path):
-    key = export_key(make_export(tmp_path))
-
-    assert EXPORT_KEY.fullmatch(key)
-    assert key.startswith("exports/2026-10-02_2026-10-06_")
-
-
-def test_same_file_same_key(tmp_path):
+def test_same_file_is_uploaded_once_whatever_it_is_called(tmp_path):
     path = make_export(tmp_path)
     copy = tmp_path / "other name.xlsx"
     shutil.copy(path, copy)
+    client = FakeS3Client()
 
-    assert export_key(str(copy)) == export_key(path)
+    key, _ = upload_export(client, path)
+
+    assert key.startswith("exports/2026-10-02_2026-10-06_")
+    assert upload_export(client, str(copy)) == (key, False)
 
 
-def test_empty_export_has_no_key_and_is_not_uploaded(tmp_path):
+def test_export_without_dates_is_not_uploaded(tmp_path):
     path = write_food_log(tmp_path / "empty.xlsx", [])
     client = FakeS3Client()
 
-    assert export_key(path) is None
     assert upload_export(client, path) is None
     assert client.calls == []
 
 
-def test_strength_only_export_has_no_key_and_is_not_uploaded(tmp_path):
-    path = write_strength_export(tmp_path / "strength.xlsx")
+def test_strength_only_export_is_uploaded(tmp_path):
+    key, uploaded = upload_export(FakeS3Client(), write_strength_export(tmp_path / "strength.xlsx"))
+
+    assert uploaded is True
+    assert key.startswith("exports/2026-10-04_2026-10-04_")
+
+
+def test_export_with_an_unusable_cell_is_not_uploaded_and_named(tmp_path):
+    path = write_workbook(tmp_path / "odd.xlsx", {
+        "Workout Log": sheet(WORKOUT_LOG_HEADERS, {"Date": "2026-01-05", "Reps": "many"}),
+    })
     client = FakeS3Client()
 
-    assert export_key(path) is None
-    assert upload_export(client, path) is None
+    with pytest.raises(MacroFactorError) as exc:
+        upload_export(client, path)
+
+    assert str(exc.value) == f'{path}: Workout Log, row 2: "Reps" is not a number'
     assert client.calls == []
 
 

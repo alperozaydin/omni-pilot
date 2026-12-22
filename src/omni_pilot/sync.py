@@ -6,15 +6,13 @@ only what changed and only if S3 still holds the version that was pulled.
 
 import hashlib
 import json
-import logging
 import os
 import tempfile
 from typing import NamedTuple
 
-from omni_pilot.parser import parse_food_log
+from omni_pilot.macrofactor import EXPORTS_PREFIX, MacroFactorError, export_key, read_export
 from omni_pilot.s3 import S3Client, S3Error
 
-EXPORTS_PREFIX = "exports/"
 EXPORTS_DIR = "data"  # where pull_exports puts the exports, and where the tools read them
 
 
@@ -152,32 +150,16 @@ def push(client: S3Client, files: list[DataFile], state_file: str) -> list[str]:
     return uploaded
 
 
-def export_key(path: str) -> str | None:
-    """S3 key for a MacroFactor export: its Food Log date range and a content hash.
-
-    The same file always gets the same key, whatever it is called locally.
-    None when the export has no Food Log entries.
-    """
-    logging.disable(logging.WARNING)  # the parser warns about every "Quick Add" row
-    try:
-        entries = parse_food_log(path)
-    finally:
-        logging.disable(logging.NOTSET)
-    if not entries:
-        return None
-    dates = [e["date"][:10] for e in entries]
-    with open(path, "rb") as f:
-        digest = _sha256(f.read())[:8]
-    return f"{EXPORTS_PREFIX}{min(dates)}_{max(dates)}_{digest}.xlsx"
-
-
 def upload_export(client: S3Client, path: str) -> tuple[str, bool] | None:
-    """Upload an export unless S3 already holds it. Returns (key, uploaded), None if empty."""
-    key = export_key(path)
-    if key is None:
-        return None
+    """Upload an export unless S3 already holds it. Returns (key, uploaded), None if it has no dates."""
     with open(path, "rb") as f:
         body = f.read()
+    try:
+        key = export_key(body, read_export(body))
+    except MacroFactorError as e:
+        raise MacroFactorError(f"{path}: {e}") from e
+    if key is None:
+        return None
     try:
         client.put(key, body, if_none_match=True)
     except S3Error as e:

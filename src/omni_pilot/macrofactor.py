@@ -6,6 +6,7 @@ is still read. This module needs only openpyxl and imports nothing from the app.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -16,6 +17,8 @@ from typing import BinaryIO, TypedDict
 
 import openpyxl
 from openpyxl.workbook import Workbook
+
+EXPORTS_PREFIX = "exports/"  # where S3 keeps the exports
 
 FOOD_LOG_SHEET = "Food Log"
 QUICK_EXPORT_SHEET = "Quick Export"
@@ -246,6 +249,22 @@ def read_quick_export(file: str | BinaryIO) -> list[NutritionDay]:
     with _open(file) as wb:
         table = _read_table(wb, QUICK_EXPORT_SHEET)
     return _days(table)
+
+
+def export_key(file_bytes: bytes, export: MacroFactorExport) -> str | None:
+    """S3 key for an export: its first and last date and a hash of the file.
+
+    The dates are those of the logged food, or of the other sheets when there is none
+    (a strength-only export). The same file always gets the same key, whatever it is
+    called locally. None when no sheet has a date.
+    """
+    dates = [food["date"] for food in export.foods if food["food_name"] and food["date"]]
+    if not dates:
+        dates = [row["date"] for row in (*export.days, *export.sessions) if row["date"]]
+    if not dates:
+        return None
+    digest = hashlib.sha256(file_bytes).hexdigest()[:8]
+    return f"{EXPORTS_PREFIX}{min(dates)}_{max(dates)}_{digest}.xlsx"
 
 
 def is_placeholder_weight(
