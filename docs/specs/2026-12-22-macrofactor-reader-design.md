@@ -59,8 +59,8 @@ It takes the file's bytes, because the backend gets bytes from S3 and the name n
 - **An empty cell is `None`.** So is a column that is missing.
 - **A row without any value is skipped.** Every other row is kept, even if its food or exercise name is empty.
 - **Dates are ISO text** (`2026-01-05`), whether the cell holds text or a real date.
-- **A missing sheet, or one without a header row, means no data** and is not reported as a problem. Its list is empty (`program` is `None`).
-- **Text where a number belongs, or a date that is none, is an error** that names the sheet, row and column. The reader never guesses and never turns such a cell into `None` silently. The message never repeats the cell's value, because in the cloud it ends up in logs.
+- **A missing or empty sheet means no data** and is not reported as a problem. Its list is empty (`program` is `None`). A sheet whose first row is empty but that has values below it is reported as missing every column.
+- **Text where a number belongs, or a date that is none, is an error** that names the sheet, row and column. The texts `NaN` and `inf` are no numbers either. The reader never guesses and never turns such a cell into `None` silently. The message never repeats the cell's value, because in the cloud it ends up in logs.
 - **A file that can't be opened** raises openpyxl's own error, as today.
 
 ### 3.2 Reporting changed columns
@@ -136,7 +136,7 @@ It replaces `sync.export_key`. The `exports/` prefix moves with it.
 
 - `parse_food_log(path)`, `has_food_log(path)`, `parse_daily_expenditure(path)` and everything else keep their names, arguments and results. `recipe_tool.py` needs no change.
 - `parse_food_log` builds today's `FoodEntry` from the reader's food rows: same fields, same order, empty numbers as `0.0` (fiber stays `None`), rows without a food name skipped.
-- The two parse functions read only the sheet they need, so an oddity in a strength sheet can't stop `analyze` or the food review from reading food.
+- The two parse functions read only what they need: the `Food Log` rows with a food name, and date, expenditure and target calories from `Quick Export`. An oddity in any other cell can't stop `analyze` or the food review from reading food.
 - **A missing column the food entries depend on stops the run.** These are `Date`, `Food Name`, `Serving Qty`, `Serving Weight (g)`, `Calories (kcal)`, `Fat (g)`, `Carbs (g)` and `Protein (g)`. `parse_food_log` raises an error naming the file and the columns. `analyze` and `update-mapping` print it and exit with code 1, `analyze` before any report or upload. The food review and the custom-foods skill stop with the same error.
 - A missing `Time`, `Serving Size` or `Fiber (g)` column counts as empty cells, and so do missing `Quick Export` columns.
 

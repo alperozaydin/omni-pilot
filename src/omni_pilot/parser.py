@@ -11,7 +11,7 @@ from typing import TypedDict
 import openpyxl
 import yaml
 
-from omni_pilot.macrofactor import FOOD_LOG_SHEET, MacroFactorError, read_food_log, read_quick_export
+from omni_pilot.macrofactor import FOOD_LOG_SHEET, MacroFactorError, read_daily_expenditure, read_food_log
 from omni_pilot.macrofactor import is_placeholder_weight as is_placeholder_weight
 
 logger = logging.getLogger(__name__)
@@ -90,9 +90,7 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
             )
 
     entries: list[FoodEntry] = []
-    for row_number, row in enumerate(rows, start=2):
-        if not row["food_name"]:
-            continue
+    for row_number, row in rows.items():
         if row["food_name"] == "Quick Add":
             logger.warning(
                 "Row %d: 'Quick Add' entry skipped for micro analysis "
@@ -124,13 +122,7 @@ def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:
     a day with neither is left out. An export without the sheet gives an empty dict.
     """
     with _naming(xlsx_path):
-        days = read_quick_export(xlsx_path)
-    expenditure: dict[str, float] = {}
-    for day in days:
-        kcal = day["expenditure_kcal"] or day["target_calories_kcal"]
-        if day["date"] and kcal:
-            expenditure[day["date"]] = kcal
-    return expenditure
+        return read_daily_expenditure(xlsx_path)
 
 
 def check_last_day(entries: list[FoodEntry], daily_expenditure: dict[str, float]) -> LastDayCheck | None:

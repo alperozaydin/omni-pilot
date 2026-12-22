@@ -97,6 +97,17 @@ def test_missing_and_blank_sheets_mean_no_data(read):
     assert (export.foods, export.days, export.missing_columns) == ([], [], {})
 
 
+def test_values_below_an_empty_header_row_are_reported_not_passed_off_as_no_data(read):
+    export = read({
+        "Food Log": [[None], *sheet(FOOD_LOG_HEADERS, FOOD)],
+        "Active Program": [[None], ["Program: Test Plan"]],
+    })
+    assert (export.foods, export.program) == ([], None)
+    assert export.missing_columns == {
+        "Food Log": FOOD_LOG_HEADERS, "Active Program": ["Program", "Cycles", "Deload", "Color", "Icon"],
+    }
+
+
 def test_an_unknown_sheet_is_reported(read):
     assert read({"Food Log": sheet(FOOD_LOG_HEADERS), "Sleep": [["Date"]]}).unknown_sheets == ["Sleep"]
 
@@ -116,6 +127,12 @@ def test_text_in_a_number_cell_is_an_error_without_the_value(read):
         read({"Food Log": sheet(FOOD_LOG_HEADERS, FOOD, {**FOOD, "Calories (kcal)": "about 731"})})
     assert str(exc.value) == 'Food Log, row 3: "Calories (kcal)" is not a number'
     assert exc.value.__cause__ is None and exc.value.__suppress_context__
+
+
+@pytest.mark.parametrize("text", ["NaN", "inf"])
+def test_text_that_python_takes_for_a_number_is_an_error_too(read, text):
+    with pytest.raises(MacroFactorError, match='Food Log, row 2: "Serving Qty" is not a number'):
+        read({"Food Log": sheet(FOOD_LOG_HEADERS, {**FOOD, "Serving Qty": text})})
 
 
 def test_empty_header_cells_and_short_rows(read):
@@ -292,8 +309,6 @@ def test_named_by_the_food_dates_when_there_are_any(tmp_path):
     ({"Quick Export": DAYS}, "2026-01-01_2026-01-09"),
     ({"Workout Log": SETS}, "2026-01-12_2026-01-12"),
 ])
-
-
 def test_named_by_the_other_sheets_without_food(tmp_path, sheets, dates):
     key, digest = key_of(tmp_path, sheets)
     assert key == f"exports/{dates}_{digest}.xlsx"

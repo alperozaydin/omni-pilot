@@ -7,6 +7,7 @@ is still read. This module needs only openpyxl and imports nothing from the app.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -237,18 +238,33 @@ def read_export(file_bytes: bytes) -> MacroFactorExport:
     return export
 
 
-def read_food_log(file: str | BinaryIO) -> tuple[list[FoodRow], list[str]]:
-    """Read only the "Food Log" sheet: its rows and the known columns it lacks."""
+def read_food_log(file: str | BinaryIO) -> tuple[dict[int, FoodRow], list[str]]:
+    """Read only the logged food, by row number in the "Food Log" sheet, and the known columns the sheet lacks.
+
+    For the app: a row without a food name is left out unread, so an odd cell in it can't stop a run.
+    """
     with _open(file) as wb:
         table = _read_table(wb, FOOD_LOG_SHEET)
-    return _foods(table), table.missing
+    return {row.row_number: _food(row) for row in table.rows if row.name("Food Name")}, table.missing
 
 
-def read_quick_export(file: str | BinaryIO) -> list[NutritionDay]:
-    """Read only the "Quick Export" sheet."""
+def read_daily_expenditure(file: str | BinaryIO) -> dict[str, float]:
+    """Read only each day's expenditure from "Quick Export", or its target calories when it has none.
+
+    For the app: no other column is looked at, so an odd cell there can't stop a run.
+    """
     with _open(file) as wb:
         table = _read_table(wb, QUICK_EXPORT_SHEET)
-    return _days(table)
+    expenditure: dict[str, float] = {}
+    for row in table.rows:
+        try:
+            day = row.date("Date")
+        except MacroFactorError:
+            continue  # not a day, such as a row with averages
+        kcal = row.number("Expenditure") or row.number("Target Calories (kcal)")
+        if day and kcal:
+            expenditure[day] = kcal
+    return expenditure
 
 
 def export_key(file_bytes: bytes, export: MacroFactorExport) -> str | None:
@@ -296,6 +312,10 @@ def _is_blank(cell: object) -> bool:
     return cell is None or (isinstance(cell, str) and not cell.strip())
 
 
+def _any_value(rows: Iterable[tuple[object, ...]]) -> bool:
+    return any(not _is_blank(cell) for row in rows for cell in row)
+
+
 def _text(cell: object) -> str | None:
     return None if _is_blank(cell) else str(cell)
 
@@ -326,9 +346,12 @@ class _Row:
         if _is_blank(cell):
             return None
         try:
-            return float(cell)
+            number = float(cell)
         except (TypeError, ValueError):
             raise self._error(column, "a number") from None
+        if not math.isfinite(number):  # float() also takes the texts "NaN" and "inf"
+            raise self._error(column, "a number")
+        return number
 
     def number_or_text(self, column: str) -> str | float | None:
         return _number_or_text(self.cells.get(column))
@@ -356,7 +379,7 @@ class _Table:
 
 
 def _read_table(wb: Workbook, sheet: str) -> _Table:
-    """A sheet with one header row. Without the sheet or its headers there is no data and nothing to report."""
+    """A sheet with one header row. Without the sheet, or when it is empty, there is no data and nothing to report."""
     if sheet not in wb.sheetnames:
         return _Table()
     rows = wb[sheet].iter_rows(values_only=True)
@@ -364,9 +387,9 @@ def _read_table(wb: Workbook, sheet: str) -> _Table:
     for index, cell in enumerate(next(rows, ())):
         if not _is_blank(cell):
             columns.setdefault(str(cell).strip(), index)
-    if not columns:
-        return _Table()
     known = _KNOWN_COLUMNS[sheet]
+    if not columns:
+        return _Table(missing=list(known) if _any_value(rows) else [])
     return _Table(
         columns=list(columns),
         rows=[
@@ -487,7 +510,7 @@ def _read_program(wb: Workbook) -> tuple[Program | None, list[str], list[str]]:
             label, _, value = str(cell).partition(":")
             labels.setdefault(label.strip(), value.strip() or None)
     if not labels:
-        return None, [], []
+        return None, list(_PROGRAM_LABELS) if _any_value(rows) else [], []
     # Dicts as ordered sets: every cycle repeats its columns, and each name is reported once.
     missing = dict.fromkeys(label for label in _PROGRAM_LABELS if label not in labels)
     unknown = dict.fromkeys(label for label in labels if label not in _PROGRAM_LABELS)
