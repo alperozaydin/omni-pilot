@@ -15,7 +15,7 @@ from omni_pilot.cli import main
 from omni_pilot.config import load_food_mappings
 from omni_pilot.enricher import MATCH_VERSION
 from omni_pilot.translator import stored_mappings
-from tests.helpers import enrichment, food_entry, food_row, write_food_log
+from tests.helpers import enrichment, food_entry, food_row, write_example_export, write_food_log
 
 CAPRESE_RECIPE = "caprese:\n  foods: [Salat Caprese]\n  ingredients:\n    - {fdc_id: 170457, amount: 1}\n"
 
@@ -42,6 +42,10 @@ class TestCLIHelp:
 
 
 class TestCLIAnalyze:
+    @pytest.fixture(autouse=True)
+    def _export(self, tmp_path):
+        self.export = write_example_export(tmp_path / "example.xlsx")
+
     def test_analyze_missing_usda_key_exits(self, mocker, tmp_path):
         settings_path = str(tmp_path / "settings.yaml")
         with open(settings_path, "w") as f:
@@ -49,7 +53,7 @@ class TestCLIAnalyze:
 
         mocker.patch("sys.argv", [
             "omni_pilot", "analyze",
-            "data/MacroFactor-example.xlsx",
+            self.export,
             "--settings", settings_path,
         ])
 
@@ -86,7 +90,7 @@ class TestCLIAnalyze:
 
         mocker.patch("sys.argv", [
             "omni_pilot", "analyze",
-            "data/MacroFactor-example.xlsx",
+            self.export,
             "--settings", settings_path,
             "--ref-ranges", ref_ranges_path,
         ])
@@ -131,7 +135,7 @@ class TestCLIAnalyze:
 
         mocker.patch("sys.argv", [
             "omni_pilot", "analyze",
-            "data/MacroFactor-example.xlsx",
+            self.export,
             "--settings", settings_path,
             "--ref-ranges", ref_ranges_path,
             "--html",
@@ -173,7 +177,7 @@ class TestCLIAnalyze:
 
         mocker.patch("sys.argv", [
             "omni_pilot", "analyze",
-            "data/MacroFactor-example.xlsx",
+            self.export,
             "--settings", settings_path,
             "--ref-ranges", ref_ranges_path,
         ])
@@ -193,7 +197,7 @@ class TestCLIAnalyze:
         mock_report = mocker.patch("omni_pilot.cli.print_terminal_report")
         mock_html = mocker.patch("omni_pilot.cli.generate_html_report")
         mocker.patch("sys.argv", [
-            "omni_pilot", "analyze", "data/MacroFactor-example.xlsx",
+            "omni_pilot", "analyze", self.export,
             "--settings", settings_path, "--ref-ranges", ref_ranges_path, "--html",
         ])
 
@@ -219,7 +223,7 @@ class TestCLIAnalyze:
         mock_analyze = mocker.patch("omni_pilot.cli.analyze", return_value={})
         mock_report = mocker.patch("omni_pilot.cli.print_terminal_report")
         mocker.patch("sys.argv", [
-            "omni_pilot", "analyze", "data/MacroFactor-example.xlsx",
+            "omni_pilot", "analyze", self.export,
             "--settings", settings_path, "--ref-ranges", ref_ranges_path,
         ])
 
@@ -290,7 +294,7 @@ class TestCLIAnalyze:
 
         mocker.patch("sys.argv", [
             "omni_pilot", "analyze",
-            "data/MacroFactor-example.xlsx",
+            self.export,
             "--settings", str(settings_path),
             "--ref-ranges", str(ref_ranges_path),
         ])
@@ -330,7 +334,7 @@ class TestCLIAnalyze:
         # First run
         mocker.patch("sys.argv", [
             "omni_pilot", "analyze",
-            "data/MacroFactor-example.xlsx",
+            self.export,
             "--settings", settings_path,
             "--ref-ranges", ref_ranges_path,
         ])
@@ -368,7 +372,7 @@ class TestCLIAnalyze:
         mock_analyze = mocker.patch("omni_pilot.cli.analyze", return_value={})
         mocker.patch("omni_pilot.cli.print_terminal_report")
         mocker.patch("sys.argv", [
-            "omni_pilot", "analyze", "data/MacroFactor-example.xlsx",
+            "omni_pilot", "analyze", self.export,
             "--settings", settings_path, "--ref-ranges", ref_ranges_path,
         ])
         main()

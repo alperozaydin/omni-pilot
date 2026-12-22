@@ -8,26 +8,26 @@ from omni_pilot.analyzer import analyze
 from omni_pilot.config import load_reference_ranges
 from omni_pilot.parser import extract_unique_foods, parse_food_log
 from omni_pilot.reporter import generate_html_report, print_terminal_report
-from tests.helpers import enrichment
+from tests.helpers import enrichment, write_example_export
 
-XLSX_PATH = "data/MacroFactor-example.xlsx"
 REF_RANGES_PATH = "config/reference_ranges.yaml"
 
 
-@pytest.mark.skipif(
-    not os.path.exists(XLSX_PATH),
-    reason="MacroFactor xlsx not found",
-)
-class TestIntegration:
-    def test_parse_and_extract(self):
-        entries = parse_food_log(XLSX_PATH)
-        assert len(entries) == 223
-        foods = extract_unique_foods(entries)
-        assert len(foods) == 81
+@pytest.fixture
+def export(tmp_path):
+    return write_example_export(tmp_path / "example.xlsx")
 
-    def test_full_pipeline_with_mock_usda(self, tmp_path):
+
+class TestIntegration:
+    def test_parse_and_extract(self, export):
+        entries = parse_food_log(export)
+        assert len(entries) == 4
+        foods = extract_unique_foods(entries)
+        assert len(foods) == 3
+
+    def test_full_pipeline_with_mock_usda(self, export, tmp_path):
         """Full pipeline test with dummy micro data (no real API calls)."""
-        entries = parse_food_log(XLSX_PATH)
+        entries = parse_food_log(export)
         foods = extract_unique_foods(entries)
 
         # Create a simple enriched dict — map everything to a dummy micro profile

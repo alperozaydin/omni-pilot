@@ -16,38 +16,25 @@ from omni_pilot.parser import (
     parse_daily_expenditure,
     parse_food_log,
 )
-from tests.helpers import food_entry, food_row, write_food_log, write_strength_export
+from tests.helpers import FOOD_LOG_HEADERS, food_entry, food_row, write_food_log, write_strength_export
 
 
 class TestParseFoodLog:
-    def test_parses_real_xlsx(self):
-        """Integration test with the actual MacroFactor export."""
-        entries = parse_food_log("data/MacroFactor-example.xlsx")
-        assert len(entries) > 0
-        # Check first entry structure
-        entry = entries[0]
-        assert "date" in entry
-        assert "food_name" in entry
-        assert "serving_qty" in entry
-        assert "serving_weight_g" in entry
-        assert "total_weight_g" in entry
-        assert "calories_kcal" in entry
+    def test_food_entry_has_exactly_these_fields_and_values(self, tmp_path):
+        """The custom-foods skill compares whole entries, so nothing here may change."""
+        row = ["2026-01-05", "08:00", " Test Porridge ", "bowl", 2, 150, 320.0, 6.0, None, 12.0]
+        [entry] = parse_food_log(write_food_log(tmp_path / "export.xlsx", [row]))
+        assert list(entry.items()) == [
+            ("date", "2026-01-05"), ("time", "08:00"), ("food_name", "Test Porridge"), ("serving_size", "bowl"),
+            ("serving_qty", 2.0), ("serving_weight_g", 150.0), ("total_weight_g", 300.0), ("calories_kcal", 320.0),
+            ("protein_g", 12.0), ("fat_g", 6.0), ("carbs_g", 0.0), ("fiber_g", None),
+            ("weight_is_placeholder", False),
+        ]
 
-    def test_computes_total_weight(self):
-        entries = parse_food_log("data/MacroFactor-example.xlsx")
-        # Find "Boiled Eggs" entry: 3 servings × 56g = 168g
-        egg_entries = [e for e in entries if e["food_name"] == "Boiled Eggs"]
-        assert len(egg_entries) > 0
-        first_egg = egg_entries[0]
-        assert first_egg["total_weight_g"] == pytest.approx(
-            first_egg["serving_qty"] * first_egg["serving_weight_g"]
-        )
-
-    def test_skips_entries_with_no_food_name(self):
-        entries = parse_food_log("data/MacroFactor-example.xlsx")
-        for entry in entries:
-            assert entry["food_name"] is not None
-            assert entry["food_name"] != ""
+    def test_skips_entries_with_no_food_name(self, tmp_path):
+        rows = [food_row("Test Porridge"), food_row(None), food_row("  ")]
+        entries = parse_food_log(write_food_log(tmp_path / "export.xlsx", rows))
+        assert [e["food_name"] for e in entries] == ["Test Porridge"]
 
     def test_export_without_food_log_sheet_has_no_entries(self, tmp_path):
         """A strength-only export (BAR-143)."""
@@ -72,7 +59,8 @@ class TestParseLoggedFiber:
         assert parse_food_log(path)[0]["fiber_g"] == 0.0
 
     def test_export_without_fiber_column_has_no_logged_fiber(self, tmp_path):
-        path = write_food_log(tmp_path / "export.xlsx", [food_row("Reis", columns=10)])
+        rows = [food_row("Reis", columns=10)]
+        path = write_food_log(tmp_path / "export.xlsx", rows, headers=FOOD_LOG_HEADERS[:10])
 
         assert parse_food_log(path)[0]["fiber_g"] is None
 
@@ -171,11 +159,6 @@ class TestParseDailyExpenditure:
     def test_export_without_quick_export_sheet_has_no_expenditure(self, tmp_path):
         path = _write_export(tmp_path / "export.xlsx", None)
         assert parse_daily_expenditure(path) == {}
-
-    def test_reads_real_export(self):
-        expenditure = parse_daily_expenditure("data/MacroFactor-example.xlsx")
-        assert expenditure
-        assert all(kcal > 0 for kcal in expenditure.values())
 
 
 class TestPlaceholderWeight:
