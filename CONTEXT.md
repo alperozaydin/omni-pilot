@@ -12,6 +12,10 @@ _Avoid_: Apple Health activity, watch session
 A single lifting session logged in MacroFactor's `Workout Log` (exercises, sets, reps, load, and RIR).
 _Avoid_: lifting workout, MacroFactor workout
 
+**Workout Link**:
+The match between a Watch Workout and the Strength Session it recorded. Either side can be two records of the same day; both sides stay separate records.
+_Avoid_: merge, combined workout
+
 **Daily Nutrition Log**:
 One day's summary row from MacroFactor's `Quick Export` (calories, macros, expenditure, scale weight, trend weight, and targets).
 _Avoid_: daily summary, quick export row
