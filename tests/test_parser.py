@@ -7,6 +7,7 @@ import openpyxl
 import pytest
 import yaml
 
+from omni_pilot.macrofactor import MacroFactorError
 from omni_pilot.parser import (
     check_last_day,
     extract_unique_foods,
@@ -16,38 +17,35 @@ from omni_pilot.parser import (
     parse_daily_expenditure,
     parse_food_log,
 )
-from tests.helpers import food_entry, food_row, write_food_log, write_strength_export
+from tests.helpers import (
+    FOOD_LOG_HEADERS,
+    QUICK_EXPORT_HEADERS,
+    WORKOUT_LOG_HEADERS,
+    food_entry,
+    food_row,
+    sheet,
+    write_food_log,
+    write_strength_export,
+    write_workbook,
+)
 
 
 class TestParseFoodLog:
-    def test_parses_real_xlsx(self):
-        """Integration test with the actual MacroFactor export."""
-        entries = parse_food_log("data/MacroFactor-example.xlsx")
-        assert len(entries) > 0
-        # Check first entry structure
-        entry = entries[0]
-        assert "date" in entry
-        assert "food_name" in entry
-        assert "serving_qty" in entry
-        assert "serving_weight_g" in entry
-        assert "total_weight_g" in entry
-        assert "calories_kcal" in entry
+    def test_food_entry_has_exactly_these_fields_and_values(self, tmp_path):
+        """The custom-foods skill compares whole entries, so nothing here may change."""
+        row = ["2026-01-05", "08:00", " Test Porridge ", "bowl", 2, 150, 320.0, 6.0, None, 12.0]
+        [entry] = parse_food_log(write_food_log(tmp_path / "export.xlsx", [row]))
+        assert list(entry.items()) == [
+            ("date", "2026-01-05"), ("time", "08:00"), ("food_name", "Test Porridge"), ("serving_size", "bowl"),
+            ("serving_qty", 2.0), ("serving_weight_g", 150.0), ("total_weight_g", 300.0), ("calories_kcal", 320.0),
+            ("protein_g", 12.0), ("fat_g", 6.0), ("carbs_g", 0.0), ("fiber_g", None),
+            ("weight_is_placeholder", False),
+        ]
 
-    def test_computes_total_weight(self):
-        entries = parse_food_log("data/MacroFactor-example.xlsx")
-        # Find "Boiled Eggs" entry: 3 servings × 56g = 168g
-        egg_entries = [e for e in entries if e["food_name"] == "Boiled Eggs"]
-        assert len(egg_entries) > 0
-        first_egg = egg_entries[0]
-        assert first_egg["total_weight_g"] == pytest.approx(
-            first_egg["serving_qty"] * first_egg["serving_weight_g"]
-        )
-
-    def test_skips_entries_with_no_food_name(self):
-        entries = parse_food_log("data/MacroFactor-example.xlsx")
-        for entry in entries:
-            assert entry["food_name"] is not None
-            assert entry["food_name"] != ""
+    def test_skips_entries_with_no_food_name(self, tmp_path):
+        rows = [food_row("Test Porridge"), food_row(None), food_row("  ")]
+        entries = parse_food_log(write_food_log(tmp_path / "export.xlsx", rows))
+        assert [e["food_name"] for e in entries] == ["Test Porridge"]
 
     def test_export_without_food_log_sheet_has_no_entries(self, tmp_path):
         """A strength-only export (BAR-143)."""
@@ -72,7 +70,8 @@ class TestParseLoggedFiber:
         assert parse_food_log(path)[0]["fiber_g"] == 0.0
 
     def test_export_without_fiber_column_has_no_logged_fiber(self, tmp_path):
-        path = write_food_log(tmp_path / "export.xlsx", [food_row("Reis", columns=10)])
+        rows = [food_row("Reis", columns=10)]
+        path = write_food_log(tmp_path / "export.xlsx", rows, headers=FOOD_LOG_HEADERS[:10])
 
         assert parse_food_log(path)[0]["fiber_g"] is None
 
@@ -137,8 +136,6 @@ class TestGenerateFoodMappings:
         assert mtime_after == mtime_before
 
 
-
-
 def _write_export(path, quick_export: list[list] | None) -> str:
     """Write a Food Log sheet and, unless None, a "Quick Export" sheet with the given rows."""
     wb = openpyxl.Workbook()
@@ -171,11 +168,6 @@ class TestParseDailyExpenditure:
     def test_export_without_quick_export_sheet_has_no_expenditure(self, tmp_path):
         path = _write_export(tmp_path / "export.xlsx", None)
         assert parse_daily_expenditure(path) == {}
-
-    def test_reads_real_export(self):
-        expenditure = parse_daily_expenditure("data/MacroFactor-example.xlsx")
-        assert expenditure
-        assert all(kcal > 0 for kcal in expenditure.values())
 
 
 class TestPlaceholderWeight:
@@ -262,3 +254,89 @@ def test_food_names_in_exports_does_not_warn_about_quick_add(tmp_path, caplog):
 
     assert names == {"Apfel", "Quick Add"}
     assert caplog.records == []
+
+
+NEEDED = [
+    "Date", "Food Name", "Serving Qty", "Serving Weight (g)", "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)",
+]
+
+
+@pytest.mark.parametrize("column", NEEDED)
+def test_a_missing_needed_column_stops_the_run(tmp_path, column):
+    headers = [h if h != column else "Renamed" for h in FOOD_LOG_HEADERS]
+    path = write_food_log(tmp_path / "export.xlsx", [food_row("Test Porridge")], headers=headers)
+    with pytest.raises(MacroFactorError) as exc:
+        parse_food_log(path)
+    assert str(exc.value) == f'{path}: the Food Log sheet has no column "{column}" (renamed by MacroFactor?)'
+
+
+def test_other_missing_columns_count_as_empty(tmp_path):
+    headers = [h for h in FOOD_LOG_HEADERS if h not in ("Time", "Serving Size", "Fiber (g)")]
+    row = {"Date": "2026-01-05", "Food Name": "Test Porridge", "Serving Qty": 2, "Serving Weight (g)": 150}
+    [entry] = parse_food_log(write_workbook(tmp_path / "e.xlsx", {"Food Log": sheet(headers, row)}))
+    assert (entry["time"], entry["serving_size"], entry["fiber_g"]) == ("", "", None)
+
+
+def test_columns_can_move(tmp_path):
+    row = dict(zip(FOOD_LOG_HEADERS, food_row("Test Porridge", fiber=3.0)))
+    usual = write_workbook(tmp_path / "a.xlsx", {"Food Log": sheet(FOOD_LOG_HEADERS, row)})
+    moved = write_workbook(tmp_path / "b.xlsx", {"Food Log": sheet(FOOD_LOG_HEADERS[::-1], row)})
+    assert parse_food_log(moved) == parse_food_log(usual) != []
+
+
+def test_an_odd_strength_sheet_does_not_stop_reading_food(tmp_path):
+    path = write_workbook(tmp_path / "e.xlsx", {
+        "Food Log": [FOOD_LOG_HEADERS, food_row("Test Porridge")],
+        "Workout Log": sheet(WORKOUT_LOG_HEADERS, {"Date": "2026-01-05", "Reps": "many"}),
+    })
+    assert len(parse_food_log(path)) == 1
+
+
+def test_several_missing_needed_columns_are_all_named(tmp_path):
+    headers = [h for h in FOOD_LOG_HEADERS if h not in ("Serving Qty", "Protein (g)")]
+    path = write_workbook(tmp_path / "e.xlsx", {"Food Log": sheet(headers, {"Food Name": "Test Porridge"})})
+    with pytest.raises(MacroFactorError) as exc:
+        parse_food_log(path)
+    assert str(exc.value) == (
+        f'{path}: the Food Log sheet has no columns "Serving Qty", "Protein (g)" (renamed by MacroFactor?)'
+    )
+
+
+@pytest.mark.parametrize("sheet_name, headers, row, column, parse", [
+    ("Food Log", FOOD_LOG_HEADERS, {"Food Name": "Test Porridge", "Serving Qty": "many"}, "Serving Qty",
+     parse_food_log),
+    ("Quick Export", QUICK_EXPORT_HEADERS, {"Date": "2026-01-05", "Expenditure": "many"}, "Expenditure",
+     parse_daily_expenditure),
+])
+def test_an_unusable_cell_is_named_with_the_file(tmp_path, sheet_name, headers, row, column, parse):
+    path = write_workbook(tmp_path / "e.xlsx", {sheet_name: sheet(headers, row)})
+    with pytest.raises(MacroFactorError) as exc:
+        parse(path)
+    assert str(exc.value) == f'{path}: {sheet_name}, row 2: "{column}" is not a number'
+
+
+def test_rows_without_a_food_never_stop_reading_food(tmp_path):
+    rows = sheet(FOOD_LOG_HEADERS, {"Date": "Total", "Calories (kcal)": "-"})
+    path = write_workbook(tmp_path / "e.xlsx", {"Food Log": [*rows, food_row("Test Porridge")]})
+    assert [e["food_name"] for e in parse_food_log(path)] == ["Test Porridge"]
+
+
+def test_only_date_expenditure_and_target_matter_in_quick_export(tmp_path):
+    path = write_workbook(tmp_path / "e.xlsx", {"Quick Export": sheet(
+        QUICK_EXPORT_HEADERS,
+        {"Date": "2026-01-05", "Expenditure": 2500, "Steps": "n/a"},
+        {"Date": "Average", "Expenditure": 2400},
+    )})
+    assert parse_daily_expenditure(path) == {"2026-01-05": 2500.0}
+
+
+def test_quick_add_warning_names_the_row_in_the_sheet(tmp_path, caplog):
+    rows = [food_row("Test Porridge"), [None], food_row(None), food_row("Quick Add")]
+    parse_food_log(write_food_log(tmp_path / "e.xlsx", rows))
+    assert [r.getMessage()[:7] for r in caplog.records] == ["Row 5: "]
+
+
+def test_a_food_log_with_an_empty_header_row_stops_the_run(tmp_path):
+    path = write_workbook(tmp_path / "e.xlsx", {"Food Log": [[None], FOOD_LOG_HEADERS, food_row("Test Porridge")]})
+    with pytest.raises(MacroFactorError, match='the Food Log sheet has no columns "Date", "Food Name"'):
+        parse_food_log(path)

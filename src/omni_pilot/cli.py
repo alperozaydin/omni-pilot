@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 from datetime import date
+from typing import NoReturn
 
 from rich.console import Console
 from rich.text import Text
@@ -27,6 +28,7 @@ from omni_pilot.config import (
 )
 from omni_pilot.custom_foods import CustomFoodsError, load_custom_foods
 from omni_pilot.enricher import count_outdated_matches, enrich_all_foods
+from omni_pilot.macrofactor import EXPORTS_PREFIX, MacroFactorError
 from omni_pilot.matcher import estimate_weights, logged_macros_for_matching
 from omni_pilot.net import prefer_ipv4_connections
 from omni_pilot.parser import (
@@ -41,7 +43,6 @@ from omni_pilot.reporter import generate_html_report, print_terminal_report
 from omni_pilot.s3 import S3Client, S3Error
 from omni_pilot.sync import (
     EXPORTS_DIR,
-    EXPORTS_PREFIX,
     DataFile,
     SyncError,
     data_files,
@@ -122,7 +123,7 @@ def cmd_push(args: argparse.Namespace) -> None:
         for path in args.export or []:
             result = upload_export(client, path)
             if result is None:
-                print(f"  {path}: no food entries, not uploaded")
+                print(f"  {path}: no dates, not uploaded")
                 continue
             key, uploaded = result
             print(f"  {key}: {'uploaded' if uploaded else 'already in S3'}")
@@ -297,8 +298,8 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     entries = parse_food_log(xlsx_path)
     if not entries and not has_food_log(xlsx_path):
         # Every nutrient would read as deficient, from no data at all (BAR-143).
-        print(f"Error: {xlsx_path} has no Food Log sheet (a strength-only export?). No report written.")
-        sys.exit(1)
+        _save_strength_only(s3[0] if s3 is not None else None, xlsx_path)
+        return
     print(f"  Found {len(entries)} food entries.")
     last_day = check_last_day(entries, parse_daily_expenditure(xlsx_path))
     if last_day and last_day["partial"]:
@@ -377,6 +378,35 @@ def cmd_analyze(args: argparse.Namespace) -> None:
         _save_to_s3(*s3, xlsx_path)
 
 
+def _save_strength_only(client: S3Client | None, xlsx_path: str) -> None:
+    """Upload an export without a Food Log; exit code 1 when there is no S3 to keep it or no date to name it by.
+
+    No data file is pushed, because the run changed none.
+    """
+    problem = f"{xlsx_path} has no Food Log sheet (a strength-only export?)"
+    try:
+        export = upload_export(client, xlsx_path) if client is not None else None
+    except (S3Error, MacroFactorError) as e:
+        _exit_not_saved(e)
+    if export is None:
+        print(f"Error: {problem}. No report written.")
+        sys.exit(1)
+    print(f"{problem}, so no report was written.")
+    print(f"S3: {_export_note(*export)}")
+
+
+def _export_note(key: str, uploaded: bool) -> str:
+    name = key.removeprefix(EXPORTS_PREFIX)
+    return f"uploaded export {name}" if uploaded else f"export {name} already in S3"
+
+
+def _exit_not_saved(error: Exception) -> NoReturn:
+    message = str(error) if str(error).endswith((".", "?")) else f"{error}."
+    # A Text, so brackets in the message are not read as Rich markup.
+    Console().print(Text(f"Results were not saved to S3: {message} Run analyze again.", style="red"))
+    sys.exit(1)
+
+
 def _save_to_s3(client: S3Client, files: list[DataFile], state_file: str, xlsx_path: str) -> None:
     """Upload the analysed export, then the data files that changed; a failure ends with exit code 1.
 
@@ -386,19 +416,14 @@ def _save_to_s3(client: S3Client, files: list[DataFile], state_file: str, xlsx_p
     try:
         export = upload_export(client, xlsx_path)
         if export is None:
-            print("S3: export has no Food Log entries — not uploaded")
+            print("S3: export has no dates — not uploaded")
         labels = push(client, files, state_file)
-    except (S3Error, SyncError) as e:
-        message = str(e) if str(e).endswith((".", "?")) else f"{e}."
-        # A Text, so brackets in the message are not read as Rich markup.
-        Console().print(Text(f"Results were not saved to S3: {message} Run analyze again.", style="red"))
-        sys.exit(1)
+    except (S3Error, SyncError, MacroFactorError) as e:
+        _exit_not_saved(e)
 
     notes = []
     if export is not None:
-        key, uploaded = export
-        name = key.removeprefix(EXPORTS_PREFIX)
-        notes.append(f"uploaded export {name}" if uploaded else f"export {name} already in S3")
+        notes.append(_export_note(*export))
     if labels:
         notes.append(", ".join(labels))
     if labels or (export is not None and export[1]):
@@ -468,14 +493,18 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if args.command == "analyze":
-        cmd_analyze(args)
-    elif args.command == "pull":
-        cmd_pull(args)
-    elif args.command == "push":
-        cmd_push(args)
-    elif args.command == "update-mapping":
-        cmd_update_mapping(args)
+    try:
+        if args.command == "analyze":
+            cmd_analyze(args)
+        elif args.command == "pull":
+            cmd_pull(args)
+        elif args.command == "push":
+            cmd_push(args)
+        elif args.command == "update-mapping":
+            cmd_update_mapping(args)
+    except MacroFactorError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

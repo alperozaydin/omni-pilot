@@ -2,11 +2,44 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 
 import openpyxl
 
 from omni_pilot.enricher import CustomFoodMatch, EnrichmentResult, LowConfidenceMatch
 from omni_pilot.matcher import UsdaMacros
+
+# The header rows MacroFactor writes, spelled out here and not imported from
+# the reader: a typo in its lists must fail a test.
+NUTRIENT_HEADERS = [
+    "Alcohol (g)", "B12, Cobalamin (mcg)", "B1, Thiamine (mg)", "B2, Riboflavin (mg)", "B3, Niacin (mg)",
+    "B5, Pantothenic Acid (mg)", "B6, Pyridoxine (mg)", "Caffeine (mg)", "Calcium (mg)", "Cholesterol (mg)",
+    "Choline (mg)", "Copper (mg)", "Cysteine (g)", "Monounsaturated Fat (g)", "Polyunsaturated Fat (g)",
+    "Saturated Fat (g)", "Trans Fat (g)", "Fiber (g)", "Folate (mcg)", "Histidine (g)", "Iron (mg)",
+    "Isoleucine (g)", "Leucine (g)", "Lysine (g)", "Magnesium (mg)", "Manganese (mg)", "Methionine (g)",
+    "Omega-3 ALA (g)", "Omega-3 DHA (g)", "Omega-3 EPA (g)", "Omega-3 (g)", "Omega-6 (g)", "Phenylalanine (g)",
+    "Phosphorus (mg)", "Potassium (mg)", "Selenium (mcg)", "Sodium (mg)", "Starch (g)", "Sugars (g)",
+    "Sugars Added (g)", "Threonine (g)", "Tryptophan (g)", "Tyrosine (g)", "Valine (g)", "Vitamin A (mcg)",
+    "Vitamin C (mg)", "Vitamin D (mcg)", "Vitamin E (mg)", "Vitamin K (mcg)", "Water (g)", "Zinc (mg)",
+]
+FOOD_LOG_HEADERS = [
+    "Date", "Time", "Food Name", "Serving Size", "Serving Qty", "Serving Weight (g)",
+    "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)", *NUTRIENT_HEADERS,
+]
+QUICK_EXPORT_HEADERS = [
+    "Date", "Expenditure", "Trend Weight (kg)", "Weight (kg)", "Calories (kcal)", "Protein (g)", "Fat (g)",
+    "Carbs (g)", "Target Calories (kcal)", "Target Protein (g)", "Target Fat (g)", "Target Carbs (g)", "Steps",
+    *NUTRIENT_HEADERS,
+]
+WORKOUT_LOG_HEADERS = [
+    "Date", "Workout Duration", "Workout", "Exercise", "Exercise Base Weight (kg)", "Set Type", "Weight (kg)",
+    "Reps", "RIR", "Duration", "Distance short (m)", "Distance long (km)",
+]
+MUSCLE_GROUPS = [
+    "Chest", "Quads", "Upper Back", "Glutes", "Lats", "Hamstrings", "Biceps", "Triceps", "Front Delts",
+    "Side Delts", "Lower Back", "Abs", "Calves", "Upper Traps", "Rear Delts", "Forearms", "Obliques",
+    "Abductors", "Adductors", "Neck", "Tibialis", "Serratus",
+]
 
 
 def enrichment(
@@ -57,31 +90,60 @@ def food_entry(
     }
 
 
-def write_food_log(path, rows: list[list]) -> str:
-    """Write a "Food Log" sheet in MacroFactor's column layout, one list per food row."""
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Food Log"
-    ws.append(["Date", "Time", "Food Name"])
+def sheet(headers: list[str], *rows: dict[str, object]) -> list[list]:
+    """A sheet's rows: the headers, then one row per dict of cells by header (None where it has none)."""
     for row in rows:
-        ws.append(row)
+        for header in row:
+            if header not in headers:
+                raise KeyError(header)
+    return [list(headers), *([row.get(header) for header in headers] for row in rows)]
+
+
+def write_workbook(path, sheets: dict[str, list[list]]) -> str:
+    """Write a workbook with the given sheets, in the given order."""
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for name, rows in sheets.items():
+        ws = wb.create_sheet(name)
+        for row in rows:
+            ws.append(row)
     wb.save(path)
     return str(path)
+
+
+def write_food_log(path, rows: list[list], headers: list[str] = FOOD_LOG_HEADERS) -> str:
+    """Write a "Food Log" sheet in MacroFactor's column layout, one list per food row."""
+    return write_workbook(path, {"Food Log": [headers, *rows]})
 
 
 def write_strength_export(path) -> str:
     """Write a MacroFactor export with strength data only: no "Food Log" and no "Quick Export" sheet."""
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Workout Log"
-    ws.append(["Date", "Workout", "Exercise", "Set Type", "Weight (kg)", "Reps"])
-    ws.append(["2026-10-04", "Test Workout", "Test Squat", "Standard", 50, 8])
-    wb.save(path)
-    return str(path)
+    return write_workbook(path, {"Workout Log": sheet(WORKOUT_LOG_HEADERS, {
+        "Date": "2026-10-04", "Workout Duration": 3000.0, "Workout": "Test Workout", "Exercise": "Test Squat",
+        "Set Type": "Standard Set", "Weight (kg)": 50, "Reps": 8, "RIR": 2.0,
+    })})
+
+
+def write_example_export(path) -> str:
+    """Write a small export of two fully logged days: four food entries, three foods."""
+    return write_workbook(path, {
+        "Quick Export": sheet(
+            QUICK_EXPORT_HEADERS,
+            {"Date": datetime(2026, 8, 1), "Expenditure": 500.0},
+            {"Date": datetime(2026, 8, 2), "Expenditure": 500.0},
+        ),
+        "Food Log": [
+            FOOD_LOG_HEADERS,
+            ["2026-08-01", "08:00", "Boiled Eggs", "egg", 3, 56, 260.0, 17.8, 1.8, 21.2],
+            ["2026-08-01", "13:00", "Rice, Cooked", "g", 200, 1, 260.0, 0.6, 56.0, 5.4],
+            ["2026-08-02", "08:00", "Boiled Eggs", "egg", 2, 56, 174.0, 11.9, 1.2, 14.1],
+            ["2026-08-02", "20:00", "Quick Add", "serving", 1, 0, 300.0, 10.0, 40.0, 12.0],
+        ],
+    })
 
 
 def food_row(
-    food_name: str, fiber: float | None = None, columns: int = 61, date: str = "2026-10-04"
+    food_name: str | None, fiber: float | None = None, columns: int = 61, date: str = "2026-10-04"
 ) -> list:
     """A food row as wide as a real export, with the fiber cell set (None leaves it empty)."""
     row = [date, "12:00", food_name, "g", 100, 1, 50.0, 1.0, 10.0, 2.0] + [None] * (columns - 10)

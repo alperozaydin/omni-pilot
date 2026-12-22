@@ -1,15 +1,18 @@
-"""Parse MacroFactor xlsx exports."""
+"""What the app needs from a MacroFactor xlsx export, on top of the shared reader (macrofactor.py)."""
 from __future__ import annotations
 
 import logging
 import os
 from collections import defaultdict
-from collections.abc import Iterable
-from datetime import date, datetime
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from typing import TypedDict
 
 import openpyxl
 import yaml
+
+from omni_pilot.macrofactor import FOOD_LOG_SHEET, MacroFactorError, read_daily_expenditure, read_food_log
+from omni_pilot.macrofactor import is_placeholder_weight as is_placeholder_weight
 
 logger = logging.getLogger(__name__)
 
@@ -46,28 +49,19 @@ class LastDayCheck(TypedDict):
 # days 47% and 52% (a lunch-time export), which a cutoff of half let through.
 PARTIAL_DAY_SHARE = 0.7
 
-# Meals logged from a photo get a serving weight of 100 g whatever their size,
-# while their macros are right for the whole meal. Such an entry gives itself
-# away when its protein, fat and carbs weigh more than the entry, which no food
-# can; the margin absorbs whole-gram rounding.
-PLACEHOLDER_SERVING_G = 100.0
-PLACEHOLDER_MACRO_MARGIN = 1.05
+# "Food Log" columns the analysis can't do without. Any other missing column counts as empty.
+_NEEDED_COLUMNS = (
+    "Date", "Food Name", "Serving Qty", "Serving Weight (g)", "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)",
+)
 
 
-FOOD_LOG_SHEET = "Food Log"
-
-# Column indices in the "Food Log" sheet (0-indexed)
-_COL_DATE = 0
-_COL_TIME = 1
-_COL_FOOD_NAME = 2
-_COL_SERVING_SIZE = 3
-_COL_SERVING_QTY = 4
-_COL_SERVING_WEIGHT_G = 5
-_COL_CALORIES = 6
-_COL_FAT = 7
-_COL_CARBS = 8
-_COL_PROTEIN = 9
-_COL_FIBER = 27
+@contextmanager
+def _naming(xlsx_path: str) -> Iterator[None]:
+    """Put the export's path in front of the reader's error message."""
+    try:
+        yield
+    except MacroFactorError as e:
+        raise MacroFactorError(f"{xlsx_path}: {e}") from e
 
 
 def has_food_log(xlsx_path: str) -> bool:
@@ -84,66 +78,41 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
 
     Returns a list of FoodEntry dicts. Skips rows with no food name.
     An export without the sheet (strength data only) gives an empty list.
+    Raises MacroFactorError when a column the analysis needs is missing.
     """
-    wb = openpyxl.load_workbook(xlsx_path, read_only=True)
-    if FOOD_LOG_SHEET not in wb.sheetnames:
-        wb.close()
-        return []
-    ws = wb[FOOD_LOG_SHEET]
+    with _naming(xlsx_path):
+        rows, missing = read_food_log(xlsx_path)
+        needed = [f'"{column}"' for column in missing if column in _NEEDED_COLUMNS]
+        if needed:
+            columns = "column" if len(needed) == 1 else "columns"
+            raise MacroFactorError(
+                f"the {FOOD_LOG_SHEET} sheet has no {columns} {', '.join(needed)} (renamed by MacroFactor?)"
+            )
 
     entries: list[FoodEntry] = []
-    for row_idx, row in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
-        food_name = row[_COL_FOOD_NAME]
-        if food_name is None or str(food_name).strip() == "":
-            continue
-
-        food_name = str(food_name).strip()
-        serving_qty = float(row[_COL_SERVING_QTY] or 0)
-        serving_weight_g = float(row[_COL_SERVING_WEIGHT_G] or 0)
-        total_weight_g = serving_qty * serving_weight_g
-        logged_fiber = row[_COL_FIBER] if len(row) > _COL_FIBER else None
-
-        if food_name == "Quick Add":
+    for row_number, row in rows.items():
+        if row["food_name"] == "Quick Add":
             logger.warning(
                 "Row %d: 'Quick Add' entry skipped for micro analysis "
                 "(no food name to look up).",
-                row_idx,
+                row_number,
             )
-
-        calories_kcal = float(row[_COL_CALORIES] or 0)
-        protein_g = float(row[_COL_PROTEIN] or 0)
-        fat_g = float(row[_COL_FAT] or 0)
-        carbs_g = float(row[_COL_CARBS] or 0)
         entries.append(FoodEntry(
-            date=str(row[_COL_DATE] or ""),
-            time=str(row[_COL_TIME] or ""),
-            food_name=food_name,
-            serving_size=str(row[_COL_SERVING_SIZE] or ""),
-            serving_qty=serving_qty,
-            serving_weight_g=serving_weight_g,
-            total_weight_g=total_weight_g,
-            calories_kcal=calories_kcal,
-            protein_g=protein_g,
-            fat_g=fat_g,
-            carbs_g=carbs_g,
-            fiber_g=float(logged_fiber) if logged_fiber is not None else None,
-            weight_is_placeholder=is_placeholder_weight(
-                serving_weight_g, total_weight_g, protein_g, fat_g, carbs_g,
-            ),
+            date=row["date"] or "",
+            time=row["time"] or "",
+            food_name=row["food_name"],
+            serving_size=row["serving_size"] or "",
+            serving_qty=row["serving_qty"] or 0.0,
+            serving_weight_g=row["serving_weight_g"] or 0.0,
+            total_weight_g=row["total_weight_g"] or 0.0,
+            calories_kcal=row["calories_kcal"] or 0.0,
+            protein_g=row["protein_g"] or 0.0,
+            fat_g=row["fat_g"] or 0.0,
+            carbs_g=row["carbs_g"] or 0.0,
+            fiber_g=row["fiber_g"],
+            weight_is_placeholder=row["weight_is_placeholder"],
         ))
-
-    wb.close()
     return entries
-
-
-def is_placeholder_weight(
-    serving_weight_g: float, total_weight_g: float, protein_g: float, fat_g: float, carbs_g: float,
-) -> bool:
-    """Whether an entry's weight is MacroFactor's 100 g placeholder for a photo-logged meal."""
-    return (
-        serving_weight_g == PLACEHOLDER_SERVING_G
-        and protein_g + fat_g + carbs_g > PLACEHOLDER_MACRO_MARGIN * total_weight_g
-    )
 
 
 def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:
@@ -152,32 +121,8 @@ def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:
     Uses Expenditure (MacroFactor's TDEE estimate), falling back to Target Calories;
     a day with neither is left out. An export without the sheet gives an empty dict.
     """
-    wb = openpyxl.load_workbook(xlsx_path, read_only=True)
-    try:
-        if "Quick Export" not in wb.sheetnames:
-            return {}
-        rows = wb["Quick Export"].iter_rows(values_only=True)
-        header = [str(cell or "").strip() for cell in next(rows, ())]
-        if "Date" not in header:
-            return {}
-        col_date = header.index("Date")
-        cols_kcal = [header.index(name) for name in ("Expenditure", "Target Calories (kcal)") if name in header]
-
-        expenditure: dict[str, float] = {}
-        for row in rows:
-            day = row[col_date] if len(row) > col_date else None
-            if day is None:
-                continue
-            day_iso = day.date().isoformat() if isinstance(day, datetime) else (
-                day.isoformat() if isinstance(day, date) else str(day)[:10]
-            )
-            for col in cols_kcal:
-                if len(row) > col and row[col]:
-                    expenditure[day_iso] = float(row[col])
-                    break
-        return expenditure
-    finally:
-        wb.close()
+    with _naming(xlsx_path):
+        return read_daily_expenditure(xlsx_path)
 
 
 def check_last_day(entries: list[FoodEntry], daily_expenditure: dict[str, float]) -> LastDayCheck | None:
