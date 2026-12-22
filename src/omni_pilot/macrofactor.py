@@ -40,6 +40,12 @@ _NUTRIENT_COLUMNS = (
     "Vitamin C (mg)", "Vitamin D (mcg)", "Vitamin E (mg)", "Vitamin K (mcg)", "Water (g)", "Zinc (mg)",
 )
 
+_MUSCLE_GROUPS = (
+    "Chest", "Quads", "Upper Back", "Glutes", "Lats", "Hamstrings", "Biceps", "Triceps", "Front Delts",
+    "Side Delts", "Lower Back", "Abs", "Calves", "Upper Traps", "Rear Delts", "Forearms", "Obliques",
+    "Abductors", "Adductors", "Neck", "Tibialis", "Serratus",
+)
+
 # Every column MacroFactor writes in the sheets that are plain tables.
 _KNOWN_COLUMNS: dict[str, tuple[str, ...]] = {
     FOOD_LOG_SHEET: (
@@ -51,6 +57,12 @@ _KNOWN_COLUMNS: dict[str, tuple[str, ...]] = {
         "Carbs (g)", "Target Calories (kcal)", "Target Protein (g)", "Target Fat (g)", "Target Carbs (g)", "Steps",
         *_NUTRIENT_COLUMNS,
     ),
+    WORKOUT_LOG_SHEET: (
+        "Date", "Workout Duration", "Workout", "Exercise", "Exercise Base Weight (kg)", "Set Type", "Weight (kg)",
+        "Reps", "RIR", "Duration", "Distance short (m)", "Distance long (km)",
+    ),
+    MUSCLE_SETS_SHEET: ("Date", *(f"{group} (sets)" for group in _MUSCLE_GROUPS)),
+    MUSCLE_VOLUME_SHEET: ("Date", *(f"{group} (kg)" for group in _MUSCLE_GROUPS)),
 }
 
 # Meals logged from a photo get a serving weight of 100 g whatever their size,
@@ -102,14 +114,49 @@ class FoodRow(TypedDict):
     weight_is_placeholder: bool
 
 
+class StrengthSet(TypedDict):
+    """A row in "Workout Log"."""
+
+    exercise: str | None  # without the superset suffix
+    exercise_raw: str | None
+    superset: str | None  # "SS1"
+    set_type: str | None  # MacroFactor's text, such as "Warm-Up Set"
+    weight_kg: float | None
+    reps: float | None
+    rir: float | None
+    base_weight_kg: float | None
+    # As the cell has it: the header names no unit, and no export so far has a value.
+    duration: str | float | None
+    distance_short_m: float | None
+    distance_long_km: float | None
+
+
+class StrengthSession(TypedDict):
+    """The rows of "Workout Log" with the same date, workout and duration."""
+
+    date: str | None
+    workout: str | None
+    duration_s: float | None
+    sets: list[StrengthSet]
+
+
+class MuscleGroupDay(TypedDict):
+    """A muscle group's figures on one day, from both "Muscle Groups" sheets."""
+
+    date: str | None
+    muscle_group: str
+    sets: float | None
+    volume_kg: float | None
+
+
 @dataclass
 class MacroFactorExport:
     """All that an export holds. A missing sheet leaves its part empty and is not a problem."""
 
     days: list[NutritionDay] = field(default_factory=list)
     foods: list[FoodRow] = field(default_factory=list)
-    sessions: list = field(default_factory=list)
-    muscle_groups: list = field(default_factory=list)
+    sessions: list[StrengthSession] = field(default_factory=list)  # in the file's order
+    muscle_groups: list[MuscleGroupDay] = field(default_factory=list)
     program: None = None
     # By sheet; only sheets with a change are listed. A renamed column is in both.
     missing_columns: dict[str, list[str]] = field(default_factory=dict)
@@ -130,6 +177,8 @@ def read_export(file_bytes: bytes) -> MacroFactorExport:
             export.unknown_columns[name] = table.unknown
     export.days = _days(tables[QUICK_EXPORT_SHEET])
     export.foods = _foods(tables[FOOD_LOG_SHEET])
+    export.sessions = _sessions(tables[WORKOUT_LOG_SHEET])
+    export.muscle_groups = _muscle_groups(tables[MUSCLE_SETS_SHEET], tables[MUSCLE_VOLUME_SHEET])
     return export
 
 
@@ -157,6 +206,12 @@ def is_placeholder_weight(
     )
 
 
+def split_superset(raw: str) -> tuple[str, str | None]:
+    """Split "Test Row ∈ SS1" into the exercise and its superset; without a suffix the superset is None."""
+    name, _, superset = (part.strip() for part in raw.rpartition("∈"))
+    return (name, superset) if name and superset else (raw.strip(), None)
+
+
 @contextmanager
 def _open(file: str | BinaryIO) -> Iterator[Workbook]:
     wb = openpyxl.load_workbook(file, read_only=True)
@@ -168,6 +223,12 @@ def _open(file: str | BinaryIO) -> Iterator[Workbook]:
 
 def _is_blank(cell: object) -> bool:
     return cell is None or (isinstance(cell, str) and not cell.strip())
+
+
+def _number_or_text(cell: object) -> str | float | None:
+    if _is_blank(cell):
+        return None
+    return float(cell) if isinstance(cell, (int, float)) else str(cell)
 
 
 @dataclass
@@ -195,6 +256,9 @@ class _Row:
         except (TypeError, ValueError):
             raise self._error(column, "a number") from None
 
+    def number_or_text(self, column: str) -> str | float | None:
+        return _number_or_text(self.cells.get(column))
+
     def date(self, column: str) -> str | None:
         cell = self.cells.get(column)
         if _is_blank(cell):
@@ -211,6 +275,7 @@ class _Row:
 
 @dataclass
 class _Table:
+    columns: list[str] = field(default_factory=list)
     rows: list[_Row] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
@@ -229,6 +294,7 @@ def _read_table(wb: Workbook, sheet: str) -> _Table:
         return _Table()
     known = _KNOWN_COLUMNS[sheet]
     return _Table(
+        columns=list(columns),
         rows=[
             _Row(sheet, number, {name: row[index] for name, index in columns.items() if index < len(row)})
             for number, row in enumerate(rows, start=2)
@@ -286,3 +352,51 @@ def _food(row: _Row) -> FoodRow:
             serving_weight_g or 0.0, total_weight_g or 0.0, protein_g or 0.0, fat_g or 0.0, carbs_g or 0.0,
         ),
     )
+
+
+def _sessions(table: _Table) -> list[StrengthSession]:
+    sessions: dict[tuple, StrengthSession] = {}
+    for row in table.rows:
+        key = (row.date("Date"), row.text("Workout"), row.number("Workout Duration"))
+        if key not in sessions:
+            sessions[key] = StrengthSession(date=key[0], workout=key[1], duration_s=key[2], sets=[])
+        sessions[key]["sets"].append(_strength_set(row))
+    return list(sessions.values())
+
+
+def _strength_set(row: _Row) -> StrengthSet:
+    raw = row.text("Exercise")
+    exercise, superset = split_superset(raw) if raw is not None else (None, None)
+    return StrengthSet(
+        exercise=exercise,
+        exercise_raw=raw,
+        superset=superset,
+        set_type=row.text("Set Type"),
+        weight_kg=row.number("Weight (kg)"),
+        reps=row.number("Reps"),
+        rir=row.number("RIR"),
+        base_weight_kg=row.number("Exercise Base Weight (kg)"),
+        duration=row.number_or_text("Duration"),
+        distance_short_m=row.number("Distance short (m)"),
+        distance_long_km=row.number("Distance long (km)"),
+    )
+
+
+def _muscle_groups(sets: _Table, volume: _Table) -> list[MuscleGroupDay]:
+    sets_by_day = {row.date("Date"): row for row in sets.rows}
+    volume_by_day = {row.date("Date"): row for row in volume.rows}
+    groups = [g for g in _MUSCLE_GROUPS if f"{g} (sets)" in sets.columns or f"{g} (kg)" in volume.columns]
+
+    def figure(row: _Row | None, column: str) -> float | None:
+        return row.number(column) if row is not None else None
+
+    return [
+        MuscleGroupDay(
+            date=day,
+            muscle_group=group,
+            sets=figure(sets_by_day.get(day), f"{group} (sets)"),
+            volume_kg=figure(volume_by_day.get(day), f"{group} (kg)"),
+        )
+        for day in sets_by_day | volume_by_day
+        for group in groups
+    ]

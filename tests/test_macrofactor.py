@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 
 from omni_pilot.macrofactor import MacroFactorError, read_export
-from tests.helpers import FOOD_LOG_HEADERS, QUICK_EXPORT_HEADERS, sheet, write_workbook
+from tests.helpers import (
+    FOOD_LOG_HEADERS,
+    MUSCLE_GROUPS,
+    QUICK_EXPORT_HEADERS,
+    WORKOUT_LOG_HEADERS,
+    sheet,
+    write_workbook,
+)
 
 FOOD = {
     "Date": "2026-01-05", "Time": "08:00", "Food Name": "Test Porridge", "Serving Size": "bowl",
@@ -132,3 +139,62 @@ def test_importing_the_reader_does_not_load_requests():
     code = "import sys, omni_pilot.macrofactor; sys.exit('requests' in sys.modules)"
     src = Path(__file__).parent.parent / "src"
     assert subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(src)}).returncode == 0
+
+
+def set_row(exercise, workout="Test Plan (Day A)", duration=3000.0, date="2026-01-05", **cells):
+    return {"Date": date, "Workout Duration": duration, "Workout": workout, "Exercise": exercise,
+            "Set Type": "Standard Set", "Weight (kg)": 40.0, "Reps": 8.0, "RIR": 2.0, **cells}
+
+
+def test_reads_a_session_with_interleaved_supersets(read):
+    rows = [set_row("Test Row ∈ SS1", **{"Set Type": "Warm-Up Set", "RIR": None}),
+            set_row("Test Press ∈ SS1"), set_row("Test Row ∈ SS1", **{"Weight (kg)": 0.0}),
+            set_row("Test Plank", **{"Weight (kg)": None, "Duration": "00:45"})]
+    [session] = read({"Workout Log": sheet(WORKOUT_LOG_HEADERS, *rows)}).sessions
+    assert (session["date"], session["workout"], session["duration_s"]) == ("2026-01-05", "Test Plan (Day A)", 3000.0)
+    assert session["sets"][0] == {
+        "exercise": "Test Row", "exercise_raw": "Test Row ∈ SS1", "superset": "SS1", "set_type": "Warm-Up Set",
+        "weight_kg": 40.0, "reps": 8.0, "rir": None, "base_weight_kg": None, "duration": None,
+        "distance_short_m": None, "distance_long_km": None,
+    }
+    assert [(s["exercise"], s["superset"], s["weight_kg"], s["duration"]) for s in session["sets"][1:]] == [
+        ("Test Press", "SS1", 40.0, None), ("Test Row", "SS1", 0.0, None), ("Test Plank", None, None, "00:45")]
+
+
+@pytest.mark.parametrize("second", [{"workout": "Test Plan (Day B)"}, {"duration": 1200.0}, {"date": "2026-01-06"}])
+def test_sessions_differ_by_date_name_or_duration_and_keep_the_file_order(read, second):
+    rows = [set_row("Z Squat"), set_row("A Curl", **second), set_row("Z Lunge")]
+    sessions = read({"Workout Log": sheet(WORKOUT_LOG_HEADERS, *rows)}).sessions
+    assert [[s["exercise"] for s in session["sets"]] for session in sessions] == [["Z Squat", "Z Lunge"], ["A Curl"]]
+
+
+def test_a_missing_strength_column_is_reported_and_the_rest_is_read(read):
+    headers = ["Tempo" if h == "Exercise" else h for h in WORKOUT_LOG_HEADERS]
+    row = {k: v for k, v in set_row("x").items() if k != "Exercise"}
+    export = read({"Workout Log": sheet(headers, row)})
+    assert export.missing_columns == {"Workout Log": ["Exercise"]}
+    assert export.unknown_columns == {"Workout Log": ["Tempo"]}
+    [strength_set] = export.sessions[0]["sets"]
+    assert strength_set["exercise"] is None and strength_set["exercise_raw"] is None and strength_set["reps"] == 8.0
+
+
+def test_joins_both_muscle_group_sheets(read):
+    day = datetime(2026, 1, 5)
+    export = read({
+        "Muscle Groups - Sets": sheet(["Date", *(f"{g} (sets)" for g in MUSCLE_GROUPS)],
+                                      {"Date": day, "Chest (sets)": 4.0, "Lats (sets)": 1.5}),
+        "Muscle Groups - Volume": sheet(["Date", *(f"{g} (kg)" for g in MUSCLE_GROUPS)],
+                                        {"Date": day, "Chest (kg)": 900.0}),
+    })
+    assert len(export.muscle_groups) == 22 and export.missing_columns == {}
+    assert [m for m in export.muscle_groups if m["sets"] is not None] == [
+        {"date": "2026-01-05", "muscle_group": "Chest", "sets": 4.0, "volume_kg": 900.0},
+        {"date": "2026-01-05", "muscle_group": "Lats", "sets": 1.5, "volume_kg": None},
+    ]
+
+
+def test_one_muscle_group_sheet_alone_is_enough(read):
+    rows = sheet(["Date", *(f"{g} (kg)" for g in MUSCLE_GROUPS)], {"Date": datetime(2026, 1, 5), "Neck (kg)": 5.0})
+    export = read({"Muscle Groups - Volume": rows})
+    assert {"date": "2026-01-05", "muscle_group": "Neck", "sets": None, "volume_kg": 5.0} in export.muscle_groups
+    assert export.missing_columns == {}
