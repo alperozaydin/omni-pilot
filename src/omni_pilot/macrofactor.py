@@ -6,7 +6,8 @@ is still read. This module needs only openpyxl and imports nothing from the app.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
@@ -64,6 +65,15 @@ _KNOWN_COLUMNS: dict[str, tuple[str, ...]] = {
     MUSCLE_SETS_SHEET: ("Date", *(f"{group} (sets)" for group in _MUSCLE_GROUPS)),
     MUSCLE_VOLUME_SHEET: ("Date", *(f"{group} (kg)" for group in _MUSCLE_GROUPS)),
 }
+
+# "Active Program" is nested: labels in the first row, then blocks, and in each
+# cycle's first row the columns for the rows below it.
+_PROGRAM_LABELS = ("Program", "Cycles", "Deload", "Color", "Icon")
+_PROGRAM_COLUMNS = ("Exercise", "Skipped", "Notes")
+_PROGRAM_SET_PARTS = ("Type", "Rep Range", "RIR", "Rest")
+_PROGRAM_SET_COLUMN = re.compile(rf"Set (\d+) ({'|'.join(_PROGRAM_SET_PARTS)})")
+_PROGRAM_BLOCK = re.compile(r"Block \d+")
+_PROGRAM_CYCLE = re.compile(r"Cycle \d+")
 
 # Meals logged from a photo get a serving weight of 100 g whatever their size,
 # while their macros are right for the whole meal. Such an entry gives itself
@@ -149,6 +159,48 @@ class MuscleGroupDay(TypedDict):
     volume_kg: float | None
 
 
+class ProgramSet(TypedDict):
+    """A planned set. Its values are kept as the cells have them, since a program can hold ranges."""
+
+    set_type: str | float | None
+    rep_range: str | float | None
+    rir: str | float | None
+    rest: str | float | None
+
+
+class ProgramExercise(TypedDict):
+    exercise: str | None  # without the superset suffix
+    exercise_raw: str | None
+    superset: str | None
+    skipped: str | None  # "Yes" or "No"
+    notes: str | None
+    sets: list[ProgramSet]
+
+
+class ProgramDay(TypedDict):
+    name: str | None
+    exercises: list[ProgramExercise]  # none on a rest day
+
+
+class ProgramCycle(TypedDict):
+    name: str
+    days: list[ProgramDay]
+
+
+class ProgramBlock(TypedDict):
+    name: str | None
+    cycles: list[ProgramCycle]
+
+
+class Program(TypedDict):
+    """The program that was active when the file was exported."""
+
+    name: str | None
+    cycle_count: str | None
+    deload: str | None
+    blocks: list[ProgramBlock]
+
+
 @dataclass
 class MacroFactorExport:
     """All that an export holds. A missing sheet leaves its part empty and is not a problem."""
@@ -157,7 +209,7 @@ class MacroFactorExport:
     foods: list[FoodRow] = field(default_factory=list)
     sessions: list[StrengthSession] = field(default_factory=list)  # in the file's order
     muscle_groups: list[MuscleGroupDay] = field(default_factory=list)
-    program: None = None
+    program: Program | None = None
     # By sheet; only sheets with a change are listed. A renamed column is in both.
     missing_columns: dict[str, list[str]] = field(default_factory=dict)
     unknown_columns: dict[str, list[str]] = field(default_factory=dict)
@@ -170,11 +222,11 @@ def read_export(file_bytes: bytes) -> MacroFactorExport:
     with _open(BytesIO(file_bytes)) as wb:
         export.unknown_sheets = [name for name in wb.sheetnames if name not in _KNOWN_SHEETS]
         tables = {name: _read_table(wb, name) for name in _KNOWN_COLUMNS}
-    for name, table in tables.items():
-        if table.missing:
-            export.missing_columns[name] = table.missing
-        if table.unknown:
-            export.unknown_columns[name] = table.unknown
+        export.program, missing, unknown = _read_program(wb)
+    changes = {name: (table.missing, table.unknown) for name, table in tables.items()}
+    changes[PROGRAM_SHEET] = (missing, unknown)
+    export.missing_columns = {name: missing for name, (missing, _) in changes.items() if missing}
+    export.unknown_columns = {name: unknown for name, (_, unknown) in changes.items() if unknown}
     export.days = _days(tables[QUICK_EXPORT_SHEET])
     export.foods = _foods(tables[FOOD_LOG_SHEET])
     export.sessions = _sessions(tables[WORKOUT_LOG_SHEET])
@@ -225,6 +277,10 @@ def _is_blank(cell: object) -> bool:
     return cell is None or (isinstance(cell, str) and not cell.strip())
 
 
+def _text(cell: object) -> str | None:
+    return None if _is_blank(cell) else str(cell)
+
+
 def _number_or_text(cell: object) -> str | float | None:
     if _is_blank(cell):
         return None
@@ -240,8 +296,7 @@ class _Row:
     cells: dict[str, object]
 
     def text(self, column: str) -> str | None:
-        cell = self.cells.get(column)
-        return None if _is_blank(cell) else str(cell)
+        return _text(self.cells.get(column))
 
     def name(self, column: str) -> str | None:
         text = self.text(column)
@@ -400,3 +455,82 @@ def _muscle_groups(sets: _Table, volume: _Table) -> list[MuscleGroupDay]:
         for day in sets_by_day | volume_by_day
         for group in groups
     ]
+
+
+def _read_program(wb: Workbook) -> tuple[Program | None, list[str], list[str]]:
+    """The program with the missing and unknown labels and columns. No cell here is an error."""
+    if PROGRAM_SHEET not in wb.sheetnames:
+        return None, [], []
+    rows = wb[PROGRAM_SHEET].iter_rows(values_only=True)
+    labels: dict[str, str | None] = {}
+    for cell in next(rows, ()):
+        if not _is_blank(cell):
+            label, _, value = str(cell).partition(":")
+            labels.setdefault(label.strip(), value.strip() or None)
+    if not labels:
+        return None, [], []
+    # Dicts as ordered sets: every cycle repeats its columns, and each name is reported once.
+    missing = dict.fromkeys(label for label in _PROGRAM_LABELS if label not in labels)
+    unknown = dict.fromkeys(label for label in labels if label not in _PROGRAM_LABELS)
+
+    blocks: list[ProgramBlock] = []
+    cycle: ProgramCycle | None = None
+    columns: dict[str, int] = {}
+    for row in rows:
+        first = (_text(row[0]) or "").strip() if row else ""
+        if _PROGRAM_BLOCK.fullmatch(first):
+            blocks.append(ProgramBlock(name=first, cycles=[]))
+            cycle = None
+        elif _PROGRAM_CYCLE.fullmatch(first):
+            cycle = ProgramCycle(name=first, days=[])
+            if not blocks:
+                blocks.append(ProgramBlock(name=None, cycles=[]))
+            blocks[-1]["cycles"].append(cycle)
+            columns = {}
+            for index, cell in enumerate(row[1:], start=1):
+                if not _is_blank(cell):
+                    columns.setdefault(str(cell).strip(), index)
+            set_columns = [f"Set {n} {part}" for n in _set_numbers(columns) for part in _PROGRAM_SET_PARTS]
+            known = [*_PROGRAM_COLUMNS, *set_columns]
+            missing |= dict.fromkeys(name for name in known if name not in columns)
+            unknown |= dict.fromkeys(name for name in columns if name not in known)
+        elif cycle is not None:
+            if first:
+                cycle["days"].append(ProgramDay(name=first, exercises=[]))
+            if not all(_is_blank(cell) for cell in row[1:]):
+                if not cycle["days"]:
+                    cycle["days"].append(ProgramDay(name=None, exercises=[]))
+                cells = {name: row[index] for name, index in columns.items() if index < len(row)}
+                cycle["days"][-1]["exercises"].append(_program_exercise(cells))
+
+    program = Program(
+        name=labels.get("Program"), cycle_count=labels.get("Cycles"), deload=labels.get("Deload"), blocks=blocks,
+    )
+    return program if program["name"] or blocks else None, list(missing), list(unknown)
+
+
+def _set_numbers(columns: Iterable[str]) -> list[int]:
+    """The sets a program's columns name. How many there are depends on the program."""
+    return sorted({int(match[1]) for name in columns if (match := _PROGRAM_SET_COLUMN.fullmatch(name))})
+
+
+def _program_exercise(cells: dict[str, object]) -> ProgramExercise:
+    raw = _text(cells.get("Exercise"))
+    exercise, superset = split_superset(raw) if raw is not None else (None, None)
+    sets = [
+        ProgramSet(
+            set_type=_number_or_text(cells.get(f"Set {n} Type")),
+            rep_range=_number_or_text(cells.get(f"Set {n} Rep Range")),
+            rir=_number_or_text(cells.get(f"Set {n} RIR")),
+            rest=_number_or_text(cells.get(f"Set {n} Rest")),
+        )
+        for n in _set_numbers(cells)
+    ]
+    return ProgramExercise(
+        exercise=exercise,
+        exercise_raw=raw,
+        superset=superset,
+        skipped=_text(cells.get("Skipped")),
+        notes=_text(cells.get("Notes")),
+        sets=[planned for planned in sets if any(value is not None for value in planned.values())],
+    )

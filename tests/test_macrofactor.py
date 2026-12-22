@@ -198,3 +198,68 @@ def test_one_muscle_group_sheet_alone_is_enough(read):
     export = read({"Muscle Groups - Volume": rows})
     assert {"date": "2026-01-05", "muscle_group": "Neck", "sets": None, "volume_kg": 5.0} in export.muscle_groups
     assert export.missing_columns == {}
+
+
+LABELS = ["Program: Test Plan: Base", "Cycles: 2", "Deload: None", "Color: Blue", "Icon: Star"]
+
+
+def cycle(n, sets=2):
+    return [f"Cycle {n}", "Exercise", "Skipped", "Notes",
+            *(f"Set {i} {part}" for i in range(1, sets + 1) for part in ("Type", "Rep Range", "RIR", "Rest"))]
+
+
+def test_reads_the_nested_program(read):
+    export = read({"Active Program": [
+        LABELS, ["Block 1"], cycle(1),
+        ["Day A @ Gym", "Test Squat ∈ SS1", "No", "slow",
+         "Standard Set", "5 - 8", 2.0, None, "Failure Set", "9+", "0 - 1"],
+        [None, "Test Row ∈ SS1", "Yes", None, "Standard Set", "8 - 12", 1.0],
+        ["Rest"],
+        cycle(2), ["Rest"],
+    ]})
+    program = export.program
+    assert (program["name"], program["cycle_count"], program["deload"]) == ("Test Plan: Base", "2", "None")
+    [block] = program["blocks"]
+    assert block["name"] == "Block 1" and [c["name"] for c in block["cycles"]] == ["Cycle 1", "Cycle 2"]
+    day, rest = block["cycles"][0]["days"]
+    assert rest == {"name": "Rest", "exercises": []}
+    assert day["name"] == "Day A @ Gym"
+    assert day["exercises"] == [
+        {"exercise": "Test Squat", "exercise_raw": "Test Squat ∈ SS1", "superset": "SS1", "skipped": "No",
+         "notes": "slow",
+         "sets": [{"set_type": "Standard Set", "rep_range": "5 - 8", "rir": 2.0, "rest": None},
+                  {"set_type": "Failure Set", "rep_range": "9+", "rir": "0 - 1", "rest": None}]},
+        {"exercise": "Test Row", "exercise_raw": "Test Row ∈ SS1", "superset": "SS1", "skipped": "Yes",
+         "notes": None,
+         "sets": [{"set_type": "Standard Set", "rep_range": "8 - 12", "rir": 1.0, "rest": None}]},
+    ]
+    assert (export.missing_columns, export.unknown_columns) == ({}, {})
+
+
+def test_a_program_with_five_sets_has_no_unknown_columns(read):
+    row = ["Day A", "Test Squat", "No", None, *(["Standard Set", "5 - 8", 2.0, None] * 5)]
+    export = read({"Active Program": [LABELS, ["Block 1"], cycle(1, sets=5), row]})
+    assert len(export.program["blocks"][0]["cycles"][0]["days"][0]["exercises"][0]["sets"]) == 5
+    assert export.unknown_columns == {}
+
+
+def test_empty_labels_mean_no_active_program(read):
+    export = read({"Active Program": [["Program:", "Cycles:", "Deload:", "Color:", "Icon:"]]})
+    assert export.program is None and export.missing_columns == {}
+
+
+def test_changed_program_columns_are_reported_once(read):
+    changed = [{"Notes": "Comment", "Set 2 RIR": "Set 2 Effort"}.get(h, h) for h in cycle(1)]
+    export = read({"Active Program": [["Program: Test Plan", "Cycles: 2", "Deload: None", "Color: Blue"],
+                                      ["Block 1"], changed, ["Rest"], ["Cycle 2", *changed[1:]], ["Rest"]]})
+    assert export.missing_columns == {"Active Program": ["Icon", "Notes", "Set 2 RIR"]}
+    assert export.unknown_columns == {"Active Program": ["Comment", "Set 2 Effort"]}
+
+
+def test_an_unexpected_program_layout_does_not_stop_the_other_sheets(read):
+    export = read({"Active Program": [LABELS, ["Day A", "Test Squat"], cycle(1), [None, "Test Row", "No"]],
+                   "Food Log": sheet(FOOD_LOG_HEADERS, FOOD)})
+    assert export.foods == [FOOD_RECORD]
+    [block] = export.program["blocks"]
+    assert block["name"] is None
+    assert [e["exercise"] for e in block["cycles"][0]["days"][0]["exercises"]] == ["Test Row"]
