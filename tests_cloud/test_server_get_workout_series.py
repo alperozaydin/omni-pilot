@@ -1,0 +1,264 @@
+"""get_workout_series: the curves of one Watch Workout, read from its archived file."""
+import re
+
+import pytest
+
+from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_workout_series import get_workout_series
+from tests_cloud.helpers import archive, connect, sample_run
+
+EXPECTED = """\
+Running, Mon 5 Jan 2026, 07:00, ID TEST-1
+0:00 to 41:00 of 41:00, averages per 30 s. Paused: 20:00 to 21:00.
+From  | Avg HR | Pace     | Power | Cadence
+0:00  | 100    | 5:00 /km | 200 W | 170
+0:30  | 101    | 6:40 /km | 201 W | 160
+1:00  | 102    | 5:00 /km | 202 W | 170
+1:30  | 103    | 6:40 /km | 203 W | 160
+2:00  | 104    | 5:00 /km | 204 W | 170
+2:30  | 105    | 6:40 /km | 205 W | 160
+3:00  | 106    | 5:00 /km | 206 W | 170
+3:30  | 107    | 6:40 /km | 207 W | 160
+4:00  | 108    | 5:00 /km | 208 W | 170
+4:30  | 109    | 6:40 /km | 209 W | 160
+5:00  | 110    | 5:00 /km | 210 W | 170
+5:30  | 111    | 6:40 /km | 211 W | 160
+6:00  | 112    | 5:00 /km | 212 W | 170
+6:30  | 113    | 6:40 /km | 213 W | 160
+7:00  | 114    | 5:00 /km | 214 W | 170
+7:30  | 115    | 6:40 /km | 215 W | 160
+8:00  | 116    | 5:00 /km | 216 W | 170
+8:30  | 117    | 6:40 /km | 217 W | 160
+9:00  | 118    | 5:00 /km | 218 W | 170
+9:30  | 119    | 6:40 /km | 219 W | 160
+10:00 | 120    | 5:00 /km | 220 W | 170
+10:30 | 121    | 6:40 /km | 221 W | 160
+11:00 | 122    | 5:00 /km | 222 W | 170
+11:30 | 123    | 6:40 /km | 223 W | 160
+12:00 | 124    | 5:00 /km | 224 W | 170
+12:30 | 125    | 6:40 /km | 225 W | 160
+13:00 | 126    | 5:00 /km | 226 W | 170
+13:30 | 127    | 6:40 /km | 227 W | 160
+14:00 | 128    | 5:00 /km | 228 W | 170
+14:30 | 129    | 6:40 /km | 229 W | 160
+15:00 | 130    | 5:00 /km | 230 W | 170
+15:30 | 131    | 6:40 /km | 231 W | 160
+16:00 | 132    | 5:00 /km | 232 W | 170
+16:30 | 133    | 6:40 /km | 233 W | 160
+17:00 | 134    | 5:00 /km | 234 W | 170
+17:30 | 135    | 6:40 /km | 235 W | 160
+18:00 | 136    | 5:00 /km | 236 W | 170
+18:30 | 137    | 6:40 /km | 237 W | 160
+19:00 | 138    | 5:00 /km | 238 W | 170
+19:30 | 139    | 6:40 /km | 239 W | 160
+21:00 | 142    | 5:00 /km | 242 W | 170
+21:30 | 143    | 6:40 /km | 243 W | 160
+22:00 | 144    | 5:00 /km | 244 W | 170
+22:30 | 145    | 6:40 /km | 245 W | 160
+23:00 | 146    | 5:00 /km | 246 W | 170
+23:30 | 147    | 6:40 /km | 247 W | 160
+24:00 | 148    | 5:00 /km | 248 W | 170
+24:30 | 149    | 6:40 /km | 249 W | 160
+25:00 | 150    | 5:00 /km | 250 W | 170
+25:30 | 151    | 6:40 /km | 251 W | 160
+26:00 | 152    | 5:00 /km | 252 W | 170
+26:30 | 153    | 6:40 /km | 253 W | 160
+27:00 | 154    | 5:00 /km | 254 W | 170
+27:30 | 155    | 6:40 /km | 255 W | 160
+28:00 | 156    | 5:00 /km | 256 W | 170
+28:30 | 157    | 6:40 /km | 257 W | 160
+29:00 | 158    | 5:00 /km | 258 W | 170
+29:30 | 159    | 6:40 /km | 259 W | 160
+30:00 | 160    | 5:00 /km | 260 W | 170
+30:30 | 161    | 6:40 /km | 261 W | 160
+31:00 | 162    | 5:00 /km | 262 W | 170
+31:30 | 163    | 6:40 /km | 263 W | 160
+32:00 | 164    | 5:00 /km | 264 W | 170
+32:30 | 165    | 6:40 /km | 265 W | 160
+33:00 | 166    | 5:00 /km | 266 W | 170
+33:30 | 167    | 6:40 /km | 267 W | 160
+34:00 | 168    | 5:00 /km | 268 W | 170
+34:30 | 169    | 6:40 /km | 269 W | 160
+35:00 | 170    | 5:00 /km | 270 W | 170
+35:30 | 171    | 6:40 /km | 271 W | 160
+36:00 | 172    | 5:00 /km | 272 W | 170
+36:30 | 173    | 6:40 /km | 273 W | 160
+37:00 | 174    | 5:00 /km | 274 W | 170
+37:30 | 175    | 6:40 /km | 275 W | 160
+38:00 | 176    | 5:00 /km | 276 W | 170
+38:30 | 177    | 6:40 /km | 277 W | 160
+39:00 | 178    | 5:00 /km | 278 W | 170
+39:30 | 179    | 6:40 /km | 279 W | 160
+40:00 | 180    | 5:00 /km | 280 W | 170
+40:30 | 181    | 6:40 /km | 281 W | 160
+
+Workouts have arrived up to Mon 5 Jan 2026."""
+
+PAUSE = [{"type": "pause", "t": 1200}, {"type": "resume", "t": 1260}]
+
+
+def curve(fields, data, unit="x"):
+    return {"unit": unit, "sources": [], "fields": fields, "data": data}
+
+
+def run_with_curves(**changes):
+    """The sample run with a made-up course. In 30 s row number r: heart rate 100 + r, power 200 + r,
+    even rows 100 m and 85 steps, odd rows 75 m and 80 steps. Nothing was recorded during the pause."""
+    workout = sample_run()["workout"]
+    workout["statistics"] = {**workout["statistics"], "stepCount": {"unit": "count", "sum": 6500}}
+    moving = [r for r in range(82) if r not in (40, 41)]
+    series = {
+        "heartRate": curve(["t", "value"], [[5 * k, 100 + 5 * k // 30] for k in range(492)] + [[7, "NaN"]]),
+        "runningPower": curve(["t", "value"], [[3 * k, 200 + 3 * k // 30] for k in range(820)]),
+        "distanceWalkingRunning": curve(
+            ["t", "duration", "value"], [[30 * r, 30, 100 if r % 2 == 0 else 75] for r in moving]),
+        "stepCount": curve(["t", "duration", "value"], [[30 * r, 30, 85 if r % 2 == 0 else 80] for r in moving]),
+    }
+    return sample_run(workout=workout, series=series, events=PAUSE, **changes)
+
+
+def answer(store, tmp_path, document=None, **arguments):
+    document = run_with_curves() if document is None else document
+    archive(store, document)
+    return get_workout_series(connect(tmp_path, sample_run()), store, "TEST-1", **arguments)
+
+
+def test_the_whole_answer(store, tmp_path):
+    assert answer(store, tmp_path) == EXPECTED
+
+
+def test_a_part_has_finer_rows(store, tmp_path):
+    text = answer(store, tmp_path, start_minute=5, end_minute=15)
+    lines = text.split("\n")
+    assert lines[:3] == [
+        "Running, Mon 5 Jan 2026, 07:00, ID TEST-1",
+        "5:00 to 15:00 of 41:00, averages per 10 s.",
+        "From  | Avg HR | Pace     | Power | Cadence",
+    ]
+    assert lines[3] == "5:00  | 110    | 5:00 /km | 210 W | 170"
+    assert lines[4] == "5:10  | 110    | 5:00 /km | 210 W | 170"
+    assert lines[62] == "14:50 | 129    | 6:40 /km | 229 W | 160"
+    assert lines[63:] == [
+        "",
+        "Distance was recorded in stretches of up to 0:30, so the pace is an even spread over them.",
+        "Steps were recorded in stretches of up to 0:30, so the cadence is an even spread over them.",
+        "",
+        "Workouts have arrived up to Mon 5 Jan 2026.",
+    ]
+
+
+def test_pace_uses_active_time(store, tmp_path):
+    distance = curve(["t", "duration", "value"], [[1200, 30, 100]])
+    document = sample_run(series={"distanceWalkingRunning": distance}, events=[
+        {"type": "pause", "t": 1220}, {"type": "resume", "t": 1260}])
+    text = answer(store, tmp_path, document, metrics=["pace"])
+    assert "\n20:00 | 3:20 /km\n" in text
+    assert "20:30" not in text
+    assert "Paused: 20:20 to 21:00." in text
+
+
+def test_missing_metrics(store, tmp_path):
+    heart_only = sample_run(series={"heartRate": curve(["t", "value"], [[0, 120], [10, 130]])})
+    text = answer(store, tmp_path, heart_only, metrics=["power", "heart_rate"])
+    assert "\nFrom  | Avg HR\n" in text
+    assert "\nPower: not recorded\n" in text
+    assert "Pace" not in text
+
+    plain = answer(store, tmp_path, heart_only)
+    assert "not recorded" not in plain
+    with pytest.raises(ReadableError, match="none of the curves") as error:
+        answer(store, tmp_path, heart_only, metrics=["power", "cadence"])
+    assert str(error.value).endswith("Workouts have arrived up to Mon 5 Jan 2026.")
+    with pytest.raises(ReadableError, match="none of the curves"):
+        answer(store, tmp_path, sample_run(series={}))
+
+
+def test_no_metrics_given_is_all_of_them(store, tmp_path):
+    assert answer(store, tmp_path, metrics=[]) == EXPECTED
+    assert answer(store, tmp_path, metrics=["cadence", "heart_rate", "cadence"]).split("\n")[2] == (
+        "From  | Avg HR | Cadence")
+
+
+def test_walking_in_a_strength_workout_is_no_pace(store, tmp_path):
+    workout = {**sample_run()["workout"], "activityType": "traditionalStrengthTraining", "statistics": {}}
+    document = sample_run(workout=workout, series={
+        "heartRate": curve(["t", "value"], [[0, 100]]),
+        "distanceWalkingRunning": curve(["t", "duration", "value"], [[0, 30, 40]]),
+    })
+    text = answer(store, tmp_path, document, metrics=["heart_rate", "pace"])
+    assert "\nPace: not recorded\n" in text
+    assert "/km" not in text
+
+
+def test_long_samples_are_named(store, tmp_path):
+    workout = {**sample_run()["workout"], "activityType": "swimming",
+               "statistics": {"distanceSwimming": {"unit": "m", "sum": 600}}}
+    stretches = curve(["t", "duration", "value"], [[380 * n, 380, 100] for n in range(7)])
+    text = answer(store, tmp_path, sample_run(workout=workout, series={"distanceSwimming": stretches}))
+    assert "\n0:00  | 6:20 /100 m\n" in text
+    assert ("\nDistance was recorded in stretches of up to 6:20, so the pace is an even spread over them.\n"
+            in text)
+    assert "stretches" not in answer(store, tmp_path)
+
+
+def test_a_row_without_a_figure_still_shows_while_it_has_active_time(store, tmp_path):
+    document = sample_run(series={"heartRate": curve(["t", "value"], [[0, 100]])})
+    lines = answer(store, tmp_path, document, metrics=["heart_rate"]).split("\n")
+    assert lines[3] == "0:00  | 100"
+    assert lines[4] == "0:30  | –"
+
+
+@pytest.mark.parametrize(("part", "text"), [
+    ({"start_minute": -1}, "can't be negative"),
+    ({"end_minute": -5}, "can't be negative"),
+    ({"start_minute": 10, "end_minute": 10}, "before end_minute"),
+    ({"start_minute": 99}, "41:00 long"),
+    ({"start_minute": 41}, "41:00 long"),
+    ({"start_minute": float("nan")}, "a number"),
+    ({"end_minute": float("nan")}, "a number"),
+    ({"end_minute": float("inf")}, "a number"),
+])
+def test_wrong_parts_are_readable_errors(store, tmp_path, part, text):
+    with pytest.raises(ReadableError, match=re.escape(text)):
+        answer(store, tmp_path, **part)
+
+
+def test_an_end_beyond_the_workout_is_cut(store, tmp_path):
+    text = answer(store, tmp_path, start_minute=40, end_minute=500)
+    assert text.split("\n")[1] == "40:00 to 41:00 of 41:00, averages per 10 s."
+
+
+def test_an_unknown_id_and_a_missing_file(store, tmp_path):
+    index = connect(tmp_path, sample_run())
+    with pytest.raises(ReadableError, match="No workout has the ID NOPE") as error:
+        get_workout_series(index, store, "NOPE")
+    assert str(error.value).endswith("Workouts have arrived up to Mon 5 Jan 2026.")
+    with pytest.raises(ReadableError, match="archived file") as error:
+        get_workout_series(index, store, "TEST-1")
+    assert str(error.value).endswith("Workouts have arrived up to Mon 5 Jan 2026.")
+
+
+def test_a_file_that_cannot_be_read_is_a_readable_error(store, tmp_path):
+    store.put("archive/workouts/TEST-1.json", b"not json at all")
+    with pytest.raises(ReadableError, match="can't be read") as error:
+        get_workout_series(connect(tmp_path, sample_run()), store, "TEST-1")
+    assert "json" not in str(error.value).lower()
+
+
+def test_everything_comes_from_the_archived_file(store, tmp_path):
+    newer = run_with_curves(exportedAt="2026-01-05T10:00:00+01:00")
+    newer["workout"] = {**newer["workout"], "start": "2026-01-05T07:01:00+01:00",
+                        "end": "2026-01-05T07:51:00+01:00", "elapsedSeconds": 3000}
+    text = answer(store, tmp_path, newer)
+    assert text.split("\n")[:2] == [
+        "Running, Mon 5 Jan 2026, 07:01, ID TEST-1",
+        "0:00 to 50:00 of 50:00, averages per 30 s. Paused: 20:00 to 21:00.",
+    ]
+    assert "07:00" not in text
+    assert "of 41:00" not in text
+
+
+def test_a_real_sized_file_is_answered_quickly(store, tmp_path):
+    big = curve(["t", "value"], [[second / 2.6, 150] for second in range(20000)])
+    document = sample_run(series={"heartRate": big})
+    assert answer(store, tmp_path, document).count("\n") < 130
