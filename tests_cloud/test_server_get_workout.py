@@ -15,6 +15,7 @@ from tests_cloud.helpers import (
     sample_past,
     sample_run,
     simple_document,
+    triathlon,
 )
 
 EXPECTED = """\
@@ -310,6 +311,23 @@ def test_a_long_workout_with_marks_keeps_to_the_limit(tmp_path):
     shown = len(re.findall(r"^\d+ +\| [\d:]+ +\| 10:00 ", answer, flags=re.MULTILINE))
     assert 39_900 < len(answer) <= 40_000 and shown + left_out == 2000
     assert "| 0:00*" in answer and "\n\n* Heart rate zones cover less than" in answer
+
+
+def test_a_multisport_workout_has_a_distance_and_pace_per_sport_only(tmp_path):
+    connection = connect(tmp_path, triathlon(), triathlon("EARLIER", start="2026-01-04T07:00:00+01:00"))
+    answer = get_workout(connection)
+    assert "\nDistance: one per sport, see the steps\n" in answer and "average pace" not in answer
+    assert [(step["Type"], step["Distance"], step["Pace"]) for step in table(answer, "Steps")] == [
+        ("Swimming", "0.75 km", "2:00 /100 m"), ("Transition", "–", "–"), ("Cycling", "20.00 km", "2:00 /km"),
+        ("Running", "5.00 km", "5:00 /km"),
+    ]
+    assert not {"Distance", "Pace"} & set(table(answer, "Last 5")[0])
+
+
+def test_a_multisport_workout_without_steps_does_not_name_them(tmp_path):
+    aborted = triathlon()
+    del aborted["activities"][1:]
+    assert "\nDistance: one per sport\n" in get_workout(connect(tmp_path, aborted))
 
 
 def test_never_shows_coordinates_calories_or_raw_json(tmp_path):

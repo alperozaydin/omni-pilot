@@ -183,6 +183,21 @@ def sample_run(**changes: object) -> dict:
     }
 
 
+def triathlon(workout_id: str = "TRI", start: str = "2026-01-05T07:00:00+01:00") -> dict:
+    """A swim of 750 m, a ride of 20 km and a run of 5 km, with their distances in the workout's own totals too."""
+    parts = [("swimming", "distanceSwimming", 0, 900, 750), ("transition", None, 900, 120, None),
+             ("cycling", "distanceCycling", 1020, 2400, 20000), ("running", "distanceWalkingRunning", 3420, 1500, 5000)]
+    totals = {key: {"unit": "m", "sum": meters} for _, key, _, _, meters in parts if key}
+    document = simple_document(workout_id, start=start, activityType="swimBikeRun", durationSeconds=4920,
+                               statistics={"heartRate": {"average": 152}, **totals})
+    document["activities"] = [
+        {"activityType": kind, "startT": begin, "durationSeconds": seconds,
+         "statistics": {"heartRate": {"average": 152}, **({key: {"unit": "m", "sum": meters}} if key else {})}}
+        for kind, key, begin, seconds, meters in parts
+    ]
+    return document
+
+
 def interval_run() -> dict:
     """A warm-up of 10:00, then twice 1:00 fast and 2:00 easy, with a pause of 47 s in the first fast minute.
 

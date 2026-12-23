@@ -8,7 +8,7 @@ from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.list_workouts import MAX_WORKOUTS, list_workouts
 from omni_pilot_cloud.server.periods import period, today_in_berlin
 from omni_pilot_cloud.server.workouts import in_period
-from tests_cloud.helpers import connect, dive, heart_rate_zones, sample_run, simple_document
+from tests_cloud.helpers import connect, dive, heart_rate_zones, sample_run, simple_document, triathlon
 
 TODAY = date(2026, 1, 5)
 LITTLE_COVERED = "* Heart rate zones cover less than 90% of this workout, so the real Zone 3+ Time may be longer."
@@ -197,3 +197,8 @@ def test_the_mark_is_explained_only_on_the_page_that_has_it(tmp_path):
     assert "*" not in first
     second = call(connection, **next_call(first))
     assert "| 0:00*" in second and second.count(LITTLE_COVERED) == 1
+
+
+def test_a_multisport_workout_has_no_distance(tmp_path):
+    answer = call(connect(tmp_path, triathlon()))
+    assert "| Swim bike run (4 steps) | 1:22:00  | 152    | –       | –      | –        | TRI\n" in answer

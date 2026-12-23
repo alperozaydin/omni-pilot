@@ -94,7 +94,9 @@ def _figures(summary: Summary, row: sqlite3.Row) -> str:
         _line("Duration", _duration(summary)),
         _line("Effort", _effort(summary)),
     ]
-    if summary.distance_m is not None or _is_run(summary):
+    if summary.multisport:
+        lines.append(_line("Distance", "one per sport, see the steps" if summary.steps > 1 else "one per sport"))
+    elif summary.distance_m is not None or _is_run(summary):
         lines.append(_line("Distance", _distance(summary)))
     if row["elevation_ascended_m"] is not None:
         lines.append(_line("Elevation gain", _amount(row["elevation_ascended_m"], " m")))

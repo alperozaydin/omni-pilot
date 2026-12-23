@@ -22,6 +22,7 @@ class Kind:
 
 
 STRENGTH = Kind("Strength training", ("traditionalStrengthTraining", "functionalStrengthTraining"))
+_MULTISPORT = "swimBikeRun"
 _ENOUGH_ZONES = 0.9  # share of the active time that heart rate zones have to cover
 
 
@@ -51,6 +52,10 @@ class Summary:
         return self.activity_type == "swimming"
 
     @property
+    def multisport(self) -> bool:
+        return self.activity_type == _MULTISPORT
+
+    @property
     def title(self) -> str:
         name = type_name(self.activity_type)
         return f"{name} ({self.steps} steps)" if self.steps > 1 else name
@@ -76,9 +81,10 @@ def zone3_notes(shown: list[Summary]) -> list[str]:
 
 
 # Zone 3+ Time is a gap when no zone has any time, or when a zone that counts has no figure: the sum would be too low.
-_SUMMARIES = """
-SELECT workout_id, archive_key, date, start_time, end_time, start_utc, activity_type, duration_s, elapsed_s, distance_m,
-    avg_heart_rate,
+# The index has only the first sport's distance of a multisport workout, and its pace would be over the time of all.
+_SUMMARIES = f"""
+SELECT workout_id, archive_key, date, start_time, end_time, start_utc, activity_type, duration_s, elapsed_s,
+    CASE WHEN activity_type = '{_MULTISPORT}' THEN NULL ELSE distance_m END AS distance_m, avg_heart_rate,
     (SELECT CASE WHEN SUM(seconds) > 0 AND COUNT(*) FILTER (WHERE zone >= 3 AND seconds IS NULL) = 0
             THEN TOTAL(seconds) FILTER (WHERE zone >= 3) END
      FROM watch_workout_zones AS zones
