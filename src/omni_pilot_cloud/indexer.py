@@ -84,6 +84,8 @@ def _build(store: Store, path: Path) -> RebuildResult:
     failed = {}
     with closing(health_index.create(path)) as connection:
         for archive_key in store.list_keys(ARCHIVE_PREFIX):
+            if archive_key.endswith("/"):
+                continue  # a folder made in the console
             archived = store.get(archive_key)
             if archived is None:
                 continue  # deleted since the listing

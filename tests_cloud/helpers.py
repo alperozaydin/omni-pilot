@@ -4,6 +4,9 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from urllib.parse import quote_plus
+
+from omni_pilot_cloud import TRIGGER_PREFIXES
 
 
 def _statistics(n: float) -> dict:
@@ -160,3 +163,38 @@ def index_rows(store) -> dict[str, list[dict]]:
             table: sorted((dict(row) for row in connection.execute(f"SELECT * FROM {table}")), key=str)
             for table in sorted(tables)
         }
+
+
+def s3_event(*objects: tuple[str, str | None]) -> dict:
+    """The event S3 sends for new objects, given as (key, version ID)."""
+    return {
+        "Records": [
+            {
+                "eventSource": "aws:s3", "eventName": "ObjectCreated:Put",
+                "s3": {
+                    "bucket": {"name": "omni-pilot-data"},
+                    "object": {"key": quote_plus(key, safe="/"), "versionId": version_id},
+                },
+            }
+            for key, version_id in objects
+        ]
+    }
+
+
+def deliver(store) -> None:
+    """Run the function for every object that is new since the last call, and for those it writes itself."""
+    from omni_pilot_cloud.handler import run
+
+    delivered = store.__dict__.setdefault("delivered_in_test", set())
+    while True:
+        listing = store._client.list_object_versions(Bucket=store._bucket).get("Versions", [])
+        new = [
+            (version["Key"], version["VersionId"])
+            for version in listing
+            if version["Key"].startswith(TRIGGER_PREFIXES) and version["VersionId"] not in delivered
+        ]
+        if not new:
+            return
+        for key, version_id in new:
+            delivered.add(version_id)
+            run(s3_event((key, version_id)), store)

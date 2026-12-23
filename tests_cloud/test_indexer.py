@@ -265,3 +265,10 @@ def test_a_file_missing_from_the_archive_fails(store):
 def test_an_empty_archive_gives_an_empty_index(store):
     assert rebuild(store).indexed == 0
     assert index_rows(store)["watch_workouts"] == []
+
+
+def test_a_folder_made_in_the_console_is_no_file(store):
+    archive(store, full("A"))
+    store.put("archive/workouts/", b"")
+    result = rebuild(store)
+    assert (result.indexed, result.failed) == (1, {})
