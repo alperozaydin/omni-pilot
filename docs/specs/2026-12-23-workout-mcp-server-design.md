@@ -65,7 +65,7 @@ Settled by the prototype:
 - `Authorization: Bearer <token>`, one token per client.
 - The check runs before the MCP code sees the request. A missing or unknown token gets a 401.
 - AWS holds only SHA-256 fingerprints, one SSM parameter per client under one path (Standard, `SecureString`). The parameter's name is the client's name.
-- The server keeps the list for 5 minutes. For an unknown token it looks again right away, at most every 10 seconds per instance. So a new token works at once, and a removed one stops within 5 minutes.
+- The server keeps the list for 5 minutes. For an unknown token it looks again right away, at most every 10 seconds per instance. So a new token works within 10 seconds, usually at once, and a removed one stops within 5 minutes.
 - If SSM can't be reached, a known token works until the list is 5 minutes old. After that, and for an unknown token that can't be looked up, the answer is a 503, not a 401: the token may be fine, and no request gets in on an outdated list.
 
 **Commands on the Mac** (with the user's AWS login)
@@ -77,7 +77,7 @@ Settled by the prototype:
 
 - **A name that exists is refused.** Overwriting it would cut off a connected client. To replace a token without interruption, create one under a new name (such as `claude-2`), switch the client, then remove the old one.
 - If copying to the clipboard fails, the stored fingerprint is removed again, and the command says so.
-- Names may have lowercase letters, digits and `-`.
+- Names may have lowercase letters, digits and `-`, at most 50 characters, and start with a letter or digit.
 
 ## 5. Reading the Health Index
 
@@ -95,7 +95,7 @@ Settled by the prototype:
 - **Size:** at most 40,000 characters per answer and 50 workouts per list. Splits, steps and curve rows count only towards the characters. What is left out is counted, with the way to get it: whole workouts go first, by their IDs. If a single workout is still too long, the ends of its tables go, and the answer points to `get_workout_series`.
 - **Never in an answer:** coordinates, calories burned, verdicts. The tools pick single fields for an answer and never pass on JSON from the index as it is.
 - **Times and dates:** a workout's own local time, and the local date it started on. Dates always have the weekday and the year. "Today" and default periods use Berlin time.
-- **Periods** include both ends. Only a start: up to today. Only an end: the 4 weeks up to it.
+- **Periods** include both ends. Only a start: up to today. Only an end: the 4 weeks up to it. If the newest workout has a later date than Berlin's today (recorded in a time zone ahead), a period without a given end goes up to its date.
 - **Numbers:** heart rate, power and cadence as whole numbers, distance in km with two decimals, pace as min:s per km (per 100 m for swims), durations as min:s or h:min:s.
 - **Names of types** are written out (`Traditional strength training`).
 
@@ -198,7 +198,7 @@ Workouts have arrived up to Mon 5 Jan 2026.
 ```
 
 - **Minutes** count from the start with pauses included, as in the file. A shorter part gives a finer curve.
-- **Rows:** the shortest of 10, 15, 20 or 30 seconds, 1, 2, 3, 5, 10, 15 or 30 minutes that gives at most 120 rows. Longer workouts get longer rows.
+- **Rows:** the shortest of 10, 15, 20 or 30 seconds, 1, 2, 3, 5, 10, 15 or 30 minutes that gives at most 120 rows. Longer workouts get longer rows. Above 60 hours, 30-minute rows give more than 120.
 - Rows inside a pause are left out, and the pauses are named.
 - A metric that was asked for but isn't in the file is named as `not recorded`. If none of them is, that is an error.
 
@@ -248,7 +248,7 @@ The parent domain is the hostname without its first part, so the hostname must b
 
 ## 11. Build and Commands
 
-- A dependency group `server` (`mcp`, `mangum`) in `pyproject.toml`. `cloud` includes it for the tests. `requirements.txt` doesn't change, and `make sync-iphone` already leaves the cloud package out.
+- A dependency group `server` (`mcp`, `mangum`, `tzdata`) in `pyproject.toml`. `cloud` includes it for the tests. `requirements.txt` doesn't change, and `make sync-iphone` already leaves the cloud package out.
 - The build makes one package per function, by the same rules as today: locked versions, Linux ARM, compiled code with unchecked hashes, two builds identical.
 - **Each package holds only the modules its function needs.** Otherwise every change to a tool would show up as a change to `ingest` in `make infra-diff`.
 - `make infra-diff` and `make infra-deploy` build both packages and handle all three stacks.
