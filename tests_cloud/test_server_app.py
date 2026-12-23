@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import boto3
 import pytest
 from mcp.server import MCPServer
+from mcp.types import METHOD_NOT_FOUND
 
 from omni_pilot_cloud import INDEX_KEY, TOKEN_PATH
 from omni_pilot_cloud.server import get_workout as get_workout_module
@@ -348,6 +349,16 @@ def test_wrong_host_and_get(app, version):
 def test_many_requests_to_one_instance(app, version):
     gc.collect()  # would clean up the running MCP server if nothing referred to it
     assert [send(app, LAST_WORKOUT, version=version)["statusCode"] for _ in range(5)] == [200] * 5
+
+
+def test_a_subscription_is_refused_at_once(app, version):
+    """Otherwise the request stays open until Lambda's 30 seconds are over. Here it ends with a 500 after 5."""
+    limit = asyncio.get_event_loop().call_later(5, asyncio.get_event_loop().stop)
+    listen = {"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen", "params": {"notifications": {}}}
+    answer = send(app, listen, version=version)
+    limit.cancel()
+    assert answer["statusCode"] < 500
+    assert json.loads(answer["body"])["error"]["code"] == METHOD_NOT_FOUND
 
 
 def test_two_servers_in_one_process(app, store, ssm, tmp_path, keep_running, version):

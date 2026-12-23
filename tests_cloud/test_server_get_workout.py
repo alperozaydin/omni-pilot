@@ -110,6 +110,13 @@ def test_readable_errors(tmp_path, question, texts):
     assert [text for text in texts if text not in str(caught.value)] == []
 
 
+@pytest.mark.parametrize("question", [{"workout_id": "NOPE"}, {"type": "chess"}, {"date": "2026-01-04"}])
+def test_nothing_found_ends_with_the_age_of_the_data(tmp_path, question):
+    with pytest.raises(ReadableError) as caught:
+        get_workout(some_workouts(tmp_path), **question)
+    assert str(caught.value).split("\n")[1:] == ["Workouts have arrived up to Mon 5 Jan 2026."]
+
+
 def test_the_nearest_days_are_those_of_the_type(tmp_path):
     with pytest.raises(ReadableError) as caught:
         get_workout(some_workouts(tmp_path), date="2026-01-05", type="climbing")
@@ -151,6 +158,14 @@ def test_earlier_runs_with_steps_are_marked(tmp_path):
     one_step = {**sample_past(1)[0], "activities": [{"activityType": "running"}]}
     answer = get_workout(connect(tmp_path, later, sample_run(), one_step))
     assert [(row["ID"], row["Steps"]) for row in table(answer, "Last 5")] == [("TEST-1", "2"), ("TEST-0", "–")]
+
+
+def test_the_pace_in_the_last_five_is_over_the_active_time(tmp_path):
+    earlier = simple_document("EARLIER", start="2026-01-04T07:00:00+01:00", activityType="running",
+                              durationSeconds=1500, elapsedSeconds=2000,
+                              statistics={"distanceWalkingRunning": {"sum": 5000}})
+    [row] = table(get_workout(connect(tmp_path, sample_run(), earlier)), "Last 5")
+    assert (row["Duration"], row["Pace"]) == ("25:00", "5:00 /km")
 
 
 def test_both_strength_types_are_one_kind_and_say_that_sets_are_missing(tmp_path):
@@ -340,14 +355,24 @@ def test_a_multisport_workout_without_steps_does_not_name_them(tmp_path):
     assert "\nDistance: one per sport\n" in get_workout(connect(tmp_path, aborted))
 
 
+def test_the_steps_of_a_swim_have_pace_per_100_m(tmp_path):
+    steps = [{"activityType": kind, "durationSeconds": seconds, "statistics": {"distanceSwimming": {"sum": 200}}}
+             for kind, seconds in (("swimming", 240), (None, 300))]  # the second one takes the type of the workout
+    swim = {**simple_document(activityType="swimming"), "activities": steps}
+    paces = [step["Pace"] for step in table(get_workout(connect(tmp_path, swim)), "Steps")]
+    assert paces == ["2:00 /100 m", "2:30 /100 m"]
+
+
 def test_never_shows_coordinates_calories_or_raw_json(tmp_path):
     run = sample_run(routes=[{"fields": ["t", "latitude", "longitude"], "data": [[0, 12.3456, 65.4321]]}])
     calories = {"activeEnergyBurned": {"unit": "kcal", "sum": 98765}}
     run["workout"]["statistics"].update(calories)
-    run["workout"].update(averageMETs=9.75, metadata={"note": "secret-note"})
+    # The routes never reach the index, but metadata does, and it can hold anything.
+    metadata = {"note": "secret-note", "place": {"latitude": 12.3456, "longitude": 65.4321}}
+    run["workout"].update(averageMETs=9.75, metadata=metadata)
     for step in run["activities"]:
         step["statistics"].update(calories)
-        step["metadata"]["note"] = "secret-note"
+        step["metadata"].update(metadata)
     answer = get_workout(connect(tmp_path, run))
     private = ("98765", "12.3456", "65.4321", "secret-note", "{", "METs", "9.75")
     assert [text for text in private if text in answer] == []

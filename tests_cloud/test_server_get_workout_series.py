@@ -290,6 +290,14 @@ def test_minutes_with_decimals_give_the_same_rows_as_whole_ones(store, tmp_path,
     assert len(shown_rows(text)) == rows
 
 
+def test_a_part_has_the_sample_at_its_start_and_not_the_one_at_its_end(store, tmp_path):
+    """In floating point, 4.15 * 60 is 249.00000000000003 and 8.3 * 60 is 498.00000000000006."""
+    document = sample_run(series={"heartRate": curve(["t", "value"], [[249, 120], [490, 140], [498, 200]])})
+    lines = answer(store, tmp_path, document, start_minute=4.15, end_minute=8.3).split("\n")
+    assert lines[3] == "4:09 | 120"
+    assert lines[-3] == "8:09 | 140"
+
+
 @pytest.mark.parametrize(("times", "length"), [
     ({"end": "2026-01-05T07:40:00+01:00", "durationSeconds": 1800}, "40:00"),
     ({"end": "2026-01-05T07:40:00+01:00", "durationSeconds": 1800, "elapsedSeconds": 0}, "40:00"),

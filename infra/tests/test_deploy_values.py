@@ -52,14 +52,14 @@ def test_names_the_first_value_when_there_is_no_file(tmp_path):
 
 
 @pytest.mark.parametrize("hostname", [
-    "https://mcp.example.com", "example.com", "mcp.example.com/mcp", "mcp..com", "mcp.example.com.", ".mcp.example.com",
-    "-mcp.example.com", "mcp-.example.com", "mcp.exa_mple.com", "mcp.example.com:443", "mcp example.com",
-])
+    "https://mcp.example.net", "example.net", "mcp.example.net/mcp", "mcp..net", "mcp.example.net.", ".mcp.example.net",
+    "-mcp.example.net", "mcp-.example.net", "mcp.exa_mple.net", "mcp.example.net:443", "mcp example.net",
+])  # not example.com, which the error itself has as its example
 def test_refuses_a_hostname_that_cannot_be_right_without_repeating_it(tmp_path, hostname):
     path = _file(tmp_path, f"{ALERT}\n{ZONE}\nOMNI_PILOT_MCP_HOSTNAME={hostname}\n")
     with pytest.raises(DeployValueError, match=r"OMNI_PILOT_MCP_HOSTNAME.*mcp\.example\.com") as error:
         load_deploy_values(path)
-    assert hostname not in str(error.value).replace("mcp.example.com", "")
+    assert hostname not in str(error.value)
 
 
 @pytest.mark.parametrize("zone_id", ["/hostedzone/Z123", "z0123456789example", "Z!", "Z123 456", "Z123-456", "ABC123"])

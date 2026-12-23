@@ -1,6 +1,7 @@
 """The packages of the two functions. The first run downloads the locked packages."""
 import ast
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,21 +72,19 @@ def _source(module: str) -> Path | None:
 
 
 def _imported_by(module: str) -> set[str]:
-    """The modules of ours that this module imports, anywhere in its code."""
+    """Every name this module imports, anywhere in its code: modules, and what it takes from them."""
     found = set()
     for node in ast.walk(ast.parse(_source(module).read_text())):
         if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names = [node.module, *(f"{node.module}.{alias.name}" for alias in node.names)]
-        else:
-            continue
-        found |= {name for name in names if _source(name)}
+            found |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, f"{module}: write the import in line {node.lineno} with its full name"
+            found |= {node.module, *(f"{node.module}.{alias.name}" for alias in node.names)}
     return found
 
 
-def _needed(entry: str) -> set[Path]:
-    """The files the entry module needs: everything it imports, in turn, and the packages around each."""
+def _needed(entry: str) -> set[str]:
+    """The modules of ours the entry module needs: everything it imports, in turn, and the packages around each."""
     pending, seen = [entry], set()
     while pending:
         module = pending.pop()
@@ -93,8 +92,8 @@ def _needed(entry: str) -> set[Path]:
             seen.add(module)
             parts = module.split(".")
             pending += [".".join(parts[:count]) for count in range(1, len(parts))]
-            pending += _imported_by(module)
-    return {_source(module) for module in seen}
+            pending += [name for name in _imported_by(module) if _source(name)]
+    return seen
 
 
 @pytest.mark.parametrize(("name", "entry"), ENTRIES.items())
@@ -102,5 +101,15 @@ def test_holds_exactly_the_modules_the_function_imports(builds, name, entry):
     """The module lists in build.sh are kept by hand, so a change to a tool can't change the other package."""
     package = builds[0] / name / "omni_pilot_cloud"
     held = {path.relative_to(package.parent) for path in package.rglob("*.py")}
-    needed = {path.relative_to(SOURCE) for path in _needed(entry)}
+    needed = {_source(module).relative_to(SOURCE) for module in _needed(entry)}
     assert held == needed
+
+
+@pytest.mark.parametrize(("name", "entry"), ENTRIES.items())
+def test_holds_every_package_the_function_imports(builds, name, entry):
+    """No other test can notice one that is missing: the environment of the cloud tests has those of both functions."""
+    held = {path.name.partition(".")[0] for path in (builds[0] / name).iterdir()}  # six.py is `six`
+    there = held | {"boto3", "botocore"} | sys.stdlib_module_names  # Lambda brings the last two
+    missing = {(module, imported) for module in _needed(entry) for imported in _imported_by(module)
+               if imported.partition(".")[0] not in there}
+    assert missing == set()

@@ -183,14 +183,19 @@ def test_a_clock_set_back_never_extends_the_list(ssm, clock, looks):
     assert len(looks) == 2
 
 
-def test_a_clock_set_back_looks_again_for_an_unknown_token(ssm, clock, looks):
+def test_a_clock_set_back_looks_again_for_an_unknown_token(ssm, clock, looks, down):
     clock.seconds = 1000
     tokens = Tokens(ssm, now=clock)
     assert tokens.client_of("secret-1") is None
+    down["fail"] = True
+    clock.seconds = 1020
+    with pytest.raises(LoginUnavailable):
+        tokens.client_of("secret-1")
+    down["fail"] = False
     add_client(ssm, "claude", "secret-1")
-    clock.seconds = 998  # 2 s back: the list is valid, but the last look is not "less than 10 s ago"
+    clock.seconds = 1015  # the list from 1000 is valid, but the last look is 5 s in the future, not 5 s ago
     assert tokens.client_of("secret-1") == "claude"
-    assert len(looks) == 2
+    assert len(looks) == 3
 
 
 def test_a_failure_on_the_second_page(ssm, clock, looks):
