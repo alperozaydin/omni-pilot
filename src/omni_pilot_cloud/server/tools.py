@@ -137,7 +137,8 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
 
         workout_id: required, an ID from another answer.
         metrics: a list of heart_rate, pace, power and cadence.
-        start_minute, end_minute: the part to show, in minutes since the start of the workout, pauses included."""
+        start_minute, end_minute: the part to show, in minutes since the start of the workout, pauses included. That is
+        what get_workout shows as the Start of an interval step: 13:47 is 13.78."""
         with index.open() as connection:
             return series_answer(connection, store, workout_id, metrics, start_minute, end_minute)
 

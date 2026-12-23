@@ -4,8 +4,9 @@ import re
 import pytest
 
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_workout import get_workout
 from omni_pilot_cloud.server.get_workout_series import get_workout_series
-from tests_cloud.helpers import archive, connect, sample_run
+from tests_cloud.helpers import archive, connect, interval_run, sample_run
 
 EXPECTED = """\
 Running, Mon 5 Jan 2026, 07:00, ID TEST-1
@@ -225,7 +226,26 @@ def test_wrong_parts_are_readable_errors(store, tmp_path, part, text):
 
 def test_an_end_beyond_the_workout_is_cut(store, tmp_path):
     text = answer(store, tmp_path, start_minute=40, end_minute=500)
-    assert text.split("\n")[1] == "40:00 to 41:00 of 41:00, averages per 10 s."
+    assert text.split("\n")[1] == "40:00 to 41:00 of 41:00, averages per 10 s. Paused before this part: 1:00."
+
+
+def test_the_start_of_a_step_finds_it_in_the_curve(store, tmp_path):
+    archive(store, interval_run())
+    index = connect(tmp_path, interval_run())
+    assert "\n2.2.1 | 13:47 | 1:00 " in get_workout(index)
+    lines = get_workout_series(index, store, "INTERVALS", start_minute=13.79, end_minute=14.78).split("\n")
+    assert lines[1] == "13:47 to 14:47 of 16:47, averages per 10 s. Paused before this part: 0:47."
+    assert [line.split(" | ")[1:] for line in lines[3:9]] == [["170   ", "4:10 /km"]] * 6
+
+
+@pytest.mark.parametrize(("start", "end", "pauses"), [
+    (0, 12, " Paused: 10:30 to 11:17."), (11, 12, " Paused before this part: 0:30. Paused: 11:00 to 11:17."),
+    (10.5, 12, " Paused: 10:30 to 11:17."), (12, 13, " Paused before this part: 0:47."), (1, 2, ""),
+])
+def test_pauses_are_named_inside_and_before_the_part(store, tmp_path, start, end, pauses):
+    archive(store, interval_run())
+    text = get_workout_series(connect(tmp_path, interval_run()), store, "INTERVALS", start_minute=start, end_minute=end)
+    assert re.fullmatch(r"\S+ to \S+ of 16:47, averages per \d+ s\.(.*)", text.split("\n")[1])[1] == pauses
 
 
 def test_an_unknown_id_and_a_missing_file(store, tmp_path):

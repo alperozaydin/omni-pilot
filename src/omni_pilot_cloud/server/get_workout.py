@@ -30,7 +30,7 @@ _LONGEST_ID = 200  # of an unknown workout, repeated in the error
 _POSITION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,6}){0,5}")
 
 _SPLIT_COLUMNS = ("Time", "Pace", "Avg HR", "Max HR", "Power", "Cadence", "Up", "Down")
-_STEP_COLUMNS = ("Step", "Type", "Time", "Distance", "Pace", "Avg HR", "Max HR", "Power")
+_STEP_COLUMNS = ("Step", "Start", "Type", "Time", "Distance", "Pace", "Avg HR", "Max HR", "Power")
 _EARLIER_COLUMNS = ("Date", "Duration", "Avg HR", "Zone 3+", "Effort", "Steps", "Distance", "Pace", "ID")
 
 
@@ -172,7 +172,7 @@ def _steps(connection: sqlite3.Connection, summary: Summary) -> list[Table]:
     if summary.steps < 2:
         return []
     steps = connection.execute(
-        "SELECT step, activity_type, duration_s, statistics_json, metadata_json FROM watch_workout_steps "
+        "SELECT step, activity_type, start_s, duration_s, statistics_json, metadata_json FROM watch_workout_steps "
         "WHERE workout_id = ? ORDER BY step", (summary.workout_id,)).fetchall()
     types_differ = len({step["activity_type"] for step in steps}) > 1
     positions = [_position(_stored(step["metadata_json"])) for step in steps]
@@ -182,15 +182,19 @@ def _steps(connection: sqlite3.Connection, summary: Summary) -> list[Table]:
         meters = _step_distance(statistics)
         swim = (step["activity_type"] or summary.activity_type) == "swimming"
         rows.append((
-            position or str(step["step"]), type_name(step["activity_type"]) if types_differ else None,
+            position or str(step["step"]), clock(step["start_s"]),
+            type_name(step["activity_type"]) if types_differ else None,
             clock(step["duration_s"]), km(meters), pace(step["duration_s"], meters, swim),
             whole(number(statistics, "heartRate", "average")), whole(number(statistics, "heartRate", "max")),
             _power(number(statistics, "runningPower", "average"), number(statistics, "cyclingPower", "average")),
         ))
-    title = "Steps"
+    hints = []
     if any(positions):
-        title += " (3.2.1 = block 3, repeat 2, step 1; the file doesn't name warm-ups or recoveries)"
-    return [Table(_STEP_COLUMNS, rows, title, frozenset({"Type", "Distance", "Pace", "Max HR", "Power"}))]
+        hints.append("3.2.1 = block 3, repeat 2, step 1; the file doesn't name warm-ups or recoveries")
+    if any(step["start_s"] is not None for step in steps):
+        hints.append("Start counts pauses, Time doesn't")
+    title = f"Steps ({'; '.join(hints)})" if hints else "Steps"
+    return [Table(_STEP_COLUMNS, rows, title, frozenset({"Start", "Type", "Distance", "Pace", "Max HR", "Power"}))]
 
 
 def _position(metadata: object) -> str | None:

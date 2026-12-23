@@ -171,6 +171,9 @@ def _part(start_minute: float | None, end_minute: float | None, workout_end: flo
 def _part_line(start: float, end: float, workout_end: float, length: int, paused: list[Span]) -> str:
     unit = f"{length} s" if length < 60 else f"{length // 60} min"
     line = f"{clock(start)} to {clock(end)} of {clock(workout_end)}, averages per {unit}."
+    before = clock(start - curves.active_seconds((0.0, start), paused))
+    if before != clock(0):  # the times of the steps in get_workout don't add up to this part's start
+        line += f" Paused before this part: {before}."
     inside = [(max(begin, start), min(finish, end)) for begin, finish in paused if begin < end and finish > start]
     if inside:
         line += " Paused: " + ", ".join(f"{clock(begin)} to {clock(finish)}" for begin, finish in inside) + "."

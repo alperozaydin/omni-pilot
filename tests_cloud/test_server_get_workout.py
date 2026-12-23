@@ -7,7 +7,15 @@ from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.get_workout import get_workout
 from omni_pilot_cloud.server.periods import parse_day
 from omni_pilot_cloud.server.workouts import number
-from tests_cloud.helpers import connect, dive, heart_rate_zones, sample_past, sample_run, simple_document
+from tests_cloud.helpers import (
+    connect,
+    dive,
+    heart_rate_zones,
+    interval_run,
+    sample_past,
+    sample_run,
+    simple_document,
+)
 
 EXPECTED = """\
 Running (2 steps), Mon 5 Jan 2026, 07:00 to 07:41
@@ -34,10 +42,11 @@ km      | Time | Pace     | Avg HR | Max HR | Power | Cadence | Up  | Down
 1       | 6:05 | 6:05 /km | 131    | 142    | 215 W | 160     | 6 m | 4 m
 0.42 km | 2:27 | 5:50 /km | 148    | 155    | 232 W | 166     | 2 m | 3 m
 
-Steps (3.2.1 = block 3, repeat 2, step 1; the file doesn't name warm-ups or recoveries)
-Step  | Time  | Distance | Pace     | Avg HR | Max HR | Power
-1.1.1 | 10:00 | 1.60 km  | 6:15 /km | 130    | 141    | 210 W
-3.2.1 | 1:00  | 0.25 km  | 4:00 /km | 165    | 171    | 310 W
+Steps (3.2.1 = block 3, repeat 2, step 1; the file doesn't name warm-ups or recoveries; Start counts pauses, \
+Time doesn't)
+Step  | Start | Time  | Distance | Pace     | Avg HR | Max HR | Power
+1.1.1 | 0:00  | 10:00 | 1.60 km  | 6:15 /km | 130    | 141    | 210 W
+3.2.1 | 11:00 | 1:00  | 0.25 km  | 4:00 /km | 165    | 171    | 310 W
 
 Last 5 before this one, same type
 Date            | Duration | Avg HR | Zone 3+ | Effort | Distance | Pace     | ID
@@ -226,11 +235,29 @@ def test_steps_without_a_position_are_numbered(tmp_path):
     run["activities"][0]["metadata"] = {"WOIntervalStepKeyPath": "first"}
     del run["activities"][1]["metadata"]
     answer = get_workout(connect(tmp_path, run))
-    assert "\n\nSteps\nStep | Time" in answer
+    assert "\n\nSteps (Start counts pauses, Time doesn't)\nStep | Start | Time" in answer
     assert [row["Step"] for row in table(answer, "Steps")] == ["1", "2"]
 
     run["activities"][0]["activityType"] = "cycling"
-    assert [row["Type"] for row in table(get_workout(connect(tmp_path, run)), "Steps")] == ["Cycling", "Running"]
+    answer = get_workout(connect(tmp_path, run))
+    assert "\nStep | Start | Type    | Time" in answer
+    assert [row["Type"] for row in table(answer, "Steps")] == ["Cycling", "Running"]
+
+
+def test_steps_without_a_start_have_no_such_column(tmp_path):
+    run = sample_run()
+    del run["activities"][0]["startT"]
+    assert [row["Start"] for row in table(get_workout(connect(tmp_path, run)), "Steps")] == ["–", "11:00"]
+    del run["activities"][1]["startT"]
+    assert "warm-ups or recoveries)\nStep  | Time" in get_workout(connect(tmp_path, run))
+
+
+def test_a_step_after_a_pause_starts_later_than_the_times_add_up_to(tmp_path):
+    steps = table(get_workout(connect(tmp_path, interval_run())), "Steps")
+    assert [(step["Step"], step["Start"], step["Time"]) for step in steps] == [
+        ("1.1.1", "0:00", "10:00"), ("2.1.1", "10:00", "1:00"), ("2.1.2", "11:47", "2:00"), ("2.2.1", "13:47", "1:00"),
+        ("2.2.2", "14:47", "2:00"),
+    ]
 
 
 def test_only_a_short_last_split_shows_its_distance(tmp_path):
@@ -273,6 +300,18 @@ def test_swims_have_pace_per_100_m(tmp_path):
     assert table(answer, "Last 5")[0]["Pace"] == "2:00 /100 m"
 
 
+def test_a_long_workout_with_marks_keeps_to_the_limit(tmp_path):
+    run = interval_run()
+    run["activities"] = [{**run["activities"][0], "startT": 10 * n, "metadata": {}} for n in range(2000)]
+    earlier = simple_document("LITTLE", start="2026-01-03T07:00:00+01:00", activityType="running", durationSeconds=600)
+    earlier["zones"] = heart_rate_zones(20, 0, 0)
+    answer = get_workout(connect(tmp_path, run, earlier))
+    left_out = int(re.search(r"… (\d+) more rows\. get_workout_series", answer)[1])
+    shown = len(re.findall(r"^\d+ +\| [\d:]+ +\| 10:00 ", answer, flags=re.MULTILINE))
+    assert 39_900 < len(answer) <= 40_000 and shown + left_out == 2000
+    assert "| 0:00*" in answer and "\n\n* Heart rate zones cover less than" in answer
+
+
 def test_never_shows_coordinates_calories_or_raw_json(tmp_path):
     run = sample_run(routes=[{"fields": ["t", "latitude", "longitude"], "data": [[0, 12.3456, 65.4321]]}])
     calories = {"activeEnergyBurned": {"unit": "kcal", "sum": 98765}}
@@ -295,8 +334,8 @@ def test_odd_values_are_gaps(tmp_path):
     assert table(answer, "Splits") == [{"km": "1", **gaps}, {"km": "2", **gaps}]
     steps = table(answer, "Steps")
     assert steps[0]["Step"] == "1.1.1" and steps[0]["Avg HR"] == "130"
-    assert steps[1] == {"Step": "2", "Time": "1:00", "Distance": "–", "Pace": "–", "Avg HR": "–", "Max HR": "–",
-                        "Power": "–"}
+    assert steps[1] == {"Step": "2", "Start": "11:00", "Time": "1:00", "Distance": "–", "Pace": "–", "Avg HR": "–",
+                        "Max HR": "–", "Power": "–"}
 
 
 @pytest.mark.parametrize("splits", [{}, {"items": None}, {"items": "text"}, {"items": []}])

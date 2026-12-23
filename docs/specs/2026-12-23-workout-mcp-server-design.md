@@ -145,9 +145,9 @@ km | Time | Pace     | Avg HR | Max HR | Power | Cadence | Up  | Down
 1  | 6:05 | 6:05 /km | 131    | 142    | 215 W | 160     | 6 m | 4 m
 …
 
-Steps (3.2.1 = block 3, repeat 2, step 1; the file doesn't name warm-ups or recoveries)
-Step  | Time | Distance | Pace     | Avg HR | Max HR | Power
-3.2.1 | 1:00 | 0.25 km  | 4:00 /km | 165    | 171    | 310 W
+Steps (3.2.1 = block 3, repeat 2, step 1; the file doesn't name warm-ups or recoveries; Start counts pauses, Time doesn't)
+Step  | Start | Time | Distance | Pace     | Avg HR | Max HR | Power
+3.2.1 | 26:00 | 1:00 | 0.25 km  | 4:00 /km | 165    | 171    | 310 W
 …
 
 Last 5 before this one, same type
@@ -160,7 +160,7 @@ Workouts have arrived up to Mon 5 Jan 2026.
 
 - **Effort:** the user's rating. Only without one, Apple's estimate, named as such.
 - **Splits** are shown for every type whose file has them: per km, and per 100 m for swims. A shorter last split shows its distance.
-- **Steps** are shown when a workout has more than one. Their number comes from the position in the file (`WOIntervalStepKeyPath`, counted from 1). Without a position, they are numbered in order. If a workout mixes types, each step shows its own.
+- **Steps** are shown when a workout has more than one. Their number comes from the position in the file (`WOIntervalStepKeyPath`, counted from 1). Without a position, they are numbered in order. If a workout mixes types, each step shows its own. `Start` is the time since the start of the workout with pauses included, so after a pause it is later than the times of the steps before it add up to. It is what `start_minute` in §7.3 takes, and it's left out when no step has it.
 - **Last 5** are the five of the same kind that started before this one, so looking back at an old workout compares it with its own time. Runs with steps are marked. Until BAR-149 brings session names, all strength workouts count as one kind.
 - **Strength workouts** say in one line that sets, reps and load aren't part of the answers yet. Otherwise Claude could conclude that nothing was logged.
 - **Zones that cover little of the workout:** if heart rate zones add up to less than 90% of the active time, one line gives the share (`Heart rate zones cover 12% of this workout.`). If they add up to nothing, Zone 3+ Time is `not recorded`. Some dives and swims are like this. In tables of workouts ("Last 5" and `list_workouts`), a Zone 3+ Time of such a workout has a `*` (`0:00*`), and one line under the table explains it: `* Heart rate zones cover less than 90% of this workout, so the real Zone 3+ Time may be longer.` The line is there only when the table has a `*`. Without a known active time there is no mark.
@@ -198,9 +198,9 @@ From | Avg HR | Pace     | Power | Cadence
 Workouts have arrived up to Mon 5 Jan 2026.
 ```
 
-- **Minutes** count from the start with pauses included, as in the file. A shorter part gives a finer curve.
+- **Minutes** count from the start with pauses included, as in the file and as the steps' `Start` in §7.1. A shorter part gives a finer curve.
 - **Rows:** the shortest of 10, 15, 20 or 30 seconds, 1, 2, 3, 5, 10, 15 or 30 minutes that gives at most 120 rows. Longer workouts get longer rows. Above 60 hours, 30-minute rows give more than 120.
-- Rows inside a pause are left out, and the pauses are named.
+- Rows inside a pause are left out, and the pauses are named. If there was a pause before the part, the second line says for how long: `13:47 to 14:47 of 16:47, averages per 10 s. Paused before this part: 0:47.`
 - A metric that was asked for but isn't in the file is named as `not recorded`. If none of them is, that is an error.
 
 ## 8. Calculations

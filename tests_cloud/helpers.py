@@ -183,6 +183,38 @@ def sample_run(**changes: object) -> dict:
     }
 
 
+def interval_run() -> dict:
+    """A warm-up of 10:00, then twice 1:00 fast and 2:00 easy, with a pause of 47 s in the first fast minute.
+
+    So the second one starts at 13:47, although the steps before it take 13:00. Heart rate is 170 when fast, else 130.
+    """
+    steps = [("0.0.0", 0, 600, 2.5), ("1.0.0", 600, 60, 4), ("1.0.1", 707, 120, 2), ("1.1.0", 827, 60, 4),
+             ("1.1.1", 887, 120, 2)]  # position, start, active seconds, meters per second
+    pause = range(630, 677)
+    moving = []  # (second, meters per second)
+    for _, start, seconds, speed in steps:
+        moving += [(t, speed) for t in range(start, 1007) if t not in pause][:seconds]
+    run = simple_document(
+        "INTERVALS", activityType="running", end="2026-01-05T07:16:47+01:00", durationSeconds=960, elapsedSeconds=1007,
+        statistics={"heartRate": {"average": 135}, "distanceWalkingRunning": {"sum": 2460}})
+    run["activities"] = [
+        {
+            "activityType": "running", "startT": start, "durationSeconds": seconds,
+            "statistics": {"heartRate": {"average": 170 if speed == 4 else 130},
+                           "distanceWalkingRunning": {"sum": seconds * speed}},
+            "metadata": {"WOIntervalStepKeyPath": position},
+        }
+        for position, start, seconds, speed in steps
+    ]
+    run["events"] = [{"type": "pause", "t": pause.start}, {"type": "resume", "t": pause.stop}]
+    distance = [[t, 1, speed] for t, speed in moving]
+    run["series"] = {
+        "heartRate": {"fields": ["t", "value"], "data": [[t, 170 if speed == 4 else 130] for t, speed in moving]},
+        "distanceWalkingRunning": {"fields": ["t", "duration", "value"], "data": distance},
+    }
+    return run
+
+
 # (ID, start, active seconds, average heart rate, seconds in zone 3, rating, meters), newest first
 _PAST_RUNS = [
     ("TEST-0", "2026-01-03T09:00:00+01:00", 2110, 141, 380, 4, 5800),

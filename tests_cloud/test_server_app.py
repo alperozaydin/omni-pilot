@@ -160,6 +160,11 @@ def test_lists_three_read_only_tools(app, version):
             assert parameter in tool["description"]
 
 
+def test_says_that_start_minute_is_the_start_of_a_step(app):
+    tools = {tool["name"]: tool for tool in json.loads(send(app)["body"])["result"]["tools"]}
+    assert "Start" in tools["get_workout_series"]["description"].partition("start_minute, end_minute:")[2]
+
+
 def test_says_how_to_read_the_answers(app):
     params = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
     answer = send(app, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
