@@ -93,3 +93,10 @@ def test_main_needs_a_known_command(capsys):
     with pytest.raises(SystemExit) as stopped:
         commands.main(["something-else"])
     assert stopped.value.code == 2
+
+
+def test_the_token_commands_need_a_name(capsys):
+    for command in ("mcp-token", "mcp-token-remove"):
+        with pytest.raises(SystemExit) as stopped:
+            commands.main([command])
+        assert stopped.value.code == 2

@@ -9,13 +9,17 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
-from omni_pilot_cloud import FUNCTION_NAME, REGION
+from omni_pilot_cloud import FUNCTION_NAME, REGION, mcp_tokens
 
 
 def lambda_client():
     """A client that waits for a whole run (15 minutes) and never sends the same command twice."""
     config = Config(read_timeout=910, retries={"total_max_attempts": 1}, tcp_keepalive=True)
     return boto3.client("lambda", region_name=REGION, config=config)
+
+
+def ssm_client():
+    return boto3.client("ssm", region_name=REGION)
 
 
 def rebuild_index(client) -> int:
@@ -51,8 +55,15 @@ def rebuild_index(client) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omni_pilot_cloud.commands")
-    parser.add_argument("command", choices=["rebuild-index"])
-    parser.parse_args(argv)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("rebuild-index")
+    for command in ("mcp-token", "mcp-token-remove"):
+        commands.add_parser(command).add_argument("name")
+    arguments = parser.parse_args(argv)
+    if arguments.command == "mcp-token":
+        return mcp_tokens.create_token(ssm_client(), arguments.name)
+    if arguments.command == "mcp-token-remove":
+        return mcp_tokens.remove_token(ssm_client(), arguments.name)
     return rebuild_index(lambda_client())
 
 
