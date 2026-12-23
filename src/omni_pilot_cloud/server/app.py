@@ -6,6 +6,7 @@ of a tool or method, so only tools that exist and names that look like a method 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -15,10 +16,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from mangum import Mangum
-from mcp.server import transport_security
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import INTERNAL_ERROR
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.server.index_copy import IndexCopy
@@ -27,65 +29,92 @@ from omni_pilot_cloud.server.tools import CRASHED, build_server, seen
 from omni_pilot_cloud.store import Store
 
 _METHOD = re.compile(r"[A-Za-z/_]{1,40}")
+_LIBRARIES = ("mcp", "mangum", "opentelemetry", "asyncio")  # what runs around our code, by the names of the loggers
 
 
 def start(store: Store, tokens: Tokens, hostname: str, *, folder: Path = Path("/tmp"),
           now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> Callable[[dict, object], dict]:
     """Start the MCP server for all requests of this Lambda instance, and return the Lambda handler."""
-    for name in ("mcp", "mangum"):
-        logging.getLogger(name).setLevel(logging.WARNING)
-    logging.getLogger(transport_security.__name__).setLevel(logging.ERROR)  # warns with a refused header's full text
+    for name in _LIBRARIES:
+        logger = logging.getLogger(name)
+        logger.handlers, logger.propagate = [_LibraryLog(logging.ERROR)], False
     server = build_server(store, IndexCopy(store, folder), now)
-    security = transport_security.TransportSecuritySettings(allowed_hosts=[hostname])
-    app = server.streamable_http_app(stateless_http=True, json_response=True, transport_security=security)
+    app = server.streamable_http_app(stateless_http=True, json_response=True,
+                                     transport_security=TransportSecuritySettings(allowed_hosts=[hostname]))
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     running = app.router.lifespan_context(app)
     loop.run_until_complete(running.__aenter__())
-    answer = Mangum(_guarded(app, tokens), lifespan="off")
+    respond = Mangum(_guarded(app, tokens), lifespan="off")
 
     def handle(event: dict, context: object) -> dict:
+        started = time.monotonic()
+        line: dict[str, object] = {}
+        seen.set(line)
         asyncio.set_event_loop(loop)
-        return answer(event, context)
+        try:
+            answer = _judged(respond(event, context), line)
+        except Exception as error:  # noqa: BLE001 - Mangum can't read the event, and Lambda would log what is in it
+            line.update(describe(error))
+            answer = _crash(line)
+        if "client" in line and "tool" not in line:
+            line["method"] = _method(event)
+        line.update(status=answer["statusCode"], bytes=len(answer["body"].encode()),
+                    duration_ms=round((time.monotonic() - started) * 1000))
+        write_line(**line)
+        return answer
 
     handle.running = running  # nothing else refers to it, and when Python cleans it up, every request fails
     return handle
 
 
+class _LibraryLog(logging.Handler):
+    """Keeps the texts of the libraries out of the log: they can hold anything a client sent or a tool answered.
+
+    Of an error, only what `describe` allows stays: in the line of its request, or in a line of its own when that line
+    is already written or there was no request. Everything else is dropped. So are errors logged below the level ERROR,
+    because they are about what a client sent.
+    """
+
+    def emit(self, record: logging.LogRecord) -> None:
+        error = record.exc_info[1] if record.exc_info else None
+        if error is None:
+            return
+        line = seen.get(None)
+        if line is None or "status" in line:
+            write_line(**describe(error))
+        else:
+            line.update(describe(error))
+
+
+def _judged(answer: dict, line: dict[str, object]) -> dict:
+    """Complete the outcome in `line`, and return the answer to send: our own when something failed on the server.
+
+    The status isn't enough for that, because the MCP library sends most errors of the protocol with a 200.
+    """
+    status, error = answer["statusCode"], _json_object(answer["body"]).get("error")
+    if line.get("outcome") in ("refused", "unavailable"):
+        return answer
+    if status >= 500 or (isinstance(error, dict) and error.get("code") == INTERNAL_ERROR):
+        return _crash(line)
+    if status >= 400 or error is not None:
+        line["outcome"] = "rejected"
+    line.setdefault("outcome", "answered")
+    return answer
+
+
+def _crash(line: dict[str, object]) -> dict:
+    line["outcome"] = "crashed"
+    return {"statusCode": 500, "headers": {"content-type": "application/json"},
+            "body": json.dumps({"error": CRASHED}), "isBase64Encoded": False}
+
+
 def _guarded(app: ASGIApp, tokens: Tokens) -> ASGIApp:
-    """Let only requests with a known token through to `app`, and log every request."""
+    """Let only requests with a known token through to `app`. An error in here reaches `_LibraryLog` through Mangum."""
 
     async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        started = time.monotonic()
-        line: dict[str, object] = {}
-        seen.set(line)
-        body = bytearray()
-        answer: list[Message] = []  # sent only when it's complete, so an error can still become a 500
-
-        async def read() -> Message:
-            message = await receive()
-            body.extend(message.get("body", b""))
-            return message
-
-        async def keep(message: Message) -> None:
-            answer.append(message)
-
-        try:
-            respond = _refusal(scope, tokens, line) or app
-            await respond(scope, read, keep)
-        except Exception as error:  # noqa: BLE001 - Mangum would log its full text
-            line.update(outcome="crashed", **describe(error))
-            answer.clear()
-            await _json_error(500, CRASHED)(scope, receive, keep)
-        for message in answer:
-            await send(message)
-
-        status = answer[0]["status"]
-        if "client" in line and "tool" not in line:
-            line["method"] = _method(bytes(body))
-        line.setdefault("outcome", "answered" if status < 400 else "rejected")
-        write_line(**line, status=status, bytes=sum(len(message.get("body", b"")) for message in answer),
-                   duration_ms=round((time.monotonic() - started) * 1000))
+        respond = _refusal(scope, tokens, seen.get()) or app
+        await respond(scope, receive, send)
 
     return guarded
 
@@ -117,11 +146,17 @@ def _json_error(status: int, text: str, headers: dict[str, str] | None = None) -
     return JSONResponse({"error": text}, status, headers)
 
 
-def _method(body: bytes) -> str:
+def _method(event: dict) -> str:
     """The protocol method of a request, or `unknown` when it doesn't look like one."""
-    try:
-        message = json.loads(body)
-    except (ValueError, RecursionError):
-        return "unknown"
-    method = message.get("method") if isinstance(message, dict) else None
+    body = event.get("body") or ""
+    method = _json_object(base64.b64decode(body) if event.get("isBase64Encoded") else body).get("method")
     return method if isinstance(method, str) and _METHOD.fullmatch(method) else "unknown"
+
+
+def _json_object(text: str | bytes) -> dict:
+    """The JSON object in `text`. Empty when there is none, because a client can send anything."""
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}

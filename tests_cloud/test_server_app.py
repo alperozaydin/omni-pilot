@@ -1,6 +1,9 @@
 """The MCP server over HTTP, with requests as API Gateway sends them, in both protocol versions."""
 import asyncio
+import base64
+import contextvars
 import gc
+import io
 import json
 import logging
 import runpy
@@ -9,9 +12,11 @@ from unittest.mock import Mock
 
 import boto3
 import pytest
+from mcp.server import MCPServer
 
 from omni_pilot_cloud import INDEX_KEY, TOKEN_PATH
 from omni_pilot_cloud.server import get_workout as get_workout_module
+from omni_pilot_cloud.server import tools
 from omni_pilot_cloud.server.app import _token, start
 from omni_pilot_cloud.server.login import Tokens, fingerprint
 from tests_cloud.helpers import archive, call, gateway_event, index_file_of, s3_error, sample_past, sample_run
@@ -19,6 +24,7 @@ from tests_cloud.helpers import archive, call, gateway_event, index_file_of, s3_
 HOST = "mcp.example.com"
 VERSIONS = ["2025-11-25", "2026-07-28"]
 CRASHED = "Something went wrong on the server."
+LIBRARIES = ("mcp", "mangum", "opentelemetry", "asyncio")
 LIST_TOOLS = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
 LAST_WORKOUT = {
     "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "get_workout", "arguments": {}},
@@ -57,6 +63,35 @@ def s3_calls(store):
 def log(capsys):
     """Return the lines logged since the last call."""
     return lambda: [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+@pytest.fixture
+def log_of_everything(capsys):
+    """Like `log`, and make sure that nothing else is logged and that the lines hold nothing private.
+
+    The handler stands for Lambda's. pytest's `caplog` also takes what never gets to that one.
+    """
+    others = io.StringIO()
+    handler = logging.StreamHandler(others)
+    logging.getLogger().addHandler(handler)
+
+    def lines():
+        output = capsys.readouterr()
+        assert (others.getvalue(), output.err) == ("", "")
+        assert "PRIVATE" not in output.out
+        return [json.loads(line) for line in output.out.splitlines()]
+
+    yield lines
+    logging.getLogger().removeHandler(handler)
+
+
+def assert_crashed(answer, log):
+    """Our own 500, and one line that says so. Returns the line."""
+    assert (answer["statusCode"], json.loads(answer["body"])) == (500, {"error": CRASHED})
+    [line] = log()
+    assert (line["outcome"], line["status"], line["bytes"]) == ("crashed", 500, len(answer["body"]))
+    assert "error" in line and "at" in line and isinstance(line["duration_ms"], int)
+    return line
 
 
 def ask(app, tool, arguments, version):
@@ -223,17 +258,81 @@ def test_login_unavailable_is_a_503(app, ssm, s3_calls, log):
     assert any(place.startswith("login.py:") for place in line["at"])
 
 
-def test_an_error_outside_of_a_tool_is_a_500(app, monkeypatch, capsys, caplog):
-    caplog.set_level(logging.INFO)
-    monkeypatch.setattr(Tokens, "client_of", Mock(side_effect=ValueError("SECRET 150")))
-    answer = send(app, LAST_WORKOUT)
-    assert answer["statusCode"] == 500
-    assert CRASHED in answer["body"]
-    output = capsys.readouterr()
-    [line] = [json.loads(text) for text in output.out.splitlines()]
-    assert (line["outcome"], line["error"], line["status"]) == ("crashed", "ValueError", 500)
+def test_an_error_outside_of_a_tool_is_a_500(app, log_of_everything, monkeypatch):
+    monkeypatch.setattr(Tokens, "client_of", Mock(side_effect=ValueError("PRIVATE 150")))
+    line = assert_crashed(send(app, LAST_WORKOUT), log_of_everything)
+    assert line["error"] == "ValueError"
     assert any(place.startswith("app.py:") for place in line["at"])
-    assert "SECRET" not in answer["body"] + output.out + output.err + caplog.text
+
+
+@pytest.mark.parametrize("change", [
+    {"headers": {"host": HOST, "x-forwarded-port": "PRIVATE"}}, {"headers": {"host": f"{HOST}:PRIVATE"}},
+    {"headers": None}, {"body": "\ud800"}, {"body": "PRIVATE", "isBase64Encoded": True},
+])
+def test_an_unreadable_request_is_a_500(app, log_of_everything, change):
+    event = {**gateway_event(LIST_TOOLS, token=None, version="2025-11-25"), **change}
+    assert_crashed(app(event, None), log_of_everything)
+
+
+FROM_CLOUDFRONT = {"uri": "/PRIVATE", "method": "GET", "querystring": "", "headers": {}, "clientIp": "192.0.2.1"}
+
+
+@pytest.mark.parametrize("event", [
+    {}, {"command": "PRIVATE"}, None, {"Records": [{"cf": {"request": FROM_CLOUDFRONT}}]},
+])
+def test_an_event_of_another_kind_is_a_500(app, log_of_everything, event):
+    assert_crashed(app(event, None), log_of_everything)
+
+
+def test_an_error_inside_the_mcp_library_is_a_500(app, log_of_everything, monkeypatch, version):
+    monkeypatch.setattr(MCPServer, "list_tools", Mock(side_effect=ValueError("PRIVATE 150 bpm")))
+    line = assert_crashed(send(app, version=version), log_of_everything)
+    assert (line["client"], line["method"], line["error"]) == ("claude", "tools/list", "ValueError")
+
+
+def test_an_answer_that_cannot_be_sent_is_a_500(app, log_of_everything, monkeypatch):
+    monkeypatch.setattr(tools, "workout_answer", Mock(return_value="PRIVATE \ud800"))  # no text in UTF-8
+    line = assert_crashed(send(app, LAST_WORKOUT), log_of_everything)
+    assert (line["client"], line["tool"]) == ("claude", "get_workout")
+
+
+@pytest.mark.parametrize("body", ["PRIVATE", "[]"])
+def test_a_wrong_request_that_the_library_logs_with_an_error_is_no_crash(app, log_of_everything, caplog, body):
+    caplog.set_level(logging.DEBUG, "mcp")
+    assert send(app, body)["statusCode"] == 400
+    assert any(record.exc_info for record in caplog.records)
+    [line] = log_of_everything()
+    assert line["outcome"] == "rejected" and "error" not in line
+
+
+@pytest.mark.parametrize("library", LIBRARIES)
+def test_an_error_outside_of_a_request_has_its_own_line(app, log_of_everything, library):
+    def log_an_error():
+        logging.getLogger(f"{library}.part").error("PRIVATE", exc_info=ValueError("PRIVATE"))
+
+    contextvars.Context().run(log_an_error)  # no request so far
+    assert send(app)["statusCode"] == 200
+    log_an_error()  # left over from the request before, whose line is written
+    first, request, second = log_of_everything()
+    assert first == second == {"error": "ValueError", "at": []}
+    assert request["outcome"] == "answered" and "error" not in request
+
+
+@pytest.mark.parametrize("meta", [
+    {"baggage": "PRIVATE x"}, {"baggage": [["PRIVATE"]]},
+    {"traceparent": f"00-{'a' * 32}-{'b' * 16}-01", "tracestate": "PRIVATE x"},
+    {"traceparent": f"00-{'a' * 32}-{'b' * 16}-01", "tracestate": [["PRIVATE"]]},
+])
+def test_trace_data_of_a_client_is_not_read(app, log_of_everything, version, meta):
+    """The MCP library hands it to OpenTelemetry, which logs what it can't parse, or fails."""
+    event = gateway_event(LIST_TOOLS, token="GOOD", version=version)
+    message = json.loads(event["body"])
+    message["params"]["_meta"] = {**message["params"].get("_meta", {}), **meta}
+    event["body"] = json.dumps(message)
+    answer = app(event, None)
+    assert answer["statusCode"] == 200 and "result" in json.loads(answer["body"])
+    [line] = log_of_everything()
+    assert line["outcome"] == "answered" and "error" not in line
 
 
 def test_wrong_host_and_get(app, version):
@@ -268,9 +367,10 @@ def test_log_lines(app, log, store, monkeypatch, version):
 
     answered = {"client": "claude", "tool": "get_workout", "outcome": "answered"}
     error = {**answered, "outcome": "error"}
-    rejected = {"client": "claude", "method": "tools/list", "outcome": "rejected"}
+    answered_list = {"client": "claude", "method": "tools/list", "outcome": "answered"}
+    rejected = {**answered_list, "outcome": "rejected"}
     assert line_of(LAST_WORKOUT) == answered
-    assert line_of(LIST_TOOLS) == {"client": "claude", "method": "tools/list", "outcome": "answered"}
+    assert line_of(LIST_TOOLS) == answered_list
     assert line_of(tool_call("get_workout", date="2026-01-04")) == error
     assert line_of(tool_call("get_workout", day="2026-01-05")) == error
     assert line_of(tool_call("get_workout", date=5)) == error
@@ -278,8 +378,15 @@ def test_log_lines(app, log, store, monkeypatch, version):
     assert line_of(LIST_TOOLS, host="other.example.com") == rejected
     assert line_of(None, method="GET") == {**rejected, "method": "unknown"}
     assert line_of("not JSON") == {**rejected, "method": "unknown"}
-    assert line_of("[" * 100_000) == {**rejected, "method": "unknown"}
+    assert line_of('{"a":' * 1_000_000) == {**rejected, "method": "unknown"}  # too deep for Python's JSON parser
     assert line_of("[]") == {**rejected, "method": "unknown"}
+    wrong_call = {**rejected, "method": "tools/call"}
+    assert line_of({**LAST_WORKOUT, "params": {"arguments": {}}}) == wrong_call
+    assert line_of({**LAST_WORKOUT, "params": {"name": "get_workout", "arguments": ["date"]}}) == wrong_call
+    assert line_of({**LAST_WORKOUT, "params": {"name": "get_workout", "requestState": "x"}}) == wrong_call
+    assert line_of({**LIST_TOOLS, "method": "tools/drop"}) == {**rejected, "method": "tools/drop"}
+    initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    assert line_of(initialized) == {**answered_list, "method": "notifications/initialized"}
     assert line_of(LIST_TOOLS, token=None) == {"outcome": "refused", "reason": "missing"}
     assert line_of(LIST_TOOLS, token="wrong") == {"outcome": "refused", "reason": "unknown"}
 
@@ -303,8 +410,15 @@ def test_only_what_looks_like_a_method_is_logged(app, log, method, logged):
     assert line["method"] == logged
 
 
-def test_logs_hold_nothing_private(app, capsys, caplog, monkeypatch, version):
-    caplog.set_level(logging.INFO)  # Lambda writes only warnings and errors
+def test_the_method_is_read_from_a_body_in_base64(app, log):
+    event = gateway_event(LIST_TOOLS, token="GOOD", version="2025-11-25")
+    event.update(body=base64.b64encode(event["body"].encode()).decode(), isBase64Encoded=True)
+    assert app(event, None)["statusCode"] == 200
+    [line] = log()
+    assert (line["method"], line["outcome"]) == ("tools/list", "answered")
+
+
+def test_logs_hold_nothing_private(app, log_of_everything, monkeypatch, version):
     is_error, text = ask(app, "get_workout", {"workout_id": "TEST-1"}, version)
     assert not is_error and "150 bpm" in text
     assert ask(app, "get_workout", {"date": "2026-01-04"}, version)[0]
@@ -319,13 +433,16 @@ def test_logs_hold_nothing_private(app, capsys, caplog, monkeypatch, version):
     event = gateway_event(LIST_TOOLS, token="GOOD", version=version)
     event["headers"]["origin"] = "https://PRIVATE-ORIGIN"
     assert app(event, None)["statusCode"] == 403
+    state = {**LAST_WORKOUT, "params": {"name": "get_workout", "requestState": "PRIVATE-STATE"}}
+    assert send(app, state, version=version)["statusCode"] == 200
+    cancelled = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": ["PRIVATE"]}}
+    assert send(app, cancelled, version=version)["statusCode"] == 202
     crash(monkeypatch, ValueError("PRIVATE 150"))
     assert ask(app, "get_workout", {}, version) == (True, CRASHED)
 
-    output = capsys.readouterr()
-    assert len(output.out.splitlines()) == 12
-    assert not [record for record in caplog.records if record.name.startswith(("mcp", "mangum"))]
-    written = (output.out + output.err + caplog.text).upper()
+    lines = log_of_everything()
+    assert len(lines) == 14
+    written = json.dumps(lines).upper()
     for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT", "JAN"):
         assert private not in written
 
@@ -345,6 +462,6 @@ def test_the_entry_starts_from_the_environment(monkeypatch, store, keep_running)
     assert send(keep_running(handler), token=None)["statusCode"] == 401
     limits = {made.args[0]: made.kwargs["config"] for made in clients.call_args_list}
     assert {name: (limit.connect_timeout, limit.read_timeout) for name, limit in limits.items()} == {
-        "s3": (2, 10), "ssm": (2, 3),
+        "s3": (2, 5), "ssm": (2, 3),
     }
     assert [limit.retries["total_max_attempts"] for limit in limits.values()] == [2, 2]

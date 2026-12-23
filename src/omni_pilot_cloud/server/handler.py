@@ -17,4 +17,4 @@ def _client(service: str, read_timeout: int):
     return boto3.client(service, config=config)
 
 
-handler = start(Store(_client("s3", 10), os.environ["BUCKET"]), Tokens(_client("ssm", 3)), os.environ["MCP_HOSTNAME"])
+handler = start(Store(_client("s3", 5), os.environ["BUCKET"]), Tokens(_client("ssm", 3)), os.environ["MCP_HOSTNAME"])

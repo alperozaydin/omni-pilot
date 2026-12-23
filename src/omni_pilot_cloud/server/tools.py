@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from mcp.server import MCPServer
+from mcp.server._otel import OpenTelemetryMiddleware
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
@@ -52,6 +53,8 @@ class _Server(MCPServer):
     def __init__(self, **options):
         super().__init__(**options)
         self._parameters: dict[str, tuple[str, ...]] = {}
+        # Nobody uses the tracing, and it would read trace data that a client sends, and fail when it's malformed.
+        self.middleware[:] = [step for step in self.middleware if not isinstance(step, OpenTelemetryMiddleware)]
 
     def offer(self, tool: Callable[..., str]) -> None:
         """Register a tool under the function's name, with its docstring as the description."""
