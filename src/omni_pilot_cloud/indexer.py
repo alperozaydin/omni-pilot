@@ -1,0 +1,114 @@
+"""Raw Archive to Health Index: one file at a time, or all of them again.
+
+The index is one object in S3. It is read, changed in a temporary folder and written back only
+if nothing else has written it since. Otherwise the job starts again from the new index.
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
+
+from omni_pilot_cloud import ARCHIVE_PREFIX, INDEX_KEY, health_index
+from omni_pilot_cloud.archiver import MAX_ATTEMPTS
+from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
+from omni_pilot_cloud.store import Store, StoredObject
+from omni_pilot_cloud.workout_file import read_workout
+
+
+@dataclass(frozen=True)
+class RebuildResult:
+    indexed: int
+    failed: dict[str, str]  # archive key -> reason, safe to log
+
+
+def index_file(
+    store: Store, archive_key: str
+) -> tuple[Literal["indexed", "unchanged", "rebuilt"], RebuildResult | None]:
+    """Bring one archived file into the index. Without a usable index, build it from all files.
+
+    When the file can't be indexed, rows of an older export are removed before the error is raised:
+    the index answers only from what is archived now, as after a rebuild.
+    """
+
+    def change(stored: StoredObject | None, path: Path):
+        archived = store.get(archive_key)  # after the index, so a newer copy can't be overwritten by an older one
+        if archived is None:
+            raise IngestError("the file is not in the archive")
+        connection = _open(stored, path)
+        if connection is None:
+            return True, ("rebuilt", _build(store, path), None)
+        with closing(connection):
+            if health_index.holds(connection, archive_key, archived.etag):
+                return False, ("unchanged", None, None)
+            try:
+                _add(connection, archive_key, archived)
+            except (FieldError, UnreadableFile) as error:
+                return health_index.remove_file(connection, archive_key), ("failed", None, error)
+        return True, ("indexed", None, None)
+
+    outcome, result, error = _update(store, change)
+    if error is not None:
+        raise error
+    return outcome, result
+
+
+def rebuild(store: Store) -> RebuildResult:
+    """Build the index again from every archived file. The old index stays until the new one is complete."""
+    return _update(store, lambda stored, path: (True, _build(store, path)))
+
+
+def _update[Answer](store: Store, change: Callable[[StoredObject | None, Path], tuple[bool, Answer]]) -> Answer:
+    """Let `change` leave a new index at the path it gets, and store it. It returns whether there is one."""
+    attempt = 1
+    while True:
+        stored = store.get(INDEX_KEY)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "health.sqlite"
+            changed, answer = change(stored, path)
+            if not changed:
+                return answer
+            body = path.read_bytes()
+        try:
+            store.put(INDEX_KEY, body, if_match=stored.etag if stored else None, if_absent=stored is None)
+            return answer
+        except WriteConflict:
+            if attempt == MAX_ATTEMPTS:
+                raise
+            attempt += 1
+
+
+def _open(stored: StoredObject | None, path: Path) -> sqlite3.Connection | None:
+    if stored is None:
+        return None
+    path.write_bytes(stored.body)
+    return health_index.open_current(path)
+
+
+def _build(store: Store, path: Path) -> RebuildResult:
+    indexed = 0
+    failed = {}
+    with closing(health_index.create(path)) as connection:
+        for archive_key in store.list_keys(ARCHIVE_PREFIX):
+            if archive_key.endswith("/"):
+                continue  # a folder made in the console
+            archived = store.get(archive_key)
+            if archived is None:
+                continue  # deleted since the listing
+            try:
+                _add(connection, archive_key, archived)
+                indexed += 1
+            except (FieldError, UnreadableFile) as error:
+                failed[archive_key] = str(error)
+    return RebuildResult(indexed, failed)
+
+
+def _add(connection: sqlite3.Connection, archive_key: str, archived: StoredObject) -> None:
+    workout = read_workout(archived.body)
+    if archive_key != f"{ARCHIVE_PREFIX}{workout.workout_id}.json":
+        raise FieldError("workout.id doesn't match the file's name in the archive")
+    health_index.add_workout(connection, workout, archive_key, archived.etag)

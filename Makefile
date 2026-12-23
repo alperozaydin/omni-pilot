@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test lint lint-fix sync-iphone infra-diff infra-deploy
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -13,11 +13,13 @@ help:
 	@echo "  make push                - Upload changed data files to S3"
 	@echo "  make update-mapping FOOD=<name> QUERY=<text> - Set a food's USDA lookup text (\"skip\" excludes it)"
 	@echo "  make test                - Run tests with pytest"
+	@echo "  make test-cloud          - Run the tests of the cloud backend and its AWS stacks"
 	@echo "  make lint                - Lint code with ruff"
 	@echo "  make lint-fix            - Lint and auto-fix issues with ruff"
 	@echo "  make sync-iphone         - Sync repo code to iCloud for the a-Shell (iPhone) copy"
-	@echo "  make infra-diff          - Show pending changes to the AWS stack (cdk diff)"
-	@echo "  make infra-deploy        - Deploy the AWS stack (cdk deploy)"
+	@echo "  make infra-diff          - Build the function and show pending changes to the AWS stacks (STACK=<name> for one)"
+	@echo "  make infra-deploy        - Build the function and deploy the AWS stacks (STACK=<name> for one)"
+	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
 
 analyze:
 ifndef FILE
@@ -44,17 +46,27 @@ endif
 test:
 	uv run pytest
 
+test-cloud:
+	uv run --group cloud pytest tests_cloud
+	uv run --group infra pytest infra/tests
+
 lint:
 	uv run ruff check .
 
 lint-fix:
 	uv run ruff check --fix .
 
-infra-diff:
-	cd infra && cdk diff
+infra-build:
+	./infra/build.sh
 
-infra-deploy:
-	cd infra && cdk deploy
+infra-diff: infra-build
+	cd infra && cdk diff $(STACK)
+
+infra-deploy: infra-build
+	cd infra && cdk deploy $(or $(STACK),--all)
+
+rebuild-index:
+	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands rebuild-index
 
 sync-iphone:
 	uv pip compile pyproject.toml -o requirements.txt
@@ -68,6 +80,8 @@ sync-iphone:
 		--exclude='.worktrees/' \
 		--exclude='data/' \
 		--exclude='infra/' \
+		--exclude='src/omni_pilot_cloud/' \
+		--exclude='tests_cloud/' \
 		--exclude='db/' \
 		--exclude='config/settings.yaml' \
 		--exclude='config/food_mappings.yaml' \

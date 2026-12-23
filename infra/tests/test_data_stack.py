@@ -33,10 +33,15 @@ def test_bucket_is_private_versioned_encrypted_and_named(template):
     })
 
 
-def test_old_versions_expire_after_30_days(template):
-    template.has_resource_properties("AWS::S3::Bucket", {"LifecycleConfiguration": {"Rules": Match.array_with([
-        Match.object_like({"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
-                           "ExpiredObjectDeleteMarker": True})])}})
+def test_lifecycle_rules(template):
+    bucket = next(iter(template.find_resources("AWS::S3::Bucket").values()))
+    rules = bucket["Properties"]["LifecycleConfiguration"]["Rules"]
+    assert sorted(rules, key=lambda rule: rule.get("Prefix", "")) == [
+        {"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 30}, "ExpiredObjectDeleteMarker": True},
+        {"Status": "Enabled", "Prefix": "index/", "NoncurrentVersionExpiration": {"NoncurrentDays": 3}},
+        {"Status": "Enabled", "Prefix": "manual/", "ExpirationInDays": 30},
+        {"Status": "Enabled", "Prefix": "workouts/", "ExpirationInDays": 30},
+    ]
 
 
 def test_bucket_survives_stack_deletion(template):
@@ -49,7 +54,7 @@ def test_bucket_requires_tls(template):
         Match.object_like({"Effect": "Deny", "Condition": {"Bool": {"aws:SecureTransport": "false"}}})])}})
 
 
-def test_app_user_can_only_list_get_put_this_bucket(template):
+def test_app_user_can_only_list_and_use_its_own_files(template):
     template.has_resource_properties("AWS::IAM::User", {"UserName": "omni-pilot-app"})
     policies = template.find_resources("AWS::IAM::Policy")
     assert len(policies) == 1
@@ -62,7 +67,8 @@ def test_app_user_can_only_list_get_put_this_bucket(template):
     bucket_arn = {"Fn::GetAtt": [bucket_id, "Arn"]}
     by_action = {a: s["Resource"] for s in statements for a in _as_list(s["Action"])}
     assert by_action["s3:ListBucket"] == bucket_arn
-    assert by_action["s3:GetObject"] == {"Fn::Join": ["", [bucket_arn, "/*"]]}
+    own_files = ["food_db.json", "food_mappings.yaml", "custom_foods.yaml", "exports/*"]
+    assert by_action["s3:GetObject"] == [{"Fn::Join": ["", [bucket_arn, f"/{name}"]]} for name in own_files]
     assert by_action["s3:PutObject"] == by_action["s3:GetObject"]
 
 

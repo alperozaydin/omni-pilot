@@ -1,12 +1,31 @@
 import os
+import sys
+from pathlib import Path
 
-from aws_cdk import App, Environment
-from omni_pilot_infra.data_stack import OmniPilotDataStack
+INFRA = Path(__file__).resolve().parent
+sys.path.insert(0, str(INFRA.parent / "src"))  # for the names shared with the function (omni_pilot_cloud)
+
+from aws_cdk import App, Environment  # noqa: E402
+from omni_pilot_infra.data_stack import BUCKET_NAME, OmniPilotDataStack  # noqa: E402
+from omni_pilot_infra.deploy_values import DeployValueError, load_deploy_values  # noqa: E402
+from omni_pilot_infra.ingest_stack import OmniPilotIngestStack  # noqa: E402
+
+from omni_pilot_cloud import REGION  # noqa: E402
+
+try:
+    values = load_deploy_values(INFRA / "deploy.env")
+except DeployValueError as error:
+    sys.exit(str(error))
 
 app = App()
-OmniPilotDataStack(
+env = Environment(account=os.environ.get("CDK_DEFAULT_ACCOUNT"), region=REGION)
+OmniPilotDataStack(app, "OmniPilotData", env=env)
+OmniPilotIngestStack(
     app,
-    "OmniPilotData",
-    env=Environment(account=os.environ.get("CDK_DEFAULT_ACCOUNT"), region="eu-central-1"),
+    "OmniPilotIngest",
+    bucket_name=BUCKET_NAME,
+    code_path=str(INFRA / "build" / "ingest"),
+    alert_email=values.alert_email,
+    env=env,
 )
 app.synth()

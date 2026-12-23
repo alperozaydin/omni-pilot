@@ -1,0 +1,207 @@
+"""The function's entry point: which job an event starts, what is logged and when a run fails."""
+import json
+import traceback
+
+import pytest
+from botocore.exceptions import ClientError
+
+from omni_pilot_cloud import handler as handler_module
+from omni_pilot_cloud.errors import IngestError
+from omni_pilot_cloud.handler import handler, run
+from tests_cloud.helpers import archive, index_rows, s3_event, simple_document, upload, watch_file
+
+GOOD_ID = "00000000-0000-4000-8000-00000000000A"
+BAD_ID = "00000000-0000-4000-8000-00000000000B"
+GOOD = simple_document(GOOD_ID)
+BAD = simple_document(BAD_ID, durationSeconds="SECRET-VALUE")
+ARCHIVED = f"archive/workouts/{GOOD_ID}.json"
+BAD_KEY = f"archive/workouts/{BAD_ID}.json"
+
+
+@pytest.fixture
+def log(capsys):
+    """Return the lines logged since the last call."""
+    return lambda: [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+def without_duration(line: dict) -> dict:
+    assert isinstance(line["duration_ms"], int)
+    return {key: value for key, value in line.items() if key != "duration_ms"}
+
+
+@pytest.mark.parametrize("folder", ["workouts/2026-01-05", "manual/2026-01-05", "manual"])
+def test_an_upload_is_archived(store, log, folder):
+    version = upload(store, f"{folder}/a.json", watch_file(GOOD))
+    assert run(s3_event((f"{folder}/a.json", version)), store) == {"processed": 1}
+    assert store.get(ARCHIVED).body == watch_file(GOOD)
+    [line] = log()
+    assert len(line.pop("content")) == 8
+    assert without_duration(line) == {
+        "job": "archive", "outcome": "archived", "folder": folder, "workout_id": GOOD_ID,
+    }
+
+
+def test_an_archived_file_is_indexed(store, log):
+    run({"command": "rebuild"}, store)
+    archive(store, GOOD)
+    log()
+    assert run(s3_event((ARCHIVED, None)), store) == {"processed": 1}
+    assert len(index_rows(store)["watch_workouts"]) == 1
+    assert [without_duration(line) for line in log()] == [{"job": "index", "outcome": "indexed", "key": ARCHIVED}]
+
+
+def test_the_command_rebuilds(store, log):
+    archive(store, GOOD, BAD)
+    result = run({"command": "rebuild"}, store)
+    assert result["indexed"] == 1
+    assert list(result["failed"]) == [BAD_KEY]
+    bad, summary = [without_duration(line) for line in log()]
+    assert bad == {"job": "rebuild", "outcome": "failed", "key": BAD_KEY, "error": result["failed"][BAD_KEY]}
+    assert summary == {"job": "rebuild", "outcome": "rebuilt", "indexed": 1, "failed": 1}
+
+
+@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/"])
+def test_ignores_what_is_no_workout(store, log, key):
+    version = upload(store, key, b"")
+    assert run(s3_event((key, version)), store) == {"processed": 0}
+    assert [name for name in store.list_keys("") if name != key] == []
+    assert [line["outcome"] for line in log()] == ["ignored"]
+
+
+def test_finds_a_key_with_special_characters(store):
+    key = "manual/2026-01-05/Läufe + mehr.json"
+    run(s3_event((key, upload(store, key, watch_file(GOOD)))), store)
+    assert store.head(ARCHIVED) is not None
+
+
+def test_one_failed_file_does_not_stop_the_others(store, log):
+    objects = []
+    for name in ("A", "B", "C"):
+        key = f"workouts/2026-01-05/{name}.json"
+        objects.append((key, upload(store, key, watch_file(simple_document(name)))))
+    store._client.delete_object(Bucket="omni-pilot-data", Key=objects[1][0], VersionId=objects[1][1])
+    with pytest.raises(IngestError, match="^1 of 3 files failed, see the log$"):
+        run(s3_event(*objects), store)
+    assert store.list_keys("archive/") == ["archive/workouts/A.json", "archive/workouts/C.json"]
+    lines = log()
+    assert [line["outcome"] for line in lines] == ["archived", "failed", "archived"]
+    assert lines[1]["error"] == "the uploaded file no longer exists"
+    assert lines[1]["at"][-1].startswith("archiver.py:")
+
+
+def test_a_rebuild_started_by_a_file_fails_only_for_that_file(store, log):
+    archive(store, GOOD, BAD)
+    assert run(s3_event((ARCHIVED, None)), store) == {"processed": 1}
+    lines = log()
+    assert [(line["job"], line["outcome"]) for line in lines] == [
+        ("rebuild", "failed"), ("rebuild", "rebuilt"), ("index", "rebuilt"),
+    ]
+    assert lines[0]["key"] == BAD_KEY
+
+    store.put("index/health.sqlite", b"broken")
+    with pytest.raises(IngestError, match="1 of 1 files failed"):
+        run(s3_event((BAD_KEY, None)), store)
+    assert len(index_rows(store)["watch_workouts"]) == 1
+    last = log()[-1]
+    assert (last["job"], last["outcome"], last["key"]) == ("index", "failed", BAD_KEY)
+    assert "workout.durationSeconds" in last["error"]
+
+
+@pytest.mark.parametrize("event", [
+    {},
+    {"command": "other"},
+    {"Records": []},
+    {"Records": [{"Sns": {"Message": "hello"}}]},
+    s3_event(("exports/x.xlsx", None)),
+])
+def test_an_unknown_event_fails(store, event):
+    with pytest.raises(IngestError, match="^unknown event$"):
+        run(event, store)
+
+
+def test_a_failed_rebuild_names_the_kind_of_error(store, log, monkeypatch):
+    def get(*_):
+        raise ClientError({"Error": {"Code": "SlowDown", "Message": "SECRET-VALUE"}}, "GetObject")
+
+    monkeypatch.setattr(store, "get", get)
+    with pytest.raises(IngestError, match="^the rebuild failed: ClientError SlowDown$"):
+        run({"command": "rebuild"}, store)
+    [line] = log()
+    assert (line["outcome"], line["error"]) == ("failed", "ClientError SlowDown")
+
+
+def _fail_with(error: Exception):
+    def fail(*_, **__):
+        raise error
+
+    return fail
+
+
+def _secret(**workout) -> bytes:
+    secret = {"activityType": "running", "weather": {"condition": "SECRET-VALUE"}}
+    return watch_file(simple_document(GOOD_ID, **secret, **workout))
+
+
+@pytest.mark.parametrize(("body", "patched", "outcomes"), [
+    (_secret(), {}, ["archived", "indexed"]),
+    (b'{"exportedAt": "SECRET-VALUE", "workout": {"id": "running 7.77 km"}}', {}, ["unreadable"]),
+    (_secret(durationSeconds="SECRET-VALUE"), {}, ["archived", "failed"]),
+    (_secret(timeZone="SECRET-VALUE", activityTypeRaw=2**80), {}, ["archived", "failed"]),
+    (
+        _secret(),
+        {"omni_pilot_cloud.store.Store.put": ClientError({"Error": {"Code": "X", "Message": "SECRET-VALUE"}}, "Put")},
+        ["failed"],
+    ),
+    (_secret(), {"omni_pilot_cloud.indexer.read_workout": ValueError("SECRET-VALUE")}, ["archived", "failed"]),
+])
+def test_logs_and_errors_hold_no_health_data(store, capsys, monkeypatch, body, patched, outcomes):
+    key = "workouts/2026-01-05/2026-01-05_0700_running_7.77km.json"
+    version = upload(store, key, body)
+    run({"command": "rebuild"}, store)
+    capsys.readouterr()
+    for target, error in patched.items():
+        monkeypatch.setattr(target, _fail_with(error))
+
+    raised = []
+    for event in (s3_event((key, version)), s3_event((ARCHIVED, None))):
+        if event == s3_event((ARCHIVED, None)) and store.head(ARCHIVED) is None:
+            continue
+        try:
+            run(event, store)
+        except IngestError as error:
+            raised.append(error)
+
+    output = capsys.readouterr()
+    assert [json.loads(line)["outcome"] for line in output.out.splitlines()] == outcomes
+    assert len(raised) == outcomes.count("failed")
+    assert all(error.__cause__ is None and error.__context__ is None for error in raised)
+    text = output.out + output.err + "".join("".join(traceback.format_exception(error)) for error in raised)
+    for private in ("running", "7.77", "SECRET-VALUE"):
+        assert private not in text
+
+
+@pytest.mark.parametrize("with_index", [True, False])
+@pytest.mark.parametrize("body", [watch_file(GOOD), b"broken"])
+def test_a_phone_file_name_in_the_archive_is_not_logged(store, capsys, with_index, body):
+    """Someone copied a file straight into the archive instead of the Upload Inbox."""
+    if with_index:
+        run({"command": "rebuild"}, store)
+    key = "archive/workouts/2026-01-05_0700_running_7.77km.json"
+    store.put(key, body)
+    with pytest.raises(IngestError) as raised:
+        run(s3_event((key, None)), store)
+    result = run({"command": "rebuild"}, store)
+    output = capsys.readouterr()
+    assert "running" not in output.out + output.err + str(raised.value)
+    failed = [line for line in map(json.loads, output.out.splitlines()) if line["outcome"] == "failed"]
+    assert len({line["key_hash"] for line in failed}) == 1
+    assert list(result["failed"]) == [key]  # the command's answer isn't logged and tells the user which file it is
+
+
+def test_the_entry_point_uses_the_bucket_from_its_settings(store, monkeypatch):
+    monkeypatch.setenv("BUCKET", "omni-pilot-data")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
+    handler_module._store.cache_clear()
+    archive(store, GOOD)
+    assert handler({"command": "rebuild"}, None) == {"indexed": 1, "failed": {}}
+    handler_module._store.cache_clear()

@@ -36,12 +36,18 @@ uv run pytest
 uv run pytest tests/test_analyzer.py
 uv run pytest tests/test_analyzer.py::test_name -v
 
-# AWS stack tests (CDK; the infra dependency group is not installed by plain `uv sync`)
-uv run --group infra pytest infra/tests
+# Cloud backend tests (S3 faked by moto) and AWS stack tests (CDK); their dependency groups are not installed by plain `uv sync`
+make test-cloud
+# or one of the two:
+uv run --group cloud pytest tests_cloud
+uv run --group infra pytest infra/tests   # test_build.py downloads the function's packages on its first run
 
-# Preview / deploy the AWS stack (bucket + app IAM user)
+# Build the ingest function, then preview / deploy the AWS stacks (STACK=OmniPilotData or OmniPilotIngest for one); needs infra/deploy.env
 make infra-diff
 make infra-deploy
+
+# Build the Health Index in S3 again from the Raw Archive (runs in the deployed function, with the user's AWS login)
+make rebuild-index
 
 # Regenerate requirements.txt (used for the iOS a-Shell / pip install path)
 uv pip compile pyproject.toml -o requirements.txt
@@ -73,9 +79,25 @@ The CLI's main command (`analyze`, in [src/omni_pilot/cli.py](src/omni_pilot/cli
 - **`s3.py`** — A minimal S3 client without an AWS SDK (`boto3` has C extensions and would not install in a-Shell): `get` (404 → `None`), conditional `put` (`if_match` / `if_none_match`) and `list` (ListObjectsV2, following continuation tokens), signed by hand with AWS Signature Version 4 in the `Authorization` header. Every failure is one `S3Error` with a `kind` (`network`, `auth`, `conflict`, `other`) and a message for the user; a 403 `RequestTimeTooSkewed` says the device clock is off rather than blaming the key. The signing is tested against AWS's published example values.
 - **`sync.py`** — `pull` replaces the local data files with S3's and writes the sync state (`.s3_state.json` beside the database: each file's ETag and SHA-256 as downloaded, per device, never uploaded); `push` uploads the files whose SHA-256 changed since then, in the order `food_db.json`, `food_mappings.yaml`, `custom_foods.yaml`. `upload_export` stores a MacroFactor export under the name `macrofactor.export_key` gives it, `exports/<first date>_<last date>_<hash8>.xlsx` (file SHA-256; the Food Log's dates, or those of Quick Export and the Workout Log when no food is logged, so a strength-only export is stored too; an export without any date is not uploaded), because the iPhone Shortcut always saves `data/data.xlsx` and the original name would overwrite earlier exports; the same file always gets the same key, so a re-upload answers "already in S3". `pull_exports` (`pull --exports`) downloads the exports missing from `data/`, where `recipe_tool.py` reads them; the custom-foods skill needs older exports for the macro check of foods eaten a while ago.
 
+### Cloud backend
+
+`src/omni_pilot_cloud/` (design: `docs/specs/2026-12-22-watch-workout-ingest-design.md`, BAR-146, part of BAR-144) is a second package beside the app, using the terms in `CONTEXT.md`. It runs as one Lambda function, `omni-pilot-ingest`, one run at a time, and may import `omni_pilot`, never the reverse (`tests/test_cloud_boundary.py`): the app has to run in a-Shell, without `boto3`. `make sync-iphone` leaves it out. Its dependency groups are `ingest` (packed into the function; `boto3` comes with Lambda) and `cloud` (`ingest` plus `boto3` and `moto`, for the tests and `make rebuild-index`).
+
+- **`handler.py`** — Lambda's entry. `run` picks the job from the event: a new object under `workouts/` or `manual/` → `archive`, under `archive/workouts/` → `index`, `{"command": "rebuild"}` → `rebuild`, anything else fails. It does every file of an event before it fails the run for any of them (Lambda then tries again), ignores folder markers and `.check`, and logs one JSON line per file or command.
+- **`archiver.py`** — Upload Inbox → Raw Archive: copies the exact object version of the event unchanged to `archive/workouts/<workout.id>.json`, with `exportedAt` as metadata. A file without a usable `workout.id` or `exportedAt` goes to `archive/unreadable/<SHA-256>.json`, which is no failed run.
+- **`workout_file.py`** — Reads a Watch Workout file into rows, no I/O. Only `workout.id`, `exportedAt` and `workout.start` are required; anything else missing is `None`. A wrong type raises `FieldError` naming the field. Humidity above 100 is divided by 100 (a bug of the watch app, BAR-139), zones are numbered from 1.
+- **`health_index.py`** — The SQLite tables (`index_meta`, `indexed_sources`, `watch_workouts`, `watch_workout_zones`, `watch_workout_steps`) and the one transaction that replaces a workout's rows.
+- **`indexer.py`** — Raw Archive → `index/health.sqlite`. `index_file` adds one archived file; a missing, damaged or outdated index is rebuilt instead. When the archived file can't be indexed, the rows of an older export are removed before the run fails, because that export is no longer in the archive. `rebuild` adds every archived file to an empty index with the same code; a file that can't be indexed is left out and reported, an S3 error stops it and keeps the old index.
+- **`store.py`**, **`errors.py`** — The S3 calls for one bucket, and the errors whose text is safe to log. **`commands.py`** — `make rebuild-index`: starts the rebuild once, waits up to 15 minutes, never starts a second one by itself.
+
 ### Infrastructure
 
-`infra/` holds the AWS CDK stack (`omni_pilot_infra/data_stack.py`, `OmniPilotDataStack`): the private versioned `omni-pilot-data` bucket and the `omni-pilot-app` IAM user. The user's policy grants only `s3:ListBucket`, `s3:GetObject` and `s3:PutObject` on that bucket and never delete; the stack creates no access key, which the user makes in the AWS console so the secret stays out of CloudFormation. Old object versions expire 30 days after they are replaced, which is the undo for a bad push. CDK is a separate `infra` dependency group, so it stays out of `requirements.txt` and the iPhone copy (`make sync-iphone` excludes `infra/`). AWS changes only with the user's go-ahead: show `make infra-diff` and wait before `make infra-deploy`.
+`infra/` holds two AWS CDK stacks that refer to each other only by the bucket's name, so each can be deployed on its own. AWS changes only with the user's go-ahead: show `make infra-diff` and wait before `make infra-deploy`.
+
+- **`OmniPilotData`** (`data_stack.py`): the private versioned `omni-pilot-data` bucket and the `omni-pilot-app` IAM user. The user may list the bucket and read and write only what the app uses (`APP_FILES`: the three data files and `exports/`), and never delete, so a new file the app keeps in S3 needs a line there. The stack creates no access key, which the user makes in the AWS console so the secret stays out of CloudFormation. Old object versions expire 30 days after they are replaced, which is the undo for a bad push (3 days under `index/`); files under `workouts/` and `manual/` expire after 30 days.
+- **`OmniPilotIngest`** (`ingest_stack.py`): the ingest function with its triggers, a role that can delete nothing, a log kept 30 days, and a $5 monthly budget for the whole account with email alerts. CDK adds a helper function of its own for the triggers.
+
+`infra/build.sh` builds the function's package for Linux ARM without Docker, from the locked versions of the `ingest` group; two builds give identical files, so an unchanged function shows no diff. Private values (the alert email) are in the gitignored `infra/deploy.env` (template: `infra/deploy.env.example`); a missing one stops every CDK command and is named. This repo is public: never put a real address, domain, account ID or workout into code, tests or docs. CDK is a separate `infra` dependency group, so it stays out of `requirements.txt` and the iPhone copy (`make sync-iphone` excludes `infra/`).
 
 ### Data flow
 
@@ -94,6 +116,10 @@ entries, EnrichmentResult, ref_ranges, supplements → analyzer.analyze → Anal
 AnalysisResult → reporter.print_terminal_report / generate_html_report
 xlsx → macrofactor.read_export, macrofactor.export_key → sync.upload_export → S3
 changed data files → sync.push → S3
+
+In the cloud, for every new object:
+workouts/, manual/ → archiver.archive_upload → archive/workouts/<workout.id>.json
+archive/workouts/ → indexer.index_file (workout_file.read_workout, health_index.add_workout) → index/health.sqlite
 ```
 
 ### Key invariants
@@ -116,3 +142,7 @@ changed data files → sync.push → S3
 - A custom recipe takes precedence over any mapping for its foods, including `skip`. Custom foods are never in `EnrichmentResult.profiles`: the analyzer counts them part by part, which is what keeps a missing nutrient in one ingredient from zero-filling or hiding the others.
 - HTTP calls pass a `(connect, read)` timeout tuple with a short connect timeout (`GEMINI_TIMEOUT`, `USDA_TIMEOUT`, `S3_TIMEOUT`): the connect timeout applies to each address a host resolves to, tried in turn (Gemini's host has 16), so a single `timeout=30` once left the iPhone hanging for minutes on a network that drops IPv6. Gemini never retries a connection failure. `cli.main` also calls `net.prefer_ipv4_connections()`, which makes urllib3 try a host's IPv4 addresses before IPv6: iOS lists IPv6 first, and on a network that drops IPv6 each connection otherwise waits out the connect timeout on every IPv6 address (40s for Gemini's eight). IPv6 stays as the fallback, so IPv6-only networks still work. API keys go in request headers (`x-goog-api-key`, `X-Api-Key`), never the URL, because requests puts the URL into error messages that get logged. For the same reason S3 requests carry their SigV4 signature in the `Authorization` header and presigned URLs are never used; S3 errors name the setting or variable a key came from, never its value, and S3 requests are never retried, so "not saved" stays unambiguous.
 - The `usda_foods` table (custom-food ingredients) is keyed by `fdc_id` and never invalidated — an FDC ID always names the same food; the one change an entry can see is a missing value being filled in (retinol, see `fill_retinol`), never the food it names. A failed ingredient fetch caches nothing and makes every food of that recipe `lookup_failed` for the run.
+- The Raw Archive is written before anything else happens with an upload, holds the exact bytes, and nothing deletes from it. The newest `exportedAt` wins, compared as points in time, whatever the order of arrival.
+- Every write to the archive and the index is conditional on what was read before (`If-Match`, `If-None-Match: *`). After a conflict the job starts again from the new state, at most 4 times, and then fails. `index_file` reads the index before the archived file, so an older copy can never replace a newer one (`test_an_older_copy_never_replaces_a_newer_one`).
+- The Health Index holds nothing that isn't in the Raw Archive, and there is one code path for adding a file, so a rebuild and file-by-file indexing give the same rows. That is also why no column says when a row was written. There are no migrations: change the tables or how a file is read, raise `SCHEMA_VERSION`, deploy, and run `make rebuild-index`.
+- The cloud function's logs and errors never hold a value from a file, nor a file name from the phone (it has the activity and the distance): only the folder, a content hash, the workout ID, archive keys (their hash when the name is no UUID, because someone may have copied a phone file straight into the archive), our own error texts, or the kind of a foreign error and its place in our code. Errors are raised outside of `except` blocks, because Lambda logs the original error along with them (`test_logs_and_errors_hold_no_health_data`).
