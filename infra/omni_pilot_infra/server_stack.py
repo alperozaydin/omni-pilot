@@ -92,7 +92,9 @@ class OmniPilotServerStack(Stack):
             validation=acm.CertificateValidation.from_dns(zone),
         )
         domain = apigw.DomainName(self, "Domain", domain_name=hostname, certificate=certificate)
-        api = apigw.HttpApi(self, "Api", create_default_stage=False, disable_execute_api_endpoint=True)
+        api = apigw.HttpApi(
+            self, "Api", api_name=SERVER_FUNCTION_NAME, create_default_stage=False, disable_execute_api_endpoint=True
+        )
         api.add_routes(
             path="/mcp",
             methods=[apigw.HttpMethod.ANY],

@@ -103,7 +103,7 @@ def test_only_the_api_may_call_the_function(template):
 def test_api(template):
     template.resource_count_is("AWS::ApiGatewayV2::Api", 1)
     _, api = only(template, "AWS::ApiGatewayV2::Api")
-    assert api["ProtocolType"] == "HTTP"
+    assert (api["Name"], api["ProtocolType"]) == (SERVER_FUNCTION_NAME, "HTTP")
     assert api["DisableExecuteApiEndpoint"] is True
     assert [route["RouteKey"] for route in resources(template, "AWS::ApiGatewayV2::Route").values()] == ["ANY /mcp"]
     _, stage = only(template, "AWS::ApiGatewayV2::Stage")
