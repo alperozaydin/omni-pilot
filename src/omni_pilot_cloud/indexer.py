@@ -29,7 +29,11 @@ class RebuildResult:
 def index_file(
     store: Store, archive_key: str
 ) -> tuple[Literal["indexed", "unchanged", "rebuilt"], RebuildResult | None]:
-    """Bring one archived file into the index. Without a usable index, build it from all files."""
+    """Bring one archived file into the index. Without a usable index, build it from all files.
+
+    When the file can't be indexed, rows of an older export are removed before the error is raised:
+    the index answers only from what is archived now, as after a rebuild.
+    """
 
     def change(stored: StoredObject | None, path: Path):
         archived = store.get(archive_key)  # after the index, so a newer copy can't be overwritten by an older one
@@ -37,14 +41,20 @@ def index_file(
             raise IngestError("the file is not in the archive")
         connection = _open(stored, path)
         if connection is None:
-            return True, ("rebuilt", _build(store, path))
+            return True, ("rebuilt", _build(store, path), None)
         with closing(connection):
             if health_index.holds(connection, archive_key, archived.etag):
-                return False, ("unchanged", None)
-            _add(connection, archive_key, archived)
-        return True, ("indexed", None)
+                return False, ("unchanged", None, None)
+            try:
+                _add(connection, archive_key, archived)
+            except (FieldError, UnreadableFile) as error:
+                return health_index.remove_file(connection, archive_key), ("failed", None, error)
+        return True, ("indexed", None, None)
 
-    return _update(store, change)
+    outcome, result, error = _update(store, change)
+    if error is not None:
+        raise error
+    return outcome, result
 
 
 def rebuild(store: Store) -> RebuildResult:

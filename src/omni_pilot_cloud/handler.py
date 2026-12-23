@@ -6,8 +6,10 @@ Errors are raised outside of `except` blocks: Lambda logs what a run raises, wit
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import time
 import traceback
 from functools import cache
@@ -17,11 +19,13 @@ from urllib.parse import unquote_plus
 import boto3
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import INBOX_PREFIXES, TRIGGER_PREFIXES
+from omni_pilot_cloud import ARCHIVE_PREFIX, INBOX_PREFIXES, TRIGGER_PREFIXES
 from omni_pilot_cloud.archiver import archive_upload
 from omni_pilot_cloud.errors import FieldError, IngestError
 from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild
 from omni_pilot_cloud.store import Store
+
+_ID_KEY = re.compile(re.escape(ARCHIVE_PREFIX) + r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.json")
 
 
 def handler(event: dict, context: object) -> dict:
@@ -60,7 +64,7 @@ def _run_file(store: Store, key: str, version_id: str | None) -> str:
     if key.startswith(INBOX_PREFIXES):
         job, known = "archive", {"folder": key.rpartition("/")[0]}
     else:
-        job, known = "index", {"key": key}
+        job, known = "index", _loggable(key)
     try:
         if key.endswith(("/", "/.check")):  # a folder made in the console, or the phone's connection check
             outcome = "ignored"
@@ -97,8 +101,19 @@ def _run_rebuild(store: Store) -> dict:
 
 def _log_rebuild(result: RebuildResult, started: float) -> None:
     for archive_key, reason in result.failed.items():
-        _log("rebuild", "failed", started, key=archive_key, error=reason)
+        _log("rebuild", "failed", started, **_loggable(archive_key), error=reason)
     _log("rebuild", "rebuilt", started, indexed=result.indexed, failed=len(result.failed))
+
+
+def _loggable(archive_key: str) -> dict[str, str]:
+    """Name an archived file in the log: by its key when that is a workout ID, else by the key's hash.
+
+    A file that someone copied straight into the archive can still have its name from the phone.
+    `make rebuild-index` prints the real key.
+    """
+    if _ID_KEY.fullmatch(archive_key):
+        return {"key": archive_key}
+    return {"key_hash": hashlib.sha256(archive_key.encode()).hexdigest()[:8]}
 
 
 def _describe(error: Exception) -> dict[str, object]:

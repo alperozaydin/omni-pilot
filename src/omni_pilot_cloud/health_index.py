@@ -80,9 +80,7 @@ def add_workout(connection: sqlite3.Connection, workout: Workout, archive_key: s
     source = {"source_key": archive_key, "etag": etag, "exported_at": workout.exported_at}
     try:
         with connection:  # one transaction
-            for table in ("watch_workouts", "watch_workout_zones", "watch_workout_steps"):
-                connection.execute(f"DELETE FROM {table} WHERE workout_id = :workout_id", workout_id)
-            connection.execute("DELETE FROM indexed_sources WHERE source_key = :source_key", source)
+            _delete(connection, archive_key)
             _insert(connection, "watch_workouts", {**workout.row, "archive_key": archive_key})
             for zone in workout.zones:
                 _insert(connection, "watch_workout_zones", {**workout_id, **zone})
@@ -95,6 +93,22 @@ def add_workout(connection: sqlite3.Connection, workout: Workout, archive_key: s
         raise FieldError("the file has a whole number that is too big for the index") from None
     except UnicodeEncodeError:
         raise FieldError("the file has a text that is not valid Unicode") from None
+
+
+def remove_file(connection: sqlite3.Connection, archive_key: str) -> bool:
+    """Remove all rows of an archived file. Returns whether there were any."""
+    with connection:
+        return _delete(connection, archive_key)
+
+
+def _delete(connection: sqlite3.Connection, archive_key: str) -> bool:
+    for table in ("watch_workout_zones", "watch_workout_steps"):
+        connection.execute(
+            f"DELETE FROM {table} WHERE workout_id IN (SELECT workout_id FROM watch_workouts WHERE archive_key = ?)",
+            (archive_key,),
+        )
+    connection.execute("DELETE FROM watch_workouts WHERE archive_key = ?", (archive_key,))
+    return connection.execute("DELETE FROM indexed_sources WHERE source_key = ?", (archive_key,)).rowcount > 0
 
 
 def _insert(connection: sqlite3.Connection, table: str, row: dict[str, object]) -> None:

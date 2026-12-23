@@ -52,6 +52,15 @@ def read_identity(body: bytes) -> Identity:
 
 def read_workout(body: bytes) -> Workout:
     """Return everything the Health Index keeps. Raises UnreadableFile or FieldError."""
+    try:
+        return _read_workout(body)
+    except RecursionError:
+        raise FieldError("the file is nested too deeply") from None
+    except OverflowError:
+        raise FieldError("the file has a number that is too big") from None
+
+
+def _read_workout(body: bytes) -> Workout:
     document = _parse(body)
     identity = _identity(document)
     document = _without_odd_numbers({key: part for key, part in document.items() if key not in _NOT_INDEXED})
@@ -208,7 +217,8 @@ def _zone_sets(parent: dict, path: str) -> list[dict] | None:
                 raise FieldError(f"{zone_path}index is missing or not a whole number")
             for key in ("min", "max", "seconds"):
                 _number(zone, key, zone_path)
-            zones.append({"zone": index + 1, **{key: value for key, value in zone.items() if key != "index"}})
+            others = {key: value for key, value in zone.items() if key != "index"}
+            zones.append({**others, "zone": index + 1})
         result.append({**zone_set, "zones": zones})
     return result
 

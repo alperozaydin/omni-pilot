@@ -80,7 +80,8 @@ The function picks the job from the event:
 2. Read `index/health.sqlite`. If it is missing, can't be opened or has another `schema_version`, do a full rebuild instead.
 3. If the index already holds this exact file (same ETag), stop without writing.
 4. Replace all rows of the workout in one transaction.
-5. Write the index back only if it is unchanged since step 2. Otherwise start again from step 1, with up to 3 new attempts.
+5. If the file can't be indexed, remove the rows of an older export of this workout, write the index back and then fail. That export is no longer in the archive, and a rebuild would leave the workout out too.
+6. Write the index back only if it is unchanged since step 2. Otherwise start again from step 1, with up to 3 new attempts.
 
 ### 5.2 Full rebuild
 
@@ -120,7 +121,7 @@ Everything in the file except `series`, `routes` and `conventions`. Only the tab
 ## 6. Logs
 
 - One JSON line per file or command, always with the job, the outcome and the duration.
-- **File names from the phone are never logged,** because they contain the activity and the distance. The log has the folder with the export date, the start of the content hash, and the workout ID.
+- **File names from the phone are never logged,** because they contain the activity and the distance. The log has the folder with the export date, the start of the content hash, and the workout ID. An archived file is named by its key only if that is a UUID, otherwise by the key's hash: someone may have copied a phone file straight into the archive.
 - Error messages can contain values from the file. The function therefore logs the kind of error and the place in the code, and fails with a message of its own.
 - Kept 30 days.
 

@@ -209,3 +209,14 @@ def test_a_file_without_a_usable_identity_is_unreadable(body):
     assert "SECRET" not in str(error.value)
     with pytest.raises(UnreadableFile):
         read_workout(body)
+
+
+@pytest.mark.parametrize("extra", ["SECRET", {"deep": 1}, 7])
+def test_a_zone_number_comes_only_from_the_index(extra):
+    document = watch_document()
+    for parent in (document, document["activities"][0]):
+        for zone in parent["zones"][0]["zones"]:
+            zone["zone"] = extra
+    workout = read_workout(watch_file(document))
+    assert [zone["zone"] for zone in workout.zones] == [1, 2, 3]
+    assert [zone["zone"] for zone in json.loads(workout.steps[0]["zones_json"])[0]["zones"]] == [1, 2, 3]

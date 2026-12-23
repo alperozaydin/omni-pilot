@@ -94,6 +94,28 @@ def test_a_newer_version_replaces_all_rows(store):
     assert len(rows["watch_workouts"]) == len(rows["indexed_sources"]) == 2
 
 
+def test_a_newer_file_that_cannot_be_indexed_removes_the_older_rows(store):
+    """The index answers only from what is archived now, so the order and a rebuild make no difference."""
+    archive(store, full("A"), full("B"))
+    rebuild(store)
+    bad = full("A")
+    bad["workout"]["durationSeconds"] = "SECRET"
+    archive(store, bad)
+    with pytest.raises(FieldError, match="workout.durationSeconds"):
+        index_file(store, key("A"))
+    file_by_file = index_rows(store)
+    assert {row["workout_id"] for table in file_by_file for row in file_by_file[table] if "workout_id" in row} == {"B"}
+    assert [row["source_key"] for row in file_by_file["indexed_sources"]] == [key("B")]
+
+    written = versions(store, INDEX)
+    with pytest.raises(FieldError):  # Lambda tries again
+        index_file(store, key("A"))
+    assert versions(store, INDEX) == written
+
+    assert list(rebuild(store).failed) == [key("A")]
+    assert index_rows(store) == file_by_file
+
+
 def test_the_same_file_again_writes_nothing(store):
     archive(store, full("A"))
     index_file(store, key("A"))
@@ -204,6 +226,16 @@ def test_one_bad_file_does_not_stop_a_rebuild(store):
     assert "workout.durationSeconds" in result.failed[key("BAD")]
     assert "SECRET" not in result.failed[key("BAD")]
     assert sorted(workout_ids(store)) == ["A", "C"]
+
+
+def test_an_extreme_file_does_not_stop_a_rebuild(store):
+    deep = watch_file(simple_document("DEEP", metadata={"key": "@@"}))
+    huge = watch_file(simple_document("HUGE", weather={"humidityPercent": "@@"}))
+    archive(store, full("A"))
+    store.put(key("DEEP"), deep.replace(b'"@@"', b"[" * 5000 + b"]" * 5000))
+    store.put(key("HUGE"), huge.replace(b'"@@"', b"1" + b"0" * 400))
+    result = rebuild(store)
+    assert (result.indexed, sorted(result.failed)) == (1, [key("DEEP"), key("HUGE")])
 
 
 def test_a_file_that_sqlite_refuses_is_a_failed_file_too(store):
