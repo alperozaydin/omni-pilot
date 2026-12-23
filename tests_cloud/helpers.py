@@ -1,0 +1,111 @@
+"""Made-up Watch Workout files and other builders for the cloud tests."""
+from __future__ import annotations
+
+import json
+
+
+def _statistics(n: float) -> dict:
+    return {
+        "heartRate": {"unit": "count/min", "average": n + 0.1, "min": n + 0.2, "max": n + 0.3},
+        "distanceWalkingRunning": {"unit": "m", "sum": n + 0.4},
+        "runningPower": {"unit": "W", "average": n + 0.5, "mostRecent": n + 0.6},
+    }
+
+
+def _zones(n: float) -> list[dict]:
+    return [{
+        "metric": "heartRate", "unit": "count/min", "source": "apple", "configurationSource": "system",
+        "zones": [
+            {"index": 0, "max": n + 0.1, "seconds": n + 0.2},
+            {"index": 1, "min": n + 0.1, "max": n + 0.3, "seconds": n + 0.4},
+            {"index": 2, "min": n + 0.3, "seconds": n + 0.5},
+        ],
+    }]
+
+
+def _events(n: float) -> list[dict]:
+    return [{"type": f"event-{n}", "t": n + 0.1, "durationSeconds": n + 0.2, "metadata": {"key": f"event-note-{n}"}}]
+
+
+def watch_document() -> dict:
+    """A file with every field the watch app can write. Real files leave out what the workout doesn't have."""
+    return {
+        "schemaVersion": 1,
+        "exportedAt": "2026-01-05T09:30:00+01:00",
+        "exporter": {"app": "Test Exporter", "version": "9.8"},
+        "conventions": {"t": "left out: convention"},
+        "workout": {
+            "id": "TEST-1", "activityType": "running", "activityTypeRaw": 37,
+            "start": "2026-01-05T07:00:00+01:00", "end": "2026-01-05T07:41:00+01:00", "timeZone": "Europe/Berlin",
+            "durationSeconds": 2400.5, "elapsedSeconds": 2460.25, "indoor": False,
+            "swimmingLocationType": "pool", "lapLengthMeters": 25.5,
+            "source": {
+                "name": "Test Watch", "bundleId": "test.bundle", "version": "5.4", "productType": "Test1,1",
+                "osVersion": "3.2.1",
+            },
+            "device": {
+                "name": "Device N", "manufacturer": "Device M", "model": "Device O",
+                "hardwareVersion": "Device H", "softwareVersion": "Device S",
+            },
+            "statistics": _statistics(1000),
+            "weather": {"temperatureCelsius": 4.25, "humidityPercent": 8300, "condition": "cloudy"},
+            "elevation": {"ascendedMeters": 31.5, "descendedMeters": 29.5},
+            "averageMETs": 7.75, "averageSpeedMetersPerSecond": 2.625, "maximumSpeedMetersPerSecond": 3.875,
+            "effort": {"rated": 6, "estimated": 5.5},
+            "metadata": {
+                "HKWeatherHumidity": {"unit": "%", "value": 8300}, "HKTimeZone": "Europe/Berlin",
+                "custom": ["deep", {"flag": True}],
+            },
+        },
+        "athlete": {
+            "ageAtWorkout": 91, "biologicalSex": "notSet", "bodyMassKg": 123.5, "heightCm": 211,
+            "restingHeartRate": 99, "vo2Max": 11.5, "cyclingFTPWatts": 77.5,
+        },
+        "zones": _zones(2000),
+        "activities": [
+            {
+                "activityType": "running", "activityTypeRaw": 37, "locationType": "outdoor", "startT": 0,
+                "endT": 600.5, "durationSeconds": 590.5, "statistics": _statistics(3000),
+                "metadata": {"WOIntervalStepKeyPath": "0.0.0"}, "events": _events(3100), "zones": _zones(3200),
+            },
+            {
+                "activityType": "walking", "activityTypeRaw": 52, "locationType": "indoor",
+                "swimmingLocationType": "openWater", "lapLengthMeters": 33.5, "startT": 601.5, "endT": 1200.5,
+                "durationSeconds": 580.5, "statistics": _statistics(4000), "metadata": {}, "events": [], "zones": [],
+            },
+        ],
+        "events": _events(5000),
+        "splits": {
+            "unit": "km", "splitLengthMeters": 1000, "paceUnit": "s/km",
+            "items": [{
+                "index": 1, "distanceMeters": 1000.5, "durationSeconds": 361.5, "pace": 361.25, "avgHeartRate": 141.5,
+                "maxHeartRate": 152.5, "avgRunningPower": 201.5, "avgCyclingPower": 202.5, "avgCadence": 163.5,
+                "elevationGainMeters": 6.5, "elevationLossMeters": 7.5,
+            }],
+        },
+        "series": {
+            "heartRate": {"unit": "left out: series", "sources": [], "fields": ["left out: field"], "data": [[0, 1]]},
+        },
+        "routes": [{"fields": ["left out: route"], "units": {}, "data": [[0, 1.5, 2.5]]}],
+        "postWorkout": {
+            "heartRate": {
+                "unit": "count/min", "sources": ["Test Watch"], "fields": ["t", "value"], "data": [[2470.5, 118.5]],
+            },
+            "heartRateRecoveryOneMinute": 27.5,
+        },
+        "dataNotes": ["Made-up note"],
+    }
+
+
+def simple_document(
+    workout_id: str = "TEST-1",
+    exported_at: str = "2026-01-05T09:30:00+01:00",
+    start: str = "2026-01-05T07:00:00+01:00",
+    **workout: object,
+) -> dict:
+    """Only what every file must have, plus the given fields of `workout`."""
+    return {"exportedAt": exported_at, "workout": {"id": workout_id, "start": start, **workout}}
+
+
+def watch_file(document: dict | None = None) -> bytes:
+    return json.dumps(watch_document() if document is None else document, ensure_ascii=False).encode()
