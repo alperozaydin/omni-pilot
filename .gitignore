@@ -6,8 +6,10 @@ reports/
 .worktrees/
 infra/cdk.out/
 infra/cdk.context.json
+infra/build/
 
 # Sensitive Configuration and Data
+infra/deploy.env
 config/*.yaml
 !config/*.example.yaml
 data/
