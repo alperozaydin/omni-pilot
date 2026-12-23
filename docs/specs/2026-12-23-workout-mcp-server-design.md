@@ -2,7 +2,7 @@
 
 **Document Version:** 1.0
 **Date:** 2026-12-23
-**Status:** Waiting for approval
+**Status:** Approved
 **Implements:** BAR-147 (part of BAR-144, the remote health MCP server)
 **Related:** BAR-132 (login), BAR-133 (hosting), BAR-134 (prototype), BAR-136 (tools), BAR-146 (ingest)
 
