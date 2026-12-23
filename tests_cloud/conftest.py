@@ -28,3 +28,9 @@ def store(_no_real_aws) -> Store:
     client.create_bucket(Bucket=BUCKET, CreateBucketConfiguration={"LocationConstraint": "eu-central-1"})
     client.put_bucket_versioning(Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"})
     return Store(client, BUCKET)
+
+
+@pytest.fixture
+def ssm(_no_real_aws):
+    """SSM as moto fakes it, in the app's region."""
+    return boto3.client("ssm", region_name="eu-central-1")
