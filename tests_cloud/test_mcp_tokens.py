@@ -74,7 +74,7 @@ def test_a_failed_copy_leaves_nothing_behind(ssm, capsys):
     assert mcp_tokens.create_token(ssm, "claude", broken) == 1
     assert stored(ssm) == {}
     output = capsys.readouterr().out
-    assert "not copied" in output
+    assert "The token could not be copied to the clipboard, so it can't be used.\n" in output
     assert "removed again" in output
     assert "made-up secret text" not in output
 

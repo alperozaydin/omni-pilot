@@ -55,7 +55,7 @@ def create_token(ssm, name: str, copy: Callable[[str], None] = to_clipboard) -> 
     try:
         copy(token)
     except (OSError, subprocess.SubprocessError):  # no text of the error: it could hold the token
-        print("The token could not be copied to the clipboard, so it was not copied.")
+        print("The token could not be copied to the clipboard, so it can't be used.")
         try:
             ssm.delete_parameter(Name=parameter)
         except (BotoCoreError, ClientError) as error:
