@@ -1,7 +1,7 @@
 """Numbers, times, dates and type names as the answers write them."""
 import pytest
 
-from omni_pilot_cloud.server.formats import clock, day, km, pace, type_name, whole
+from omni_pilot_cloud.server.formats import clock, day, effort, km, pace, time_of_day, type_name, whole
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -11,6 +11,9 @@ from omni_pilot_cloud.server.formats import clock, day, km, pace, type_name, who
     (pace(2400, 7000), "5:43 /km"), (pace(359.7, 1000), "6:00 /km"), (pace(600, 500, swim=True), "2:00 /100 m"),
     (pace(600, 0), None), (pace(None, 1000), None), (clock(None), None),
     (type_name("traditionalStrengthTraining"), "Traditional strength training"), (type_name(None), "Unknown type"),
+    (time_of_day("2026-01-05T07:05:59.9+01:00"), "07:05"),
+    (effort(7), "7"), (effort(5.5), "5.5"), (effort(6.96), "7"), (effort(6, is_estimate=True), "6 (est.)"),
+    (effort(0), "0"), (effort(None), None),
 ])
 def test_formats(text, expected):
     assert text == expected

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 from math import floor
 
 NOT_RECORDED = "not recorded"
@@ -50,6 +50,18 @@ def day(iso_date: str | None) -> str | None:
         return None
     parsed = date.fromisoformat(iso_date)
     return f"{_WEEKDAYS[parsed.weekday()]} {parsed.day} {_MONTHS[parsed.month - 1]} {parsed.year}"
+
+
+def time_of_day(iso_time: str) -> str:
+    """The local time as the file has it: `07:00`."""
+    return datetime.fromisoformat(iso_time).strftime("%H:%M")
+
+
+def effort(score: float | None, is_estimate: bool = False) -> str | None:
+    """`7` or `5.5`, and `6 (est.)` for Apple's estimate."""
+    if score is None:
+        return None
+    return f"{_round(score * 10) / 10:g}{' (est.)' if is_estimate else ''}"
 
 
 def type_name(raw: str | None) -> str:

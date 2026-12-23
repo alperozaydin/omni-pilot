@@ -116,6 +116,91 @@ def simple_document(
     return {"exportedAt": exported_at, "workout": {"id": workout_id, "start": start, **workout}}
 
 
+def heart_rate_zones(*seconds: float, source: str = "apple") -> list[dict]:
+    """The `zones` part of a file, with the time in zone 1, zone 2 and so on."""
+    limits = [{"max": 120}, {"min": 120, "max": 140}, {"min": 140, "max": 155}, {"min": 155, "max": 170}, {"min": 170}]
+    zones = [{"index": index, **limits[index], "seconds": time} for index, time in enumerate(seconds)]
+    return [{"metric": "heartRate", "unit": "count/min", "source": source, "zones": zones}]
+
+
+def _sample_step(key_path: str, start: float, seconds: float, meters: float, average: float, highest: float,
+                 watts: float) -> dict:
+    return {
+        "activityType": "running", "startT": start, "endT": start + seconds, "durationSeconds": seconds,
+        "statistics": {
+            "heartRate": {"unit": "count/min", "average": average, "max": highest},
+            "distanceWalkingRunning": {"unit": "m", "sum": meters},
+            "runningPower": {"unit": "W", "average": watts},
+        },
+        "metadata": {"WOIntervalStepKeyPath": key_path},
+    }
+
+
+def sample_run(**changes: object) -> dict:
+    """The run TEST-1 from the design's sample answer (§7.1). `changes` replace whole top-level parts of the file."""
+    return {
+        "exportedAt": "2026-01-05T09:30:00+01:00",
+        "workout": {
+            "id": "TEST-1", "activityType": "running",
+            "start": "2026-01-05T07:00:00+01:00", "end": "2026-01-05T07:41:00+01:00",
+            "durationSeconds": 2400, "elapsedSeconds": 2460,
+            "statistics": {
+                "heartRate": {"unit": "count/min", "average": 149.6, "min": 96, "max": 176},
+                "distanceWalkingRunning": {"unit": "m", "sum": 7000},
+            },
+            "weather": {"temperatureCelsius": 4.25, "humidityPercent": 83},
+            "elevation": {"ascendedMeters": 31.5, "descendedMeters": 30},
+            "effort": {"rated": 7, "estimated": 5},
+        },
+        "zones": heart_rate_zones(240, 870, 600, 510, 180),
+        "splits": {
+            "unit": "km", "splitLengthMeters": 1000, "paceUnit": "s/km",
+            "items": [
+                {
+                    "index": 1, "distanceMeters": 1000, "durationSeconds": 365, "avgHeartRate": 130.7,
+                    "maxHeartRate": 142, "avgRunningPower": 214.8, "avgCadence": 160.2, "elevationGainMeters": 6.1,
+                    "elevationLossMeters": 3.9,
+                },
+                {
+                    "index": 2, "distanceMeters": 420, "durationSeconds": 147, "avgHeartRate": 148.2,
+                    "maxHeartRate": 155, "avgRunningPower": 232.4, "avgCadence": 165.8, "elevationGainMeters": 2.2,
+                    "elevationLossMeters": 2.8,
+                },
+            ],
+        },
+        "activities": [
+            _sample_step("0.0.0", 0, 600, 1600, 130.4, 141, 209.9),
+            _sample_step("2.1.0", 660, 60, 250, 164.9, 171, 310.3),
+        ],
+        **changes,
+    }
+
+
+# (ID, start, active seconds, average heart rate, seconds in zone 3, rating, meters), newest first
+_PAST_RUNS = [
+    ("TEST-0", "2026-01-03T09:00:00+01:00", 2110, 141, 380, 4, 5800),
+    ("PAST-2", "2026-01-01T10:00:00+01:00", 3720, 145, 1500, 6, 10000),
+    ("PAST-3", "2025-12-30T07:30:00+01:00", 1800, 128, 0, 2, 4500),
+    ("PAST-4", "2025-12-27T08:15:00+01:00", 2700, 152, 1935, 8, 8000),
+    ("PAST-5", "2025-12-23T18:00:00+01:00", 2400, 140, 600, 5, 6400),
+    ("PAST-6", "2025-12-20T09:00:00+01:00", 1500, 133, 120, 3, 4000),
+]
+
+
+def sample_past(count: int) -> list[dict]:
+    """The newest `count` of six simple runs before `sample_run`. The first is TEST-0 of the sample answer."""
+    return [
+        {
+            **simple_document(
+                workout_id, start=start, activityType="running", durationSeconds=seconds, effort={"rated": rating},
+                statistics={"heartRate": {"average": heart_rate}, "distanceWalkingRunning": {"sum": meters}},
+            ),
+            "zones": heart_rate_zones(0, seconds - zone3, zone3),
+        }
+        for workout_id, start, seconds, heart_rate, zone3, rating, meters in _PAST_RUNS[:count]
+    ]
+
+
 def watch_file(document: dict | None = None) -> bytes:
     return json.dumps(watch_document() if document is None else document, ensure_ascii=False).encode()
 
@@ -209,7 +294,8 @@ def _build_index(tmp_path: Path, documents: tuple[dict, ...]) -> Path:
     path.parent.mkdir(exist_ok=True)
     with closing(health_index.create(path)) as connection:
         for document in documents:
-            health_index.add_workout(connection, read_workout(watch_file(document)), "archive/workouts/x.json", '"e"')
+            workout = read_workout(watch_file(document))
+            health_index.add_workout(connection, workout, f"archive/workouts/{workout.workout_id}.json", '"e"')
     return path
 
 

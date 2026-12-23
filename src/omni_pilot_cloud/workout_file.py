@@ -23,7 +23,7 @@ _SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,200}")
 _NO_NUMBER = {"NaN", "Infinity", "-Infinity"}
 
 # In the order in which the watch app picks the distance for its file names.
-_DISTANCE_KEYS = (
+DISTANCE_KEYS = (
     "distanceWalkingRunning", "distanceCycling", "distanceSwimming", "distanceWheelchair",
     "distanceDownhillSnowSports", "distanceRowing", "distancePaddleSports", "distanceCrossCountrySkiing",
     "distanceSkatingSports",
@@ -224,7 +224,7 @@ def _zone_sets(parent: dict, path: str) -> list[dict] | None:
 
 
 def _distance(statistics: dict) -> float | None:
-    for key in _DISTANCE_KEYS:
+    for key in DISTANCE_KEYS:
         statistic = _mapping(statistics, key, "workout.statistics.") or {}
         total = _number(statistic, "sum", f"workout.statistics.{key}.")
         if total is not None and total > 0:
