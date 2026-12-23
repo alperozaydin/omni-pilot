@@ -215,7 +215,7 @@ Workouts have arrived up to Mon 5 Jan 2026.
 | Pauses | `pause` to `resume`, and `motionPaused` to `motionResumed`, joined; an open one runs to the end |
 
 - The pause rule is the watch app's own. In a year of real files, elapsed time minus these pauses gave exactly the active time every time.
-- Distance and steps come as amounts over a stretch of time. An amount that crosses a row's edge is divided by time.
+- Distance and steps come as amounts over a stretch of time. An amount counts for the active time of its stretch only, so a pause inside a stretch takes no share: each row gets the part of the amount that falls on its active seconds.
 - Pace and cadence count only if the distance or steps are in the workout's own totals. In strength files, for example, the curve only holds walking between stations.
 - **Coarse samples:** older swims have one distance for up to several minutes. When a sample is longer than a row, a line says that the figure is an even spread over up to that length.
 

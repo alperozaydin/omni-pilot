@@ -70,3 +70,31 @@ def test_many_samples_and_rows_are_fast():
     parts = [Sample(second / 2, 0.5, 1) for second in range(20000)]
     spans = rows(0, 10000, 10)
     assert len(means(parts, spans)) == len(amounts(parts, spans)) == 1000
+
+
+def test_an_amount_is_spread_over_its_active_time_only():
+    rows_ = [(0, 30), (30, 60), (60, 90)]
+    pause = [(20.5, 40.25)]
+    # 100 over 0..60 has 40.25 s of active time; rows hold 20.5 and 19.75 s of it
+    parts = [Sample(0, 60, 100)]
+    first, second, third = amounts(parts, rows_, pause)
+    assert first == pytest.approx(100 * 20.5 / 40.25)
+    assert second == pytest.approx(100 * 19.75 / 40.25)
+    assert third is None
+    assert first + second == pytest.approx(100)
+
+
+def test_a_sample_over_a_whole_pause_loses_nothing():
+    got = amounts([Sample(0, 100, 80)], [(0, 40), (40, 70), (70, 100)], [(40, 70)])
+    assert got == [pytest.approx(80 * 40 / 70), None, pytest.approx(80 * 30 / 70)]  # 70 active seconds
+
+
+def test_samples_inside_a_pause_count_nowhere():
+    parts = [Sample(45, 10, 99), Sample(50, 0, 99), Sample(10, 0, 5)]
+    assert amounts(parts, [(0, 40), (40, 70)], [(40, 70)]) == [5, None]
+
+
+def test_pauses_with_many_samples_are_fast():
+    spans = [(second * 10 + 2.5, second * 10 + 7.5) for second in range(150)]
+    parts = [Sample(second * 2.5, 2.5, 1) for second in range(4000)]
+    assert len(amounts(parts, rows(0, 10000, 10), spans)) == 1000

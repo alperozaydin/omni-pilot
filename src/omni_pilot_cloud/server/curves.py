@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 Span = tuple[float, float]  # seconds since the start, pauses included; the end is not part of it
@@ -107,19 +108,50 @@ def means(samples: list[Sample], rows: list[Span]) -> list[float | None]:
     return result
 
 
-def amounts(samples: list[Sample], rows: list[Span]) -> list[float | None]:
-    """The amount in each row; a sample across an edge counts by its time in the row. None: no sample touches it."""
+def amounts(samples: list[Sample], rows: list[Span], pauses: Sequence[Span] = ()) -> list[float | None]:
+    """The amount in each row, spread over the active time of its sample. `pauses` are joined, as `pauses()` gives them.
+
+    A sample's share of a row is the row's active seconds of the sample over the sample's active seconds. A sample
+    inside a pause counts nowhere. None: no sample has active time in the row.
+    """
     totals: list[float | None] = [None] * len(rows)
     starts, ends = [row[0] for row in rows], [row[1] for row in rows]
+    paused = _PausedTime(pauses)
     for sample in samples:
         number = bisect_right(ends, sample.t)  # the first row that ends after the sample starts
         if sample.duration == 0:
-            if number < len(rows) and starts[number] <= sample.t:
+            if number < len(rows) and starts[number] <= sample.t and not paused.holds(sample.t):
                 totals[number] = (totals[number] or 0) + sample.value
             continue
         stop = sample.t + sample.duration
-        while number < len(rows) and starts[number] < stop:
-            overlap = min(ends[number], stop) - max(starts[number], sample.t)
-            totals[number] = (totals[number] or 0) + sample.value * overlap / sample.duration
+        active = paused.active(sample.t, stop)
+        while active > 0 and number < len(rows) and starts[number] < stop:
+            share = paused.active(max(starts[number], sample.t), min(ends[number], stop))
+            if share > 0:
+                totals[number] = (totals[number] or 0) + sample.value * share / active
             number += 1
     return totals
+
+
+class _PausedTime:
+    """Paused seconds up to any moment, in O(log n) for n pauses."""
+
+    def __init__(self, pauses: Sequence[Span]):
+        self._starts = [begin for begin, _ in pauses]
+        self._ends = [end for _, end in pauses]
+        self._before = [0.0]  # seconds of the pauses before pause number i
+        for begin, end in pauses:
+            self._before.append(self._before[-1] + end - begin)
+
+    def holds(self, moment: float) -> bool:
+        number = bisect_right(self._starts, moment)
+        return number > 0 and moment < self._ends[number - 1]
+
+    def _until(self, moment: float) -> float:
+        number = bisect_right(self._starts, moment)
+        if number == 0:
+            return 0.0
+        return self._before[number - 1] + min(moment, self._ends[number - 1]) - self._starts[number - 1]
+
+    def active(self, begin: float, end: float) -> float:
+        return end - begin - (self._until(end) - self._until(begin))

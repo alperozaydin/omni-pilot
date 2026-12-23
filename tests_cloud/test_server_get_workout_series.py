@@ -262,3 +262,32 @@ def test_a_real_sized_file_is_answered_quickly(store, tmp_path):
     big = curve(["t", "value"], [[second / 2.6, 150] for second in range(20000)])
     document = sample_run(series={"heartRate": big})
     assert answer(store, tmp_path, document).count("\n") < 130
+
+
+def test_a_pause_inside_a_row_leaves_pace_and_cadence_even(store, tmp_path):
+    """5:00 /km (3.333 m/s) and 170 steps a minute, with nothing moved from 1214.3 to 1239.9 s (standing still).
+
+    The samples are 2.5 s long and start 1.25 s off the rows' edges, so one crosses the pause's end and the
+    edge of a 20 s row (1240 s).
+    A sample across an edge of the pause holds only what was moved in its active part.
+    """
+    pause = (1214.3, 1239.9)
+    samples = []
+    for n in range(-1, 985):
+        start = 1.25 + n * 2.5
+        moved = 2.5 - max(0.0, min(start + 2.5, pause[1]) - max(start, pause[0]))
+        if moved > 0:
+            samples.append((start, moved))
+    series = {
+        "distanceWalkingRunning": curve(["t", "duration", "value"], [[t, 2.5, moved * 10 / 3] for t, moved in samples]),
+        "stepCount": curve(["t", "duration", "value"], [[t, 2.5, moved * 170 / 60] for t, moved in samples]),
+    }
+    workout = {**sample_run()["workout"], "statistics": {
+        **sample_run()["workout"]["statistics"], "stepCount": {"unit": "count", "sum": 6500}}}
+    events = [{"type": "pause", "t": pause[0]}, {"type": "resume", "t": pause[1]}]
+    text = answer(store, tmp_path, sample_run(workout=workout, series=series, events=events),
+                  metrics=["pace", "cadence"], start_minute=1, end_minute=40)
+    table = [line for line in text.split("\n") if re.match(r"\d+:\d\d +\| ", line)]
+    assert len(table) == 117
+    assert {line.split("| ", 1)[1] for line in table} == {"5:00 /km | 170"}
+    assert "Paused: 20:14 to 20:40." in text

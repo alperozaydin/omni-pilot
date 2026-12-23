@@ -28,7 +28,7 @@ _LONGEST_ID = 200  # of an unknown workout, repeated in the error
 @dataclass(frozen=True)
 class _Curve:
     samples: list[Sample]
-    per_row: Callable[[list[Sample], list[Span]], list[float | None]]  # curves.means or curves.amounts
+    per_row: Callable[[list[Sample], list[Span], list[Span]], list[float | None]]  # samples, rows, pauses
     cell: Callable[[float | None, float], str | None]  # a row's figure and its active seconds
     amount_of: str | None = None  # `Distance was`, `Steps were`: what the samples are amounts of
 
@@ -70,7 +70,7 @@ def get_workout_series(connection: sqlite3.Connection, store: Store, workout_id:
     spans = curves.rows(start, end, length)
     paused = curves.pauses(_stored(row["events_json"]) or [], workout_end)
     active = [curves.active_seconds(span, paused) for span in spans]
-    figures = {metric: available[metric].per_row(available[metric].samples, spans) for metric in shown}
+    figures = {metric: available[metric].per_row(available[metric].samples, spans, paused) for metric in shown}
     table_rows = [
         (clock(span[0]), *(available[metric].cell(figures[metric][position], seconds) for metric in shown))
         for position, (span, seconds) in enumerate(zip(spans, active, strict=True)) if seconds > 0
@@ -115,10 +115,10 @@ def _curves(series: object, statistics: object, swim: bool) -> dict[str, _Curve]
         return (number(statistics, key, "sum") or 0) > 0
 
     if heart := samples_of("heartRate"):
-        found["heart_rate"] = _Curve(heart, curves.means, lambda value, _: whole(value))
+        found["heart_rate"] = _Curve(heart, _means, lambda value, _: whole(value))
     power = samples_of("runningPower") or samples_of("cyclingPower")
     if power:
-        found["power"] = _Curve(power, curves.means, lambda value, _: None if value is None else f"{whole(value)} W")
+        found["power"] = _Curve(power, _means, lambda value, _: None if value is None else f"{whole(value)} W")
     key = next((key for key in DISTANCE_KEYS if counted(key)), None)
     if key and (distance := samples_of(key)):
         found["pace"] = _Curve(distance, curves.amounts, lambda meters, active: pace(active, meters, swim),
@@ -126,8 +126,12 @@ def _curves(series: object, statistics: object, swim: bool) -> dict[str, _Curve]
     if counted("stepCount") and (steps := samples_of("stepCount")):
         found["cadence"] = _Curve(steps, curves.amounts, _per_minute, "Steps were")
     elif cycling := samples_of("cyclingCadence"):
-        found["cadence"] = _Curve(cycling, curves.means, lambda value, _: whole(value))
+        found["cadence"] = _Curve(cycling, _means, lambda value, _: whole(value))
     return found
+
+
+def _means(samples: list[Sample], spans: list[Span], paused: list[Span]) -> list[float | None]:
+    return curves.means(samples, spans)
 
 
 def _per_minute(steps: float | None, active: float) -> str | None:
