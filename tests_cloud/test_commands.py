@@ -1,0 +1,95 @@
+"""`make rebuild-index`: what it prints and its exit code for every way the function can answer."""
+import io
+import json
+
+import pytest
+from botocore.exceptions import ClientError, ConnectionClosedError, NoCredentialsError, ReadTimeoutError
+
+from omni_pilot_cloud import commands
+
+
+class FakeLambda:
+    """Answers like Lambda's `invoke`, or raises."""
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.calls = []
+
+    def invoke(self, **call):
+        self.calls.append(call)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        payload, extra = self.answer
+        return {"StatusCode": 200, "Payload": io.BytesIO(json.dumps(payload).encode()), **extra}
+
+
+def refused(code: str, message: str = "made-up message") -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": message}}, "Invoke")
+
+
+ENDPOINT = {"endpoint_url": "https://lambda.invalid"}
+
+
+@pytest.mark.parametrize(("answer", "printed", "exit_code"), [
+    (({"indexed": 3, "failed": {}}, {}), ["Health Index rebuilt: 3 workouts"], 0),
+    (({"indexed": 1, "failed": {}}, {}), ["Health Index rebuilt: 1 workout"], 0),
+    (
+        ({"indexed": 2, "failed": {"archive/workouts/A.json": "workout.start is missing"}}, {}),
+        ["Health Index rebuilt: 2 workouts", "Not indexed: archive/workouts/A.json: workout.start is missing"],
+        1,
+    ),
+    (
+        ({"errorMessage": "the rebuild failed: ClientError SlowDown"}, {"FunctionError": "Unhandled"}),
+        ["Rebuild failed: the rebuild failed: ClientError SlowDown"],
+        1,
+    ),
+    (
+        refused("TooManyRequestsException"),
+        ["The function is busy with another file. Try again in a minute."],
+        1,
+    ),
+    (
+        ReadTimeoutError(**ENDPOINT),
+        ["No answer after 15 minutes. See the function's log before you start it again."],
+        1,
+    ),
+    (
+        ConnectionClosedError(**ENDPOINT),
+        ["The connection was lost, but the rebuild may still run. See the function's log before you start it again."],
+        1,
+    ),
+    (NoCredentialsError(), ["Could not start the rebuild: Unable to locate credentials"], 1),
+    (
+        refused("ResourceNotFoundException", "Function not found"),
+        ["Could not start the rebuild: An error occurred (ResourceNotFoundException) when calling the Invoke "
+         "operation: Function not found"],
+        1,
+    ),
+])
+def test_rebuild_index(capsys, answer, printed, exit_code):
+    client = FakeLambda(answer)
+    assert commands.rebuild_index(client) == exit_code
+    assert capsys.readouterr().out.splitlines() == printed
+    [call] = client.calls
+    assert json.loads(call.pop("Payload")) == {"command": "rebuild"}
+    assert call == {"FunctionName": "omni-pilot-ingest", "InvocationType": "RequestResponse"}
+
+
+def test_the_client_waits_for_the_whole_run_and_never_tries_twice():
+    config = commands.lambda_client().meta.config
+    assert config.read_timeout == 910
+    assert config.retries["total_max_attempts"] == 1
+    assert config.tcp_keepalive is True
+
+
+def test_main_returns_the_exit_code(monkeypatch):
+    client = FakeLambda(({"indexed": 0, "failed": {"archive/workouts/A.json": "reason"}}, {}))
+    monkeypatch.setattr(commands, "lambda_client", lambda: client)
+    assert commands.main(["rebuild-index"]) == 1
+    assert len(client.calls) == 1
+
+
+def test_main_needs_a_known_command(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        commands.main(["something-else"])
+    assert stopped.value.code == 2

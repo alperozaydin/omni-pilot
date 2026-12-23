@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-diff infra-deploy
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-diff infra-deploy rebuild-index
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -19,6 +19,7 @@ help:
 	@echo "  make sync-iphone         - Sync repo code to iCloud for the a-Shell (iPhone) copy"
 	@echo "  make infra-diff          - Show pending changes to the AWS stack (cdk diff)"
 	@echo "  make infra-deploy        - Deploy the AWS stack (cdk deploy)"
+	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
 
 analyze:
 ifndef FILE
@@ -60,6 +61,9 @@ infra-diff:
 
 infra-deploy:
 	cd infra && cdk deploy
+
+rebuild-index:
+	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands rebuild-index
 
 sync-iphone:
 	uv pip compile pyproject.toml -o requirements.txt
