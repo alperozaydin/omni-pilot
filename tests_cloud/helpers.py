@@ -109,3 +109,34 @@ def simple_document(
 
 def watch_file(document: dict | None = None) -> bytes:
     return json.dumps(watch_document() if document is None else document, ensure_ascii=False).encode()
+
+
+def upload(store, key: str, body: bytes) -> str:
+    """Put a file into the bucket like the phone does. Returns the version ID that S3 names in its event."""
+    return store._client.put_object(Bucket=store._bucket, Key=key, Body=body)["VersionId"]
+
+
+def versions(store, key: str) -> int:
+    """How often the object was written."""
+    listing = store._client.list_object_versions(Bucket=store._bucket, Prefix=key)
+    return len([version for version in listing.get("Versions", []) if version["Key"] == key])
+
+
+def before_put(store, monkeypatch, action, times: int = 1) -> list[str]:
+    """Run `action()` right before each of the next `times` writes, as if something else wrote in between.
+
+    Returns a list that fills with the key of every write that `store` tries.
+    """
+    real_put = store.put
+    tried: list[str] = []
+
+    def put(key, body, **options):
+        tried.append(key)
+        if len(tried) <= times:
+            monkeypatch.setattr(store, "put", real_put)
+            action()
+            monkeypatch.setattr(store, "put", put)
+        real_put(key, body, **options)
+
+    monkeypatch.setattr(store, "put", put)
+    return tried
