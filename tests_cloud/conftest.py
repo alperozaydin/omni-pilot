@@ -1,4 +1,6 @@
 """Fixtures that apply to every test of the cloud package."""
+import asyncio
+
 import boto3
 import pytest
 from moto import mock_aws
@@ -34,3 +36,22 @@ def store(_no_real_aws) -> Store:
 def ssm(_no_real_aws):
     """SSM as moto fakes it, in the app's region."""
     return boto3.client("ssm", region_name="eu-central-1")
+
+
+@pytest.fixture
+def keep_running():
+    """Keep a server that was just started until the end of the test, and close its event loop then.
+
+    An instance of the function ends with its process. In a test, Python would clean up a server while its loop is
+    still open, and warn.
+    """
+    running = []
+
+    def keep(handle):
+        running.append((handle, asyncio.get_event_loop()))
+        return handle
+
+    yield keep
+    for _, loop in running:
+        loop.close()
+    asyncio.set_event_loop(None)

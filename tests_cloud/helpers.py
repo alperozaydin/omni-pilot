@@ -313,3 +313,45 @@ def connect(tmp_path: Path, *documents: dict) -> sqlite3.Connection:
 
 def s3_error(code: str) -> ClientError:
     return ClientError({"Error": {"Code": code, "Message": "made up"}}, "GetObject")
+
+
+def gateway_event(body: object, *, token: str | None, version: str, host: str = "mcp.example.com",
+                  method: str = "POST") -> dict:
+    """A request to /mcp as API Gateway sends it (payload format 2.0). `body` is a JSON-RPC message, or any text."""
+    headers = {
+        "accept": "application/json, text/event-stream", "content-type": "application/json", "host": host,
+        "mcp-protocol-version": version, "user-agent": "test-client/1.0", "x-forwarded-proto": "https",
+    }
+    if token is not None:
+        headers["authorization"] = f"Bearer {token}"
+    if isinstance(body, dict) and version == "2026-07-28":
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        body = {**body, "params": {**body.get("params", {}), "_meta": meta}}
+        headers["mcp-method"] = body["method"]
+        if "name" in body["params"]:
+            headers["mcp-name"] = body["params"]["name"]
+    event = {
+        "version": "2.0", "routeKey": "ANY /mcp", "rawPath": "/mcp", "rawQueryString": "", "headers": headers,
+        "requestContext": {
+            "apiId": "made-up", "domainName": host, "domainPrefix": host.partition(".")[0],
+            "http": {
+                "method": method, "path": "/mcp", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.1",
+                "userAgent": "test-client/1.0",
+            },
+            "requestId": "made-up=", "routeKey": "ANY /mcp", "stage": "$default",
+            "time": "05/Jan/2026:12:00:00 +0000", "timeEpoch": 1767614400000,
+        },
+        "isBase64Encoded": False,
+    }
+    if body is not None:
+        event["body"] = json.dumps(body) if isinstance(body, dict) else body
+    return event
+
+
+def call(handle, tool: str, arguments: dict, *, token: str, version: str) -> tuple[int, dict]:
+    """Call a tool over HTTP. Returns the status and the JSON of the answer."""
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    answer = handle(gateway_event(message, token=token, version=version), None)
+    return answer["statusCode"], json.loads(answer["body"])
