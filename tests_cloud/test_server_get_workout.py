@@ -323,7 +323,7 @@ def test_an_empty_index(tmp_path):
         get_workout(connect(tmp_path))
 
 
-@pytest.mark.parametrize("text", ["", "yesterday", "2026-02-30", "2026-01-05T07:00:00"])
+@pytest.mark.parametrize("text", ["", "yesterday", "2026-02-30", "2026-01-05T07:00:00", "2026-W02", "20260105"])
 def test_a_day_that_is_none_is_a_readable_error(text):
     with pytest.raises(ReadableError, match="start_date.*2026-01-05"):
         parse_day("start_date", text)

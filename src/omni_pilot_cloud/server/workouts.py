@@ -119,6 +119,12 @@ def on_day(connection: sqlite3.Connection, day: str, kind: Kind | None) -> list[
     return _summaries(connection, f"date = ? AND {condition}", (day, *values))
 
 
+def in_period(connection: sqlite3.Connection, start: str, end: str, kind: Kind | None) -> list[Summary]:
+    """The workouts that started on a local day from `start` to `end`, both included, newest first."""
+    condition, values = _of_kind(kind)
+    return _summaries(connection, f"date BETWEEN ? AND ? AND {condition}", (start, end, *values), "DESC")
+
+
 def before(connection: sqlite3.Connection, summary: Summary, limit: int = 5) -> list[Summary]:
     """The workouts of the same kind that started before this one, newest first."""
     condition, values = _of_kind(kind_of(summary))
