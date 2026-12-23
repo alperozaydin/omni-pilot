@@ -1,18 +1,37 @@
 #!/usr/bin/env bash
-# Builds the ingest function's package for Linux ARM, without Docker.
+# Builds the package of each function for Linux ARM, without Docker: <folder>/ingest and <folder>/server.
 # Lambda can't store compiled files and CDK resets file dates, so compiled code ships with unchecked hashes.
+#
+# Each package lists the modules of ours it holds. With the whole omni_pilot_cloud package in both, every change to a
+# tool would show up as a change to ingest in `make infra-diff`. infra/tests/test_build.py checks that each list is
+# exactly what its function imports, so a new import in a module fails the test until the list here has it too.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=${1:-infra/build/ingest}
+folder=${1:-infra/build}
 requirements=$(mktemp)
 trap 'rm -f "$requirements"' EXIT
 
-rm -rf "$out"
-mkdir -p "$out"
-uv export -q --locked --only-group ingest --no-emit-project -o "$requirements"
-uv pip install -q --target "$out" --python-version 3.14 --python-platform aarch64-manylinux_2_28 \
-    --only-binary :all: --no-deps --require-hashes -r "$requirements"
-rm -rf "$out/bin" "$out/.lock"
-rsync -a --exclude __pycache__ src/omni_pilot_cloud "$out/"
-uv run -q --no-project -p 3.14 python -m compileall -q -j 0 --invalidation-mode unchecked-hash \
-    -s "$out" -p /var/task "$out"
+# build NAME MODULE...: NAME is the dependency group and the folder of the package, MODULE a file or folder of omni_pilot_cloud.
+build() {
+    local name=$1 out="$folder/$1"
+    shift
+    rm -rf "$out"
+    mkdir -p "$out/omni_pilot_cloud"
+    uv export -q --locked --only-group "$name" --no-emit-project -o "$requirements"
+    uv pip install -q --target "$out" --python-version 3.14 --python-platform aarch64-manylinux_2_28 \
+        --only-binary :all: --no-deps --require-hashes -r "$requirements"
+    rm -rf "$out/bin" "$out/.lock"
+    for module in "$@"; do
+        if [ -d "src/omni_pilot_cloud/$module" ]; then
+            rsync -a --exclude __pycache__ "src/omni_pilot_cloud/$module" "$out/omni_pilot_cloud/"
+        else
+            cp "src/omni_pilot_cloud/$module.py" "$out/omni_pilot_cloud/"
+        fi
+    done
+    uv run -q --no-project -p 3.14 python -m compileall -q -j 0 --invalidation-mode unchecked-hash \
+        -s "$out" -p /var/task "$out"
+}
+
+mkdir -p "$folder"
+build ingest __init__ errors store logs workout_file archiver health_index indexer handler
+build server __init__ errors store logs workout_file health_index server

@@ -9,6 +9,7 @@ from aws_cdk import App, Environment  # noqa: E402
 from omni_pilot_infra.data_stack import BUCKET_NAME, OmniPilotDataStack  # noqa: E402
 from omni_pilot_infra.deploy_values import DeployValueError, load_deploy_values  # noqa: E402
 from omni_pilot_infra.ingest_stack import OmniPilotIngestStack  # noqa: E402
+from omni_pilot_infra.server_stack import OmniPilotServerStack  # noqa: E402
 
 from omni_pilot_cloud import REGION  # noqa: E402
 
@@ -26,6 +27,16 @@ OmniPilotIngestStack(
     bucket_name=BUCKET_NAME,
     code_path=str(INFRA / "build" / "ingest"),
     alert_email=values.alert_email,
+    env=env,
+)
+OmniPilotServerStack(
+    app,
+    "OmniPilotServer",
+    bucket_name=BUCKET_NAME,
+    code_path=str(INFRA / "build" / "server"),
+    hostname=values.mcp_hostname,
+    parent_domain=values.parent_domain,
+    hosted_zone_id=values.hosted_zone_id,
     env=env,
 )
 app.synth()

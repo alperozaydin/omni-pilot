@@ -5,19 +5,12 @@ from aws_cdk import App, Environment
 from aws_cdk.assertions import Template
 from omni_pilot_infra.data_stack import BUCKET_NAME, OmniPilotDataStack
 from omni_pilot_infra.ingest_stack import OmniPilotIngestStack
+from template_helpers import as_list, objects, only, resources
 
 from omni_pilot_cloud import FUNCTION_NAME, TRIGGER_PREFIXES
 
 ENV = Environment(account="123456789012", region="eu-central-1")
 BUCKET_ARN = {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":s3:::{BUCKET_NAME}"]]}
-
-
-def _objects(name: str) -> dict:
-    return {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":s3:::{BUCKET_NAME}/{name}"]]}
-
-
-def _as_list(value):
-    return value if isinstance(value, list) else [value]
 
 
 @pytest.fixture(scope="module")
@@ -37,17 +30,8 @@ def template(stacks):
     return Template.from_stack(stacks[1])
 
 
-def _resources(template, kind: str) -> dict[str, dict]:
-    return {name: item["Properties"] for name, item in template.find_resources(kind).items()}
-
-
-def _only(template, kind: str) -> tuple[str, dict]:
-    [found] = _resources(template, kind).items()
-    return found
-
-
 def test_function(template):
-    functions = _resources(template, "AWS::Lambda::Function")
+    functions = resources(template, "AWS::Lambda::Function")
     [helper] = [name for name in functions if name.startswith("BucketNotificationsHandler")]
     [function] = [item for name, item in functions.items() if name != helper]
     expected = {
@@ -59,17 +43,17 @@ def test_function(template):
 
 
 def test_logs_are_kept_for_30_days(template):
-    name, group = _only(template, "AWS::Logs::LogGroup")
+    name, group = only(template, "AWS::Logs::LogGroup")
     assert group["RetentionInDays"] == 30
     [function] = [
-        item for item in _resources(template, "AWS::Lambda::Function").values()
+        item for item in resources(template, "AWS::Lambda::Function").values()
         if item.get("FunctionName") == FUNCTION_NAME
     ]
     assert function["LoggingConfig"] == {"LogGroup": {"Ref": name}}
 
 
 def test_new_files_start_the_function(template):
-    _, notifications = _only(template, "Custom::S3BucketNotifications")
+    _, notifications = only(template, "Custom::S3BucketNotifications")
     assert notifications["BucketName"] == BUCKET_NAME
     assert notifications["Managed"] is False  # other notifications of the bucket stay
     triggers = notifications["NotificationConfiguration"]["LambdaFunctionConfigurations"]
@@ -80,35 +64,35 @@ def test_new_files_start_the_function(template):
 
 def test_role_reads_and_writes_only_what_it_needs(template):
     statements = [
-        policy["PolicyDocument"]["Statement"] for policy in _resources(template, "AWS::IAM::Policy").values()
+        policy["PolicyDocument"]["Statement"] for policy in resources(template, "AWS::IAM::Policy").values()
         if "s3:PutObject" in str(policy)
     ]
     [allowed] = statements
     assert all(statement["Effect"] == "Allow" for statement in allowed)
     assert {
-        action: _as_list(statement["Resource"]) for statement in allowed for action in _as_list(statement["Action"])
+        action: as_list(statement["Resource"]) for statement in allowed for action in as_list(statement["Action"])
     } == {
         "s3:ListBucket": [BUCKET_ARN],
-        **dict.fromkeys(["s3:GetObject", "s3:GetObjectVersion"], [_objects(name) for name in (
+        **dict.fromkeys(["s3:GetObject", "s3:GetObjectVersion"], [objects(name) for name in (
             "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", "exercise_aliases.yaml",
         )]),
-        "s3:PutObject": [_objects(name) for name in ("archive/*", "exports/*", "index/*")],
+        "s3:PutObject": [objects(name) for name in ("archive/*", "exports/*", "index/*")],
     }
 
 
 def test_nothing_may_delete(template):
     actions = [
         action
-        for policy in _resources(template, "AWS::IAM::Policy").values()
+        for policy in resources(template, "AWS::IAM::Policy").values()
         for statement in policy["PolicyDocument"]["Statement"]
-        for action in _as_list(statement["Action"])
+        for action in as_list(statement["Action"])
     ]
     assert actions
     assert not [action for action in actions if "Delete" in action or action in ("*", "s3:*")]
 
 
 def test_budget(template):
-    _, budget = _only(template, "AWS::Budgets::Budget")
+    _, budget = only(template, "AWS::Budgets::Budget")
     data = budget["Budget"]
     assert (data["BudgetType"], data["TimeUnit"]) == ("COST", "MONTHLY")
     assert data["BudgetLimit"] == {"Amount": 5, "Unit": "USD"}
