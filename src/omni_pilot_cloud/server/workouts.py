@@ -10,7 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from omni_pilot_cloud.server.answer import ReadableError
-from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, type_name
+from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, type_name
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Kind:
 
 
 STRENGTH = Kind("Strength training", ("traditionalStrengthTraining", "functionalStrengthTraining"))
+_ENOUGH_ZONES = 0.9  # share of the active time that heart rate zones have to cover
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,7 @@ class Summary:
     distance_m: float | None
     avg_heart_rate: float | None
     zone3_s: float | None
+    zones_s: float | None  # what all heart rate zones cover together
     effort: float | None
     effort_is_estimate: bool
     steps: int
@@ -53,6 +55,25 @@ class Summary:
         name = type_name(self.activity_type)
         return f"{name} ({self.steps} steps)" if self.steps > 1 else name
 
+    @property
+    def zones_cover_little(self) -> bool:
+        """Whether Zone 3+ Time may be too low, because much of the workout has no zone. False when nobody can tell."""
+        return bool(self.duration_s and self.zones_s) and self.zones_s / self.duration_s < _ENOUGH_ZONES
+
+
+def zone3_cell(summary: Summary) -> str | None:
+    """Zone 3+ Time in a list. A `*` marks one that may be too low, and `zone3_notes` explains it."""
+    time = clock(summary.zone3_s)
+    return f"{time}*" if time and summary.zones_cover_little else time
+
+
+def zone3_notes(shown: list[Summary]) -> list[str]:
+    """The line that belongs under a list of these workouts, when a `*` is in it."""
+    if not any((zone3_cell(summary) or "").endswith("*") for summary in shown):
+        return []
+    return [f"* Heart rate zones cover less than {_ENOUGH_ZONES:.0%} of this workout, "
+            "so the real Zone 3+ Time may be longer."]
+
 
 # Zone 3+ Time is a gap when no zone has any time, or when a zone that counts has no figure: the sum would be too low.
 _SUMMARIES = """
@@ -62,6 +83,8 @@ SELECT workout_id, archive_key, date, start_time, end_time, start_utc, activity_
             THEN TOTAL(seconds) FILTER (WHERE zone >= 3) END
      FROM watch_workout_zones AS zones
      WHERE zones.workout_id = workouts.workout_id AND metric = 'heartRate') AS zone3_s,
+    (SELECT SUM(seconds) FROM watch_workout_zones AS zones
+     WHERE zones.workout_id = workouts.workout_id AND metric = 'heartRate') AS zones_s,
     COALESCE(effort_rated, effort_estimated) AS effort,
     effort_rated IS NULL AND effort_estimated IS NOT NULL AS effort_is_estimate,
     (SELECT COUNT(*) FROM watch_workout_steps AS steps WHERE steps.workout_id = workouts.workout_id) AS steps

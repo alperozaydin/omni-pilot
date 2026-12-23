@@ -163,7 +163,7 @@ Workouts have arrived up to Mon 5 Jan 2026.
 - **Steps** are shown when a workout has more than one. Their number comes from the position in the file (`WOIntervalStepKeyPath`, counted from 1). Without a position, they are numbered in order. If a workout mixes types, each step shows its own.
 - **Last 5** are the five of the same kind that started before this one, so looking back at an old workout compares it with its own time. Runs with steps are marked. Until BAR-149 brings session names, all strength workouts count as one kind.
 - **Strength workouts** say in one line that sets, reps and load aren't part of the answers yet. Otherwise Claude could conclude that nothing was logged.
-- **Zones that cover little of the workout:** if heart rate zones add up to less than 90% of the active time, one line gives the share (`Heart rate zones cover 12% of this workout.`). If they add up to nothing, Zone 3+ Time is `not recorded`. Some dives and swims are like this.
+- **Zones that cover little of the workout:** if heart rate zones add up to less than 90% of the active time, one line gives the share (`Heart rate zones cover 12% of this workout.`). If they add up to nothing, Zone 3+ Time is `not recorded`. Some dives and swims are like this. In tables of workouts ("Last 5" and `list_workouts`), a Zone 3+ Time of such a workout has a `*` (`0:00*`), and one line under the table explains it: `* Heart rate zones cover less than 90% of this workout, so the real Zone 3+ Time may be longer.` The line is there only when the table has a `*`. Without a known active time there is no mark.
 - **Zones Apple didn't store:** `My Workouts` calculates them from today's settings. The table's title says so.
 
 ### 7.2 `list_workouts(start_date, end_date, type, cursor)`
@@ -179,6 +179,7 @@ Mon 5 Jan 2026 | 07:00 | Running (8 steps) | 40:00    | 150    | 21:30   | 7    
 Workouts have arrived up to Mon 5 Jan 2026.
 ```
 
+- A Zone 3+ Time that zones cover only in part has a `*`, with the line that explains it under the table (§7.1).
 - The cursor marks the last workout shown, not a page number, so a workout that arrives in between shifts nothing.
 - The note repeats the dates and the type, so the next page has the same period even after midnight.
 - No workouts in the period is a readable error.

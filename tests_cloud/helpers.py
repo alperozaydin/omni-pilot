@@ -123,6 +123,13 @@ def heart_rate_zones(*seconds: float, source: str = "apple") -> list[dict]:
     return [{"metric": "heartRate", "unit": "count/min", "source": source, "zones": zones}]
 
 
+def dive(workout_id: str = "DIVE", *zone_seconds: float, **workout: object) -> dict:
+    """A dive of 45 minutes. Without other zone seconds, only 20 s of it have a heart rate zone."""
+    figures = {"durationSeconds": 2700, "statistics": {"heartRate": {"average": 95}}, **workout}
+    return {**simple_document(workout_id, activityType="underwaterDiving", **figures),
+            "zones": heart_rate_zones(*(zone_seconds or (20, 0, 0, 0, 0)))}
+
+
 def _sample_step(key_path: str, start: float, seconds: float, meters: float, average: float, highest: float,
                  watts: float) -> dict:
     return {

@@ -8,9 +8,10 @@ from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.list_workouts import MAX_WORKOUTS, list_workouts
 from omni_pilot_cloud.server.periods import period, today_in_berlin
 from omni_pilot_cloud.server.workouts import in_period
-from tests_cloud.helpers import connect, heart_rate_zones, sample_run, simple_document
+from tests_cloud.helpers import connect, dive, heart_rate_zones, sample_run, simple_document
 
 TODAY = date(2026, 1, 5)
+LITTLE_COVERED = "* Heart rate zones cover less than 90% of this workout, so the real Zone 3+ Time may be longer."
 _NOTE = re.compile(r"call again with start_date=(\S+), end_date=(\S+?)(?:, type=(.+?))?, cursor=(\S+)$", re.MULTILINE)
 
 
@@ -140,12 +141,12 @@ def test_no_workouts_in_the_period(tmp_path):
 def test_the_longest_page_fits(tmp_path):
     long_type = "t" * 300
     documents = [
-        simple_document(f"{number:03d}-" + "x" * 195, start=f"2026-01-05T{number % 24:02d}:00:00+01:00",
-                        activityType=long_type, durationSeconds=3600)
+        {**simple_document(f"{number:03d}-" + "x" * 195, start=f"2026-01-05T{number % 24:02d}:00:00+01:00",
+                           activityType=long_type, durationSeconds=3600), "zones": heart_rate_zones(20, 0, 0)}
         for number in range(60)
     ]
     answer = call(connect(tmp_path, *documents))
-    assert len(answer) <= 40_000
+    assert len(answer) <= 40_000 and LITTLE_COVERED in answer
     assert len(re.findall(r"^\S+ \d+ \w+ 2026 \|", answer, flags=re.MULTILINE)) == 50
     assert "10 more." in answer
 
@@ -167,3 +168,32 @@ def test_effort_estimates_are_marked(tmp_path):
     document = simple_document("W-00", effort={"estimated": 5.5})
     document["zones"] = heart_rate_zones(100, 100, 100)
     assert "5.5 (est.)" in call(connect(tmp_path, document))
+
+
+def test_a_zone_3_time_that_zones_cover_only_in_part_is_marked(tmp_path):
+    enough = dive("ENOUGH", 2430, 0, 0, start="2026-01-04T07:00:00+01:00")
+    assert call(connect(tmp_path, dive(), enough)) == f"""\
+2 workouts from Tue 9 Dec 2025 to Mon 5 Jan 2026, newest first. This page: 1 to 2.
+Date           | Start | Type              | Duration | Avg HR | Zone 3+ | Effort | Distance | ID
+Mon 5 Jan 2026 | 07:00 | Underwater diving | 45:00    | 95     | 0:00*   | –      | –        | DIVE
+Sun 4 Jan 2026 | 07:00 | Underwater diving | 45:00    | 95     | 0:00    | –      | –        | ENOUGH
+
+{LITTLE_COVERED}
+
+Workouts have arrived up to Mon 5 Jan 2026."""
+
+
+@pytest.mark.parametrize("document", [
+    dive("W-00", 2430), dive("W-00", 20, 0, 0, durationSeconds=None), dive("W-00", 0, 0, 0), dive("W-00", 20, 0, None),
+], ids=["90 percent", "active time unknown", "zones without time", "a high zone without a figure"])
+def test_no_mark_without_a_figure_that_is_too_low(tmp_path, document):
+    assert "*" not in call(connect(tmp_path, document))
+
+
+def test_the_mark_is_explained_only_on_the_page_that_has_it(tmp_path):
+    documents = [*many(50), dive("W-50", start="2025-12-10T07:00:00+01:00")]
+    connection = connect(tmp_path, *documents)
+    first = call(connection)
+    assert "*" not in first
+    second = call(connection, **next_call(first))
+    assert "| 0:00*" in second and second.count(LITTLE_COVERED) == 1

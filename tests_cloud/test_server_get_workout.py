@@ -7,7 +7,7 @@ from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.get_workout import get_workout
 from omni_pilot_cloud.server.periods import parse_day
 from omni_pilot_cloud.server.workouts import number
-from tests_cloud.helpers import connect, heart_rate_zones, sample_past, sample_run, simple_document
+from tests_cloud.helpers import connect, dive, heart_rate_zones, sample_past, sample_run, simple_document
 
 EXPECTED = """\
 Running (2 steps), Mon 5 Jan 2026, 07:00 to 07:41
@@ -195,6 +195,19 @@ def test_zones_that_cover_little(tmp_path):
     assert "Heart rate zones cover 12% of this workout." in little
     enough = get_workout(connect(tmp_path, sample_run(zones=heart_rate_zones(1000, 1000, 160))))
     assert "zones cover" not in enough
+
+
+def test_the_last_five_mark_a_zone_3_time_that_zones_cover_only_in_part(tmp_path):
+    earlier = [dive("LITTLE", start="2026-01-03T07:00:00+01:00"),
+               dive("MOST", 2000, 430, start="2026-01-02T07:00:00+01:00")]
+    connection = connect(tmp_path, dive("LAST", 1000, 1000, 700), *earlier)
+    line = "* Heart rate zones cover less than 90% of this workout, so the real Zone 3+ Time may be longer."
+    answer = get_workout(connection)
+    assert [(row["ID"], row["Zone 3+"]) for row in table(answer, "Last 5")] == [("LITTLE", "0:00*"), ("MOST", "0:00")]
+    assert answer.endswith(f" | LITTLE\nFri 2 Jan 2026 | 45:00    | 95     | 0:00    | –      | MOST\n\n{line}\n\n"
+                           "Workouts have arrived up to Mon 5 Jan 2026.")
+    little = get_workout(connection, workout_id="LITTLE")
+    assert "Heart rate zones cover 1% of this workout." in little and "*" not in little
 
 
 def test_calculated_zones_and_estimated_effort_are_named(tmp_path):

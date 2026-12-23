@@ -21,6 +21,8 @@ from omni_pilot_cloud.server.workouts import (
     newest,
     number,
     on_day,
+    zone3_cell,
+    zone3_notes,
 )
 from omni_pilot_cloud.workout_file import DISTANCE_KEYS
 
@@ -72,7 +74,7 @@ def _section(connection: sqlite3.Connection, summary: Summary) -> Section:
     parts += _zones(connection, summary)
     parts += _splits(summary, _stored(row["splits_json"]))
     parts += _steps(connection, summary)
-    parts.append(_earlier(connection, summary))
+    parts += _earlier(connection, summary)
     return Section(summary.workout_id, parts)
 
 
@@ -125,12 +127,12 @@ def _zones(connection: sqlite3.Connection, summary: Summary) -> list[str | Table
     zones = connection.execute(
         "SELECT zone, min_value, max_value, seconds, source FROM watch_workout_zones "
         "WHERE workout_id = ? AND metric = 'heartRate' ORDER BY zone", (summary.workout_id,)).fetchall()
-    covered = sum(zone["seconds"] or 0 for zone in zones)
-    if not covered:
+    if not summary.zones_s:
         return [_line("Heart rate zones", None)]
     parts: list[str | Table] = []
-    if summary.duration_s and covered / summary.duration_s < 0.9:
-        parts.append(f"Heart rate zones cover {whole(100 * covered / summary.duration_s)}% of this workout.")
+    if summary.zones_cover_little:
+        share = whole(100 * summary.zones_s / summary.duration_s)
+        parts.append(f"Heart rate zones cover {share}% of this workout.")
     calculated = zones[0]["source"] == "computed"
     source = "calculated by My Workouts with today's limits" if calculated else "limits Apple used"
     rows = [(str(zone["zone"]), _limits(zone["min_value"], zone["max_value"]), clock(zone["seconds"]))
@@ -206,18 +208,20 @@ def _step_distance(statistics: object) -> float | None:
     return next((meters for meters in recorded if meters > 0), 0 if recorded else None)
 
 
-def _earlier(connection: sqlite3.Connection, summary: Summary) -> str | Table:
+def _earlier(connection: sqlite3.Connection, summary: Summary) -> list[str | Table]:
+    earlier = before(connection, summary)
     rows = [
         (
-            day(other.date), clock(other.duration_s), whole(other.avg_heart_rate), clock(other.zone3_s),
+            day(other.date), clock(other.duration_s), whole(other.avg_heart_rate), zone3_cell(other),
             effort(other.effort, other.effort_is_estimate), str(other.steps) if other.steps > 1 else None,
             km(other.distance_m), pace(other.duration_s, other.distance_m, other.swim), other.workout_id,
         )
-        for other in before(connection, summary)
+        for other in earlier
     ]
     if not rows:
-        return "No earlier workout of this type."
-    return Table(_EARLIER_COLUMNS, rows, "Last 5 before this one, same type", frozenset({"Steps", "Distance", "Pace"}))
+        return ["No earlier workout of this type."]
+    optional = frozenset({"Steps", "Distance", "Pace"})
+    return [Table(_EARLIER_COLUMNS, rows, "Last 5 before this one, same type", optional), *zone3_notes(earlier)]
 
 
 def _is_run(summary: Summary) -> bool:

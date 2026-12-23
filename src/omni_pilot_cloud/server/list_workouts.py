@@ -8,7 +8,7 @@ from datetime import date
 from omni_pilot_cloud.server.answer import ReadableError, Section, Table, write
 from omni_pilot_cloud.server.formats import clock, day, effort, km, time_of_day, whole
 from omni_pilot_cloud.server.periods import period
-from omni_pilot_cloud.server.workouts import Summary, data_until, find_kind, in_period
+from omni_pilot_cloud.server.workouts import Summary, data_until, find_kind, in_period, zone3_cell, zone3_notes
 
 MAX_WORKOUTS = 50
 
@@ -40,7 +40,7 @@ def list_workouts(connection: sqlite3.Connection, today: date, start_date: str |
     count = f"{len(found)} workout{'' if len(found) == 1 else 's'}"
     title = (f"{count} from {day(start)} to {day(end)}, newest first. "
              f"This page: {skipped + 1} to {skipped + len(page)}.")
-    parts: list[str | Table] = [Table(_COLUMNS, [_row(summary) for summary in page], title)]
+    parts: list[str | Table] = [Table(_COLUMNS, [_row(summary) for summary in page], title), *zone3_notes(page)]
     if left > 0:
         parts.append(_note(left, start, end, kind.label if kind else None, page[-1]))
     return write([Section("list", parts)], until)
@@ -63,6 +63,6 @@ def _note(left: int, start: str, end: str, type_label: str | None, last: Summary
 def _row(summary: Summary) -> tuple[str | None, ...]:
     return (
         day(summary.date), time_of_day(summary.start_time), summary.title, clock(summary.duration_s),
-        whole(summary.avg_heart_rate), clock(summary.zone3_s), effort(summary.effort, summary.effort_is_estimate),
+        whole(summary.avg_heart_rate), zone3_cell(summary), effort(summary.effort, summary.effort_is_estimate),
         km(summary.distance_m), summary.workout_id,
     )
