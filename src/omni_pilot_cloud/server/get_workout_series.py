@@ -6,6 +6,7 @@ import math
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal, get_args
 
 from omni_pilot_cloud.errors import FieldError, UnreadableFile
@@ -64,25 +65,29 @@ def get_workout_series(connection: sqlite3.Connection, store: Store, workout_id:
         raise ReadableError(f"This workout has none of the curves asked for ({names}).", data_until=until)
     gone = [metric for metric in _METRICS if metrics and metric in wanted and metric not in available]
 
-    workout_end = _workout_end(row, [available[metric] for metric in shown])
+    workout_end = _workout_end(row, list(available.values()))
     start, end = _part(start_minute, end_minute, workout_end)
-    length = curves.row_length(end - start)
+    length = curves.row_length(round(end - start, 3))
     spans = curves.rows(start, end, length)
     paused = curves.pauses(_stored(row["events_json"]) or [], workout_end)
     active = [curves.active_seconds(span, paused) for span in spans]
     figures = {metric: available[metric].per_row(available[metric].samples, spans, paused) for metric in shown}
     table_rows = [
         (clock(span[0]), *(available[metric].cell(figures[metric][position], seconds) for metric in shown))
-        for position, (span, seconds) in enumerate(zip(spans, active, strict=True)) if seconds > 0
-    ]
+        for position, (span, seconds) in enumerate(zip(spans, active, strict=True)) if seconds >= 1
+    ]  # figures over a fraction of a second would be nonsense
 
     heading = (f"{type_name(row['activity_type'])}, {day(row['date'])}, {time_of_day(row['start_time'])}, "
                f"ID {workout_id}")
-    parts: list[str | Table] = [Table(
-        ("From", *(_COLUMNS[metric] for metric in shown)), table_rows,
-        f"{heading}\n{_part_line(start, end, workout_end, length, paused)}")]
+    title = f"{heading}\n{_part_line(start, end, workout_end, length, paused)}"
     notes = [f"{_NAMES[metric]}: {NOT_RECORDED}" for metric in gone]
-    notes += _stretch_notes({metric: available[metric] for metric in shown}, start, end, length)
+    parts: list[str | Table]
+    if table_rows:
+        parts = [Table(("From", *(_COLUMNS[metric] for metric in shown)), table_rows, title)]
+        notes += _stretch_notes({metric: available[metric] for metric in shown}, start, end, length)
+    else:
+        why = "this part is shorter than a second" if end - start < 1 else "the workout was paused during this part"
+        parts = [title, f"Nothing to show: {why}."]
     if notes:
         parts.append("\n".join(notes))
     return write([Section(workout_id, parts)], until)
@@ -123,10 +128,10 @@ def _curves(series: object, statistics: object, swim: bool) -> dict[str, _Curve]
     if key and (distance := samples_of(key)):
         found["pace"] = _Curve(distance, curves.amounts, lambda meters, active: pace(active, meters, swim),
                                "Distance was")
-    if counted("stepCount") and (steps := samples_of("stepCount")):
-        found["cadence"] = _Curve(steps, curves.amounts, _per_minute, "Steps were")
-    elif cycling := samples_of("cyclingCadence"):
+    if cycling := samples_of("cyclingCadence"):  # first, because the watch may count a few steps on a ride too
         found["cadence"] = _Curve(cycling, _means, lambda value, _: whole(value))
+    elif counted("stepCount") and (steps := samples_of("stepCount")):
+        found["cadence"] = _Curve(steps, curves.amounts, _per_minute, "Steps were")
     return found
 
 
@@ -138,12 +143,16 @@ def _per_minute(steps: float | None, active: float) -> str | None:
     return None if steps is None else whole(steps / (active / 60))
 
 
-def _workout_end(row: sqlite3.Row | dict, shown: list[_Curve]) -> float:
-    """Seconds from the start to the end: the elapsed time, else the active time, else the last sample."""
-    for seconds in (row["elapsed_s"], row["duration_s"]):
+def _workout_end(row: dict[str, object], available: list[_Curve]) -> float:
+    """Seconds from the start to the end: the elapsed time, else end minus start, the active time or the last sample.
+
+    The active time comes late because it leaves out the pauses, so the curve would end too early.
+    """
+    begin, finish = (row[name] and datetime.fromisoformat(row[name]) for name in ("start_time", "end_time"))
+    for seconds in (row["elapsed_s"], finish and (finish - begin).total_seconds(), row["duration_s"]):
         if seconds is not None and seconds > 0:
             return float(seconds)
-    last = max(sample.t + sample.duration for curve in shown for sample in curve.samples)
+    last = max(sample.t + sample.duration for curve in available for sample in curve.samples)
     if last <= 0:
         raise ReadableError("This workout's file has no samples after its start, so there is no curve to show.")
     return last
@@ -160,11 +169,11 @@ def _part(start_minute: float | None, end_minute: float | None, workout_end: flo
             raise ReadableError(f"{name} can't be negative. The workout is {clock(workout_end)} long.")
     if start_minute is not None and end_minute is not None and start_minute >= end_minute:
         raise ReadableError(f"start_minute ({start_minute:g}) has to be before end_minute ({end_minute:g}).")
-    start = 0.0 if start_minute is None else start_minute * 60
+    start = 0.0 if start_minute is None else round(start_minute * 60, 3)  # 4.1 * 60 is 245.99999999999997
     if start >= workout_end:
         raise ReadableError(f"The workout is {clock(workout_end)} long, so it has nothing from minute "
                             f"{start_minute:g} on. Use a smaller start_minute.")
-    end = workout_end if end_minute is None else min(end_minute * 60, workout_end)
+    end = workout_end if end_minute is None else min(round(end_minute * 60, 3), workout_end)
     return start, end
 
 

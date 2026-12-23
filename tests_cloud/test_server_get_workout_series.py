@@ -180,15 +180,31 @@ def test_no_metrics_given_is_all_of_them(store, tmp_path):
         "From  | Avg HR | Cadence")
 
 
-def test_walking_in_a_strength_workout_is_no_pace(store, tmp_path):
+def test_walking_in_a_strength_workout_is_no_pace_and_no_cadence(store, tmp_path):
     workout = {**sample_run()["workout"], "activityType": "traditionalStrengthTraining", "statistics": {}}
     document = sample_run(workout=workout, series={
         "heartRate": curve(["t", "value"], [[0, 100]]),
         "distanceWalkingRunning": curve(["t", "duration", "value"], [[0, 30, 40]]),
+        "stepCount": curve(["t", "duration", "value"], [[0, 30, 50]]),
     })
-    text = answer(store, tmp_path, document, metrics=["heart_rate", "pace"])
-    assert "\nPace: not recorded\n" in text
-    assert "/km" not in text
+    text = answer(store, tmp_path, document, metrics=["heart_rate", "pace", "cadence"])
+    assert "\nPace: not recorded\nCadence: not recorded\n" in text
+    assert text.split("\n")[2] == "From  | Avg HR"
+
+
+def test_a_ride_has_cycling_power_and_cadence_even_when_steps_were_counted(store, tmp_path):
+    workout = {**sample_run()["workout"], "activityType": "cycling",
+               "statistics": {"distanceCycling": {"sum": 15000}, "stepCount": {"sum": 40}}}
+    series = {
+        "cyclingPower": curve(["t", "value"], [[0, 180], [15, 190], [30, 205]]),
+        "cyclingCadence": curve(["t", "value"], [[0, 86], [15, 90], [30, 95]]),
+        "distanceCycling": curve(["t", "duration", "value"], [[0, 30, 250], [30, 30, 200]]),
+        "stepCount": curve(["t", "duration", "value"], [[0, 60, 40]]),
+    }
+    lines = answer(store, tmp_path, sample_run(workout=workout, series=series)).split("\n")
+    assert lines[2:5] == ["From  | Pace     | Power | Cadence", "0:00  | 2:00 /km | 185 W | 88",
+                          "0:30  | 2:30 /km | 205 W | 95"]
+    assert "Steps were" not in "\n".join(lines)
 
 
 def test_long_samples_are_named(store, tmp_path):
@@ -248,6 +264,62 @@ def test_pauses_are_named_inside_and_before_the_part(store, tmp_path, start, end
     assert re.fullmatch(r"\S+ to \S+ of 16:47, averages per \d+ s\.(.*)", text.split("\n")[1])[1] == pauses
 
 
+def heart_rate_until(seconds, **changes):
+    """The sample run with a heart rate every 5 s up to and including `seconds`, and `changes` in its `workout`."""
+    data = [[5 * n, 140] for n in range(int(seconds) // 5 + 1)]
+    return sample_run(workout={**sample_run()["workout"], **changes}, series={"heartRate": curve(["t", "value"], data)})
+
+
+def shown_rows(text):
+    """The start of every row of the table."""
+    return re.findall(r"^(\d+:\d\d) +\| ", text, flags=re.MULTILINE)
+
+
+def test_a_row_of_a_fraction_of_a_second_is_left_out(store, tmp_path):
+    text = answer(store, tmp_path, heart_rate_until(1860, elapsedSeconds=1860.25))
+    assert text.split("\n")[1] == "0:00 to 31:00 of 31:00, averages per 20 s."
+    assert shown_rows(text)[-1] == "30:40"
+    paused = {**heart_rate_until(2460), "events": [{"type": "pause", "t": 1200.5}, {"type": "resume", "t": 1260}]}
+    assert shown_rows(answer(store, tmp_path, paused))[39:41] == ["19:30", "21:00"]
+
+
+@pytest.mark.parametrize(("start", "end", "rows"), [(7.3, 8.3, 6), (12.2, 32.2, 120), (14.18, 34.18, 120)])
+def test_minutes_with_decimals_give_the_same_rows_as_whole_ones(store, tmp_path, start, end, rows):
+    text = answer(store, tmp_path, heart_rate_until(2460), start_minute=start, end_minute=end)
+    assert "averages per 10 s." in text
+    assert len(shown_rows(text)) == rows
+
+
+@pytest.mark.parametrize(("times", "length"), [
+    ({"end": "2026-01-05T07:40:00+01:00", "durationSeconds": 1800}, "40:00"),
+    ({"end": "2026-01-05T07:40:00+01:00", "durationSeconds": 1800, "elapsedSeconds": 0}, "40:00"),
+    ({"end": None, "durationSeconds": 1800}, "30:00"),
+    ({"end": "2026-01-05T07:00:00+01:00", "durationSeconds": 1800}, "30:00"),
+    ({"end": None, "durationSeconds": None}, "20:30"),
+], ids=["from start to end", "elapsed time of zero", "no end", "end at the start", "no times"])
+def test_the_length_of_a_workout_without_elapsed_time(store, tmp_path, times, length):
+    document = heart_rate_until(600, **{"elapsedSeconds": None, **times})
+    document["series"]["distanceWalkingRunning"] = curve(["t", "duration", "value"], [[1200, 30, 100]])
+    text = answer(store, tmp_path, document, metrics=["heart_rate"])  # the last sample is one of the distance
+    assert text.split("\n")[1].startswith(f"0:00 to {length} of {length}, ")
+
+
+def test_a_part_inside_a_pause_says_so(store, tmp_path):
+    text = answer(store, tmp_path, start_minute=20.25, end_minute=20.75)
+    assert text == """\
+Running, Mon 5 Jan 2026, 07:00, ID TEST-1
+20:15 to 20:45 of 41:00, averages per 10 s. Paused before this part: 0:15. Paused: 20:15 to 20:45.
+
+Nothing to show: the workout was paused during this part.
+
+Workouts have arrived up to Mon 5 Jan 2026."""
+
+
+def test_a_part_shorter_than_a_second_says_so(store, tmp_path):
+    text = answer(store, tmp_path, start_minute=5, end_minute=5.01)
+    assert "\n\nNothing to show: this part is shorter than a second.\n\n" in text and "From" not in text
+
+
 def test_an_unknown_id_and_a_missing_file(store, tmp_path):
     index = connect(tmp_path, sample_run())
     with pytest.raises(ReadableError, match="No workout has the ID NOPE") as error:
@@ -285,13 +357,13 @@ def test_a_real_sized_file_is_answered_quickly(store, tmp_path):
 
 
 def test_a_pause_inside_a_row_leaves_pace_and_cadence_even(store, tmp_path):
-    """5:00 /km (3.333 m/s) and 170 steps a minute, with nothing moved from 1214.3 to 1239.9 s (standing still).
+    """5:00 /km (3.333 m/s) and 170 steps a minute, with nothing moved from 1214.3 to 1238.9 s (standing still).
 
     The samples are 2.5 s long and start 1.25 s off the rows' edges, so one crosses the pause's end and the
     edge of a 20 s row (1240 s).
     A sample across an edge of the pause holds only what was moved in its active part.
     """
-    pause = (1214.3, 1239.9)
+    pause = (1214.3, 1238.9)
     samples = []
     for n in range(-1, 985):
         start = 1.25 + n * 2.5
@@ -310,4 +382,4 @@ def test_a_pause_inside_a_row_leaves_pace_and_cadence_even(store, tmp_path):
     table = [line for line in text.split("\n") if re.match(r"\d+:\d\d +\| ", line)]
     assert len(table) == 117
     assert {line.split("| ", 1)[1] for line in table} == {"5:00 /km | 170"}
-    assert "Paused: 20:14 to 20:40." in text
+    assert "Paused: 20:14 to 20:39." in text

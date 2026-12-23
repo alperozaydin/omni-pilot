@@ -201,7 +201,7 @@ Workouts have arrived up to Mon 5 Jan 2026.
 
 - **Minutes** count from the start with pauses included, as in the file and as the steps' `Start` in §7.1. A shorter part gives a finer curve.
 - **Rows:** the shortest of 10, 15, 20 or 30 seconds, 1, 2, 3, 5, 10, 15 or 30 minutes that gives at most 120 rows. Longer workouts get longer rows. Above 60 hours, 30-minute rows give more than 120.
-- Rows inside a pause are left out, and the pauses are named. If there was a pause before the part, the second line says for how long: `13:47 to 14:47 of 16:47, averages per 10 s. Paused before this part: 0:47.`
+- Rows inside a pause are left out, like any row with less than 1 s of active time, and the pauses are named. A part without any row says why in one sentence (`Nothing to show: the workout was paused during this part.`). If there was a pause before the part, the second line says for how long: `13:47 to 14:47 of 16:47, averages per 10 s. Paused before this part: 0:47.`
 - A metric that was asked for but isn't in the file is named as `not recorded`. If none of them is, that is an error.
 
 ## 8. Calculations
@@ -213,7 +213,8 @@ Workouts have arrived up to Mon 5 Jan 2026.
 | Pace of a step | The step's active time ÷ its distance |
 | Heart rate and power curve | Average of the samples in the row |
 | Pace curve | Active time in the row ÷ distance in the row. No distance: `–` |
-| Cadence curve | Steps in the row ÷ its active minutes (foot sports), or the file's cycling cadence |
+| Cadence curve | The file's cycling cadence. Without one: steps in the row ÷ its active minutes (foot sports) |
+| End of a curve | The file's elapsed time. Without one: the workout's end minus its start, else the active time, else the last sample of all its curves |
 | Pauses | `pause` to `resume`, and `motionPaused` to `motionResumed`, joined; an open one runs to the end |
 
 - The pause rule is the watch app's own. In a year of real files, elapsed time minus these pauses gave exactly the active time every time.
