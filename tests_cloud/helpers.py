@@ -4,9 +4,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from urllib.parse import quote_plus
 
-from omni_pilot_cloud import TRIGGER_PREFIXES
+from botocore.exceptions import ClientError
+
+from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
+from omni_pilot_cloud.workout_file import read_workout
 
 
 def _statistics(n: float) -> dict:
@@ -198,3 +202,28 @@ def deliver(store) -> None:
         for key, version_id in new:
             delivered.add(version_id)
             run(s3_event((key, version_id)), store)
+
+
+def _build_index(tmp_path: Path, documents: tuple[dict, ...]) -> Path:
+    path = tmp_path / "built-index" / "health.sqlite"
+    path.parent.mkdir(exist_ok=True)
+    with closing(health_index.create(path)) as connection:
+        for document in documents:
+            health_index.add_workout(connection, read_workout(watch_file(document)), "archive/workouts/x.json", '"e"')
+    return path
+
+
+def index_file_of(tmp_path: Path, *documents: dict) -> bytes:
+    """A Health Index with these files in it, as S3 would hold it. Built in a folder of its own below `tmp_path`."""
+    return _build_index(tmp_path, documents).read_bytes()
+
+
+def connect(tmp_path: Path, *documents: dict) -> sqlite3.Connection:
+    """The same index, opened with rows as sqlite3.Row."""
+    connection = sqlite3.connect(_build_index(tmp_path, documents))
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def s3_error(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "made up"}}, "GetObject")
