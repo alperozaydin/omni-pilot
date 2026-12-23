@@ -29,6 +29,16 @@ infra = [
     "aws-cdk-lib>=2.274.0",
     "constructs>=10.8.1",
 ]
+# Packed into the ingest function (infra/build.sh). boto3 comes with Lambda.
+ingest = [
+    "openpyxl>=3.1.0",
+    "pyyaml>=6.0",
+]
+cloud = [
+    { include-group = "ingest" },
+    "boto3>=1.45.0",
+    "moto[s3]>=5.2.7",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test lint lint-fix sync-iphone infra-diff infra-deploy
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-diff infra-deploy
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -13,6 +13,7 @@ help:
 	@echo "  make push                - Upload changed data files to S3"
 	@echo "  make update-mapping FOOD=<name> QUERY=<text> - Set a food's USDA lookup text (\"skip\" excludes it)"
 	@echo "  make test                - Run tests with pytest"
+	@echo "  make test-cloud          - Run the tests of the cloud backend and its AWS stacks"
 	@echo "  make lint                - Lint code with ruff"
 	@echo "  make lint-fix            - Lint and auto-fix issues with ruff"
 	@echo "  make sync-iphone         - Sync repo code to iCloud for the a-Shell (iPhone) copy"
@@ -44,6 +45,10 @@ endif
 test:
 	uv run pytest
 
+test-cloud:
+	uv run --group cloud pytest tests_cloud
+	uv run --group infra pytest infra/tests
+
 lint:
 	uv run ruff check .
 
@@ -68,6 +73,8 @@ sync-iphone:
 		--exclude='.worktrees/' \
 		--exclude='data/' \
 		--exclude='infra/' \
+		--exclude='src/omni_pilot_cloud/' \
+		--exclude='tests_cloud/' \
 		--exclude='db/' \
 		--exclude='config/settings.yaml' \
 		--exclude='config/food_mappings.yaml' \

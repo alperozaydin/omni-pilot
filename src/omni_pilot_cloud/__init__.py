@@ -1,0 +1,13 @@
+"""Omni Pilot's cloud backend. It may use the app's code; the app never imports it.
+
+The names below are shared with the CDK stacks, so this file imports nothing.
+"""
+
+REGION = "eu-central-1"
+FUNCTION_NAME = "omni-pilot-ingest"
+
+INBOX_PREFIXES = ("workouts/", "manual/")  # the Upload Inbox, as far as Watch Workouts go
+ARCHIVE_PREFIX = "archive/workouts/"
+UNREADABLE_PREFIX = "archive/unreadable/"
+INDEX_KEY = "index/health.sqlite"
+TRIGGER_PREFIXES = (*INBOX_PREFIXES, ARCHIVE_PREFIX)  # never index/, or the function would start itself
