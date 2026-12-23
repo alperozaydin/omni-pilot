@@ -1,4 +1,4 @@
-"""The S3 calls of the ingest function, for one bucket."""
+"""The S3 calls of both cloud functions, for one bucket."""
 from __future__ import annotations
 
 from dataclasses import dataclass

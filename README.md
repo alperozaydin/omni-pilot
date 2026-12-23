@@ -232,7 +232,7 @@ A workout file that `My Workouts` exported from the Apple Watch (JSON) is kept a
 1. An AWS Lambda function, `omni-pilot-ingest`, copies the unchanged file to `archive/workouts/<workout ID>.json`. When the same workout was exported more than once, the newest export wins, whatever the order of arrival. A file it can't read goes to `archive/unreadable/`.
 2. It then adds the workout to the Health Index, a SQLite file at `index/health.sqlite`. The index has everything in the file except the second-by-second series and the GPS routes, which stay in the archived file.
 
-Files under `workouts/` and `manual/` are deleted after 30 days. The archive is kept forever, and the function has no right to delete anything.
+Files under `workouts/` and `manual/` are deleted after 30 days. The archive is kept forever, and the ingest function has no right to delete anything.
 
 The index can always be built again from the archive, with your AWS login:
 
@@ -242,7 +242,7 @@ make rebuild-index
 
 It waits for the result, prints how many workouts are in the index and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout starts the rebuild.
 
-The function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone or a value from a file.
+The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone or a value from a file.
 
 ---
 
@@ -331,6 +331,7 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
    ```bash
    make infra-deploy
    ```
+   `OmniPilotData` has the bucket, so it has to exist before the other two are useful. If you deploy one stack at a time, start with it. The first deploy of `OmniPilotServer` waits some minutes until AWS has checked the new certificate through DNS.
 5. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
 
 Destroying the data stack keeps the bucket and its data.

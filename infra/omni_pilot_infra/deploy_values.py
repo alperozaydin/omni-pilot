@@ -11,7 +11,7 @@ _ZONE_ID = re.compile(r"Z[A-Z0-9]+")
 
 
 class DeployValueError(Exception):
-    """A private value is missing. The text says which one and where it belongs."""
+    """A private value is missing or can't be right. The text says which one and where it belongs, never the value."""
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class DeployValues:
 
 
 def load_deploy_values(path: Path) -> DeployValues:
-    """Read the file's NAME=value lines. Raises DeployValueError for a value that isn't filled in."""
+    """Read the file's NAME=value lines. Raises DeployValueError for one that is missing or can't be right."""
     values = {}
     for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
         name, equals, value = line.partition("=")
