@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 
 
 def _statistics(n: float) -> dict:
@@ -140,3 +142,21 @@ def before_put(store, monkeypatch, action, times: int = 1) -> list[str]:
 
     monkeypatch.setattr(store, "put", put)
     return tried
+
+
+def archive(store, *documents: dict) -> None:
+    """Put files into the Raw Archive directly, as the Archiver would."""
+    for document in documents:
+        store.put(f"archive/workouts/{document['workout']['id']}.json", watch_file(document))
+
+
+def index_rows(store) -> dict[str, list[dict]]:
+    """Every row of every table in the stored Health Index, in a fixed order."""
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.deserialize(store.get("index/health.sqlite").body)
+        connection.row_factory = sqlite3.Row
+        tables = [row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return {
+            table: sorted((dict(row) for row in connection.execute(f"SELECT * FROM {table}")), key=str)
+            for table in sorted(tables)
+        }

@@ -1,0 +1,267 @@
+"""Raw Archive to Health Index: the rows that are in the stored index afterwards."""
+import copy
+import itertools
+import sqlite3
+from contextlib import closing
+
+import pytest
+from botocore.exceptions import ClientError
+
+from omni_pilot_cloud.errors import FieldError, IngestError, WriteConflict
+from omni_pilot_cloud.indexer import index_file, rebuild
+from omni_pilot_cloud.workout_file import read_workout
+from tests_cloud.helpers import (
+    archive,
+    before_put,
+    index_rows,
+    simple_document,
+    versions,
+    watch_document,
+    watch_file,
+)
+
+INDEX = "index/health.sqlite"
+
+
+def key(workout_id: str) -> str:
+    return f"archive/workouts/{workout_id}.json"
+
+
+def workout_ids(store) -> list[str]:
+    return [row["workout_id"] for row in index_rows(store)["watch_workouts"]]
+
+
+def full(workout_id: str, **changes) -> dict:
+    """A complete document under another ID."""
+    document = copy.deepcopy(watch_document())
+    document["workout"]["id"] = workout_id
+    return document | changes
+
+
+BAD = simple_document("BAD", durationSeconds="SECRET")
+
+
+def test_indexes_a_complete_file(store):
+    archive(store, watch_document())
+    outcome, _ = index_file(store, key("TEST-1"))
+    assert outcome == "rebuilt"  # there was no index yet
+
+    rows = index_rows(store)
+    expected = read_workout(watch_file())
+    assert rows["watch_workouts"] == [{**expected.row, "archive_key": key("TEST-1")}]
+    assert rows["watch_workout_zones"] == [{"workout_id": "TEST-1", **zone} for zone in expected.zones]
+    assert rows["watch_workout_steps"] == [{"workout_id": "TEST-1", **step} for step in expected.steps]
+    assert rows["indexed_sources"] == [{
+        "source_key": key("TEST-1"), "etag": store.head(key("TEST-1")).etag, "exported_at": "2026-01-05T08:30:00Z",
+    }]
+    assert rows["index_meta"] == [{"key": "schema_version", "value": "1"}]
+
+
+def test_the_archived_file_keeps_its_humidity(store):
+    archive(store, watch_document())
+    index_file(store, key("TEST-1"))
+    assert store.get(key("TEST-1")).body == watch_file()
+    assert index_rows(store)["watch_workouts"][0]["weather_humidity_pct"] == 83
+
+
+def test_any_order_and_a_rebuild_give_the_same_rows(store):
+    rebuild(store)
+    empty = store.get(INDEX).body
+    archive(store, full("A"), full("B"), simple_document("C"))
+    found = []
+    for order in itertools.permutations("ABC"):
+        store.put(INDEX, empty)
+        assert [index_file(store, key(name))[0] for name in order] == ["indexed"] * 3
+        found.append(index_rows(store))
+    rebuild(store)
+    found.append(index_rows(store))
+    assert sorted(row["workout_id"] for row in found[0]["watch_workouts"]) == ["A", "B", "C"]
+    assert all(rows == found[0] for rows in found)
+
+
+def test_a_newer_version_replaces_all_rows(store):
+    archive(store, full("A"), full("B"))
+    rebuild(store)
+    shorter = full("A", activities=[])
+    shorter["zones"][0]["zones"] = shorter["zones"][0]["zones"][:1]
+    archive(store, shorter)
+    assert index_file(store, key("A"))[0] == "indexed"
+
+    rows = index_rows(store)
+    assert [zone["zone"] for zone in rows["watch_workout_zones"] if zone["workout_id"] == "A"] == [1]
+    assert [step for step in rows["watch_workout_steps"] if step["workout_id"] == "A"] == []
+    assert len([step for step in rows["watch_workout_steps"] if step["workout_id"] == "B"]) == 2
+    assert len(rows["watch_workouts"]) == len(rows["indexed_sources"]) == 2
+
+
+def test_the_same_file_again_writes_nothing(store):
+    archive(store, full("A"))
+    index_file(store, key("A"))
+    assert index_file(store, key("A")) == ("unchanged", None)
+    assert versions(store, INDEX) == 1
+
+
+@pytest.mark.parametrize("with_index", [True, False])
+def test_a_write_conflict_loses_nothing(store, monkeypatch, with_index):
+    if with_index:
+        rebuild(store)
+    archive(store, full("A"))
+
+    def another_file():
+        archive(store, full("B"))
+        index_file(store, key("B"))
+
+    before_put(store, monkeypatch, another_file)
+    index_file(store, key("A"))
+    assert sorted(workout_ids(store)) == ["A", "B"]
+
+
+def test_an_older_copy_never_replaces_a_newer_one(store, monkeypatch):
+    """The archived file is replaced and indexed right after this run has read the older one."""
+    archive(store, full("A"))
+    rebuild(store)
+    archive(store, full("A", exportedAt="2026-01-06T00:00:00Z"))
+    real_get = store.get
+
+    def get(name, version_id=None):
+        found = real_get(name, version_id)
+        if name == key("A"):
+            monkeypatch.setattr(store, "get", real_get)
+            archive(store, full("A", exportedAt="2026-01-07T00:00:00Z"))
+            index_file(store, key("A"))
+        return found
+
+    monkeypatch.setattr(store, "get", get)
+    index_file(store, key("A"))
+    assert [row["exported_at"] for row in index_rows(store)["watch_workouts"]] == ["2026-01-07T00:00:00Z"]
+
+
+def test_a_rebuild_includes_a_file_that_came_in_between(store, monkeypatch):
+    archive(store, full("A"))
+    rebuild(store)
+
+    def another_file():
+        archive(store, full("B"))
+        index_file(store, key("B"))
+
+    before_put(store, monkeypatch, another_file)
+    assert rebuild(store).indexed == 2
+    assert sorted(workout_ids(store)) == ["A", "B"]
+
+
+@pytest.mark.parametrize("job", [lambda store: index_file(store, key("A")), rebuild])
+def test_gives_up_after_four_attempts(store, monkeypatch, job):
+    archive(store, full("A"))
+    names = iter(range(100))
+    tried = before_put(store, monkeypatch, lambda: store.put(INDEX, f"other {next(names)}".encode()), times=99)
+    with pytest.raises(WriteConflict):
+        job(store)
+    assert tried == [INDEX] * 4
+
+
+def _sqlite_file(*statements: str) -> bytes:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        for statement in statements:
+            connection.execute(statement)
+        connection.commit()
+        return connection.serialize()
+
+
+@pytest.mark.parametrize("stored", [
+    None,
+    b"broken",
+    _sqlite_file("CREATE TABLE something_else (a)"),
+    _sqlite_file("CREATE TABLE index_meta (key, value)"),
+    _sqlite_file("CREATE TABLE index_meta (key, value)", "INSERT INTO index_meta VALUES ('schema_version', '0')"),
+])
+def test_missing_broken_or_outdated_index_is_rebuilt(store, stored):
+    if stored is not None:
+        store.put(INDEX, stored)
+    archive(store, full("A"), full("B"))
+    outcome, result = index_file(store, key("B"))
+    assert (outcome, result.indexed, result.failed) == ("rebuilt", 2, {})
+    assert sorted(workout_ids(store)) == ["A", "B"]
+
+
+@pytest.mark.parametrize("damage", [
+    lambda whole: whole[: len(whole) // 2],
+    lambda whole: whole[: len(whole) // 2] + b"\xff" * (len(whole) // 2),  # its schema_version can still be read
+])
+def test_a_damaged_index_is_rebuilt(store, damage):
+    archive(store, *(full(f"W{number}") for number in range(20)))
+    rebuild(store)
+    store.put(INDEX, damage(store.get(INDEX).body))
+    archive(store, full("NEW"))
+    assert index_file(store, key("NEW"))[0] == "rebuilt"
+    assert len(workout_ids(store)) == 21
+
+
+def test_one_bad_file_does_not_stop_a_rebuild(store):
+    archive(store, full("A"), BAD, full("C"))
+    result = rebuild(store)
+    assert result.indexed == 2
+    assert list(result.failed) == [key("BAD")]
+    assert "workout.durationSeconds" in result.failed[key("BAD")]
+    assert "SECRET" not in result.failed[key("BAD")]
+    assert sorted(workout_ids(store)) == ["A", "C"]
+
+
+def test_a_file_that_sqlite_refuses_is_a_failed_file_too(store):
+    doubled = full("DOUBLED")
+    doubled["zones"] *= 2
+    archive(
+        store,
+        full("A"),
+        doubled,
+        simple_document("HUGE", activityTypeRaw=2**70),
+        simple_document("TEXT", timeZone="@@"),
+    )
+    store.put(key("TEXT"), store.get(key("TEXT")).body.replace(b"@@", b"\\ud800"))
+    result = rebuild(store)
+    assert (result.indexed, sorted(result.failed)) == (1, [key("DOUBLED"), key("HUGE"), key("TEXT")])
+    rows = index_rows(store)
+    assert {row["workout_id"] for table in ("watch_workouts", "watch_workout_zones") for row in rows[table]} == {"A"}
+
+
+@pytest.mark.parametrize("started_by", ["A", "BAD"])
+def test_a_rebuild_started_by_a_file_reports_all_bad_files(store, started_by):
+    archive(store, full("A"), BAD, full("C"))
+    outcome, result = index_file(store, key(started_by))
+    assert (outcome, result.indexed, list(result.failed)) == ("rebuilt", 2, [key("BAD")])
+    assert sorted(workout_ids(store)) == ["A", "C"]
+    with pytest.raises(FieldError):
+        index_file(store, key("BAD"))
+
+
+def test_an_id_that_does_not_match_its_key_is_a_failed_file(store):
+    archive(store, full("A"))
+    store.put(key("COPY"), watch_file(full("A")))
+    result = rebuild(store)
+    assert (result.indexed, list(result.failed)) == (1, [key("COPY")])
+
+
+def test_an_s3_error_in_a_rebuild_keeps_the_old_index(store, monkeypatch):
+    archive(store, full("A"), full("B"))
+    rebuild(store)
+    real_get = store.get
+
+    def failing_get(name, version_id=None):
+        if name == key("B"):
+            raise ClientError({"Error": {"Code": "SlowDown"}}, "GetObject")
+        return real_get(name, version_id)
+
+    monkeypatch.setattr(store, "get", failing_get)
+    with pytest.raises(ClientError):
+        rebuild(store)
+    assert versions(store, INDEX) == 1
+
+
+def test_a_file_missing_from_the_archive_fails(store):
+    with pytest.raises(IngestError):
+        index_file(store, key("NOPE"))
+    assert store.head(INDEX) is None
+
+
+def test_an_empty_archive_gives_an_empty_index(store):
+    assert rebuild(store).indexed == 0
+    assert index_rows(store)["watch_workouts"] == []
