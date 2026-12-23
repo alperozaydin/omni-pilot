@@ -156,11 +156,14 @@ def _splits(summary: Summary, splits: object) -> list[str | Table]:
     rows = []
     for position, item in enumerate(items, start=1):
         meters, seconds = number(item, "distanceMeters"), number(item, "durationSeconds")
-        name = whole(number(item, "index")) or str(position)
+        name, speed = whole(number(item, "index")) or str(position), pace(seconds, meters, summary.swim)
         if position == len(items) and meters is not None and meters < length:
-            name = km(meters) if length >= 1000 else _amount(meters, " m")
+            if meters < 10:  # what is left of the last kilometer: too short for km and for a pace
+                name, speed = _amount(meters, " m"), None
+            else:
+                name = km(meters) if length >= 1000 else _amount(meters, " m")
         rows.append((
-            name, clock(seconds), pace(seconds, meters, summary.swim),
+            name, clock(seconds), speed,
             whole(number(item, "avgHeartRate")), whole(number(item, "maxHeartRate")),
             _power(number(item, "avgRunningPower"), number(item, "avgCyclingPower")),
             whole(number(item, "avgCadence")),

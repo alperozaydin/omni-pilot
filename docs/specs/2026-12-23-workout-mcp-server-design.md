@@ -159,7 +159,7 @@ Workouts have arrived up to Mon 5 Jan 2026.
 ```
 
 - **Effort:** the user's rating. Only without one, Apple's estimate, named as such.
-- **Splits** are shown for every type whose file has them: per km, and per 100 m for swims. A shorter last split shows its distance.
+- **Splits** are shown for every type whose file has them: per km, and per 100 m for swims. A shorter last split shows its distance; under 10 m it is in meters and has no pace, which would be nonsense.
 - **Steps** are shown when a workout has more than one. Their number comes from the position in the file (`WOIntervalStepKeyPath`, counted from 1). Without a position, they are numbered in order. If a workout mixes types, each step shows its own. `Start` is the time since the start of the workout with pauses included, so after a pause it is later than the times of the steps before it add up to. It is what `start_minute` in §7.3 takes, and it's left out when no step has it.
 - **Multisport workouts** (`swimBikeRun`) have one distance per sport, and the index holds only the first of them. So they get `Distance: one per sport, see the steps` instead of a figure and a pace, and `–` in tables of workouts.
 - **Last 5** are the five of the same kind that started before this one, so looking back at an old workout compares it with its own time. Runs with steps are marked. Until BAR-149 brings session names, all strength workouts count as one kind.

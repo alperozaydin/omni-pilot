@@ -269,6 +269,16 @@ def test_only_a_short_last_split_shows_its_distance(tmp_path):
     assert [row["km"] for row in table(get_workout(connect(tmp_path, run)), "Splits")] == ["1", "2"]
 
 
+@pytest.mark.parametrize(("meters", "name", "pace"), [
+    (4, "4 m", "–"), (9.9, "10 m", "–"), (10, "0.01 km", "5:00 /km"),
+])
+def test_a_last_split_of_a_few_meters_has_no_pace(tmp_path, meters, name, pace):
+    run = sample_run()
+    run["splits"]["items"][1].update(distanceMeters=meters, durationSeconds=3)
+    last = table(get_workout(connect(tmp_path, run)), "Splits")[-1]
+    assert (last["km"], last["Time"], last["Pace"], last["Avg HR"]) == (name, "0:03", pace, "148")
+
+
 def test_a_single_step_is_not_shown(tmp_path):
     run = sample_run()
     del run["activities"][1]
