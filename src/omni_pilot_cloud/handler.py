@@ -7,22 +7,19 @@ Errors are raised outside of `except` blocks: Lambda logs what a run raises, wit
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import time
-import traceback
 from functools import cache
-from pathlib import Path
 from urllib.parse import unquote_plus
 
 import boto3
-from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import ARCHIVE_PREFIX, INBOX_PREFIXES, TRIGGER_PREFIXES
 from omni_pilot_cloud.archiver import archive_upload
 from omni_pilot_cloud.errors import FieldError, IngestError
 from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild
+from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.store import Store
 
 _ID_KEY = re.compile(re.escape(ARCHIVE_PREFIX) + r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.json")
@@ -80,7 +77,7 @@ def _run_file(store: Store, key: str, version_id: str | None) -> str:
                     raise FieldError(result.failed[key])
     except Exception as error:  # noqa: BLE001 - the other files of the event still have to be processed
         outcome = "failed"
-        known |= _describe(error)
+        known |= describe(error)
     _log(job, outcome, started, **known)
     return outcome
 
@@ -91,7 +88,7 @@ def _run_rebuild(store: Store) -> dict:
     try:
         result = rebuild(store)
     except Exception as error:  # noqa: BLE001 - its own text must not reach the log
-        failure = _describe(error)
+        failure = describe(error)
     if failure:
         _log("rebuild", "failed", started, **failure)
         raise IngestError(f"the rebuild failed: {failure['error']}")
@@ -116,20 +113,5 @@ def _loggable(archive_key: str) -> dict[str, str]:
     return {"key_hash": hashlib.sha256(archive_key.encode()).hexdigest()[:8]}
 
 
-def _describe(error: Exception) -> dict[str, object]:
-    """Return what may be logged about an error: our own texts, else only its kind, and the place in our code."""
-    if isinstance(error, IngestError):
-        text = str(error)
-    elif isinstance(error, ClientError):
-        text = f"ClientError {error.response.get('Error', {}).get('Code', '')}".strip()
-    else:
-        text = type(error).__name__
-    package = Path(__file__).parent.name
-    frames = traceback.extract_tb(error.__traceback__)
-    at = [f"{Path(frame.filename).name}:{frame.lineno}" for frame in frames if package in Path(frame.filename).parts]
-    return {"error": text, "at": at}
-
-
 def _log(job: str, outcome: str, started: float, **known: object) -> None:
-    line = {"job": job, "outcome": outcome, "duration_ms": round((time.monotonic() - started) * 1000), **known}
-    print(json.dumps({key: value for key, value in line.items() if value is not None}, ensure_ascii=False))
+    write_line(job=job, outcome=outcome, duration_ms=round((time.monotonic() - started) * 1000), **known)

@@ -5,9 +5,10 @@ from dataclasses import dataclass
 
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud.errors import WriteConflict
+from omni_pilot_cloud.errors import NotChanged, WriteConflict
 
 _MISSING = {"404", "NoSuchKey", "NoSuchVersion"}
+_NOT_MODIFIED = {"304", "NotModified"}
 _CONFLICT = {"PreconditionFailed", "ConditionalRequestConflict"}
 
 
@@ -27,16 +28,25 @@ class Store:
         self._client = client
         self._bucket = bucket
 
-    def get(self, key: str, version_id: str | None = None) -> StoredObject | None:
-        """Return the object (or one version of it), None when it doesn't exist."""
-        version = {"VersionId": version_id} if version_id else {}
+    def get(self, key: str, version_id: str | None = None, *, unless_etag: str | None = None) -> StoredObject | None:
+        """Return the object (or one version of it), None when it doesn't exist.
+
+        Raises NotChanged when `unless_etag` is still the object's ETag.
+        """
+        conditions = {"VersionId": version_id} if version_id else {}
+        if unless_etag is not None:
+            conditions["IfNoneMatch"] = unless_etag
         try:
-            response = self._client.get_object(Bucket=self._bucket, Key=key, **version)
+            response = self._client.get_object(Bucket=self._bucket, Key=key, **conditions)
         except ClientError as error:
-            if _code(error) in _MISSING:
+            code = _code(error)
+            if code in _MISSING:
                 return None
-            raise
-        return StoredObject(response["Body"].read(), response["ETag"], response["Metadata"])
+            if code not in _NOT_MODIFIED:
+                raise
+        else:
+            return StoredObject(response["Body"].read(), response["ETag"], response["Metadata"])
+        raise NotChanged("the file in S3 is the version already known")
 
     def head(self, key: str) -> StoredObject | None:
         """Like `get`, but without the content (`body` is empty)."""

@@ -2,7 +2,7 @@
 import pytest
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud.errors import WriteConflict
+from omni_pilot_cloud.errors import NotChanged, WriteConflict
 from omni_pilot_cloud.store import Store
 
 
@@ -62,3 +62,13 @@ def test_lists_more_than_one_page(store):
     keys = store.list_keys("a/")
     assert len(keys) == 1001
     assert keys == sorted(keys)
+
+
+def test_reads_only_if_changed(store):
+    store.put("k", b"1")
+    etag = store.get("k").etag
+    with pytest.raises(NotChanged):
+        store.get("k", unless_etag=etag)
+    store.put("k", b"2")
+    assert store.get("k", unless_etag=etag).body == b"2"
+    assert store.get("nope", unless_etag=etag) is None

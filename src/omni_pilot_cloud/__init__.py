@@ -5,6 +5,8 @@ The names below are shared with the CDK stacks, so this file imports nothing.
 
 REGION = "eu-central-1"
 FUNCTION_NAME = "omni-pilot-ingest"
+SERVER_FUNCTION_NAME = "omni-pilot-server"
+TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
 
 INBOX_PREFIXES = ("workouts/", "manual/")  # the Upload Inbox, as far as Watch Workouts go
 ARCHIVE_PREFIX = "archive/workouts/"

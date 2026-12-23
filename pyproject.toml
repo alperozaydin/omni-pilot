@@ -34,10 +34,13 @@ ingest = [
     "openpyxl>=3.1.0",
     "pyyaml>=6.0",
 ]
+# Packed into the server function (infra/build.sh).
+server = ["mcp>=2.4.0", "mangum>=0.22.0", "tzdata>=2026.1"]
 cloud = [
     { include-group = "ingest" },
+    { include-group = "server" },
     "boto3>=1.45.0",
-    "moto[s3]>=5.2.7",
+    "moto[s3,ssm]>=5.2.7",
 ]
 
 [tool.pytest.ini_options]
