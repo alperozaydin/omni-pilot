@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-diff infra-deploy rebuild-index
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -17,8 +17,8 @@ help:
 	@echo "  make lint                - Lint code with ruff"
 	@echo "  make lint-fix            - Lint and auto-fix issues with ruff"
 	@echo "  make sync-iphone         - Sync repo code to iCloud for the a-Shell (iPhone) copy"
-	@echo "  make infra-diff          - Show pending changes to the AWS stack (cdk diff)"
-	@echo "  make infra-deploy        - Deploy the AWS stack (cdk deploy)"
+	@echo "  make infra-diff          - Build the function and show pending changes to the AWS stacks (STACK=<name> for one)"
+	@echo "  make infra-deploy        - Build the function and deploy the AWS stacks (STACK=<name> for one)"
 	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
 
 analyze:
@@ -56,11 +56,14 @@ lint:
 lint-fix:
 	uv run ruff check --fix .
 
-infra-diff:
-	cd infra && cdk diff
+infra-build:
+	./infra/build.sh
 
-infra-deploy:
-	cd infra && cdk deploy
+infra-diff: infra-build
+	cd infra && cdk diff $(STACK)
+
+infra-deploy: infra-build
+	cd infra && cdk deploy $(or $(STACK),--all)
 
 rebuild-index:
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands rebuild-index

@@ -106,7 +106,7 @@ output:
 
 ### 4. Connect the S3 Storage (optional)
 
-Without an `s3` section the app works on the local files only and says so (`S3: not configured — local files only`). To share the data between devices, uncomment the `s3` section in `config/settings.yaml` and fill in the access key of the `omni-pilot-app` user (see [Deploying the Bucket](#deploying-the-bucket)):
+Without an `s3` section the app works on the local files only and says so (`S3: not configured — local files only`). To share the data between devices, uncomment the `s3` section in `config/settings.yaml` and fill in the access key of the `omni-pilot-app` user (see [Deploying the AWS Stacks](#deploying-the-aws-stacks)):
 
 ```yaml
 s3:
@@ -225,25 +225,56 @@ The S3 bucket holds the one shared copy of `food_db.json`, `food_mappings.yaml`,
 
 ---
 
-## Deploying the Bucket
+## Watch Workouts in the Cloud
 
-The bucket (`omni-pilot-data`, `eu-central-1`, private, versioned) and the `omni-pilot-app` IAM user (read, write and list on that bucket only, no delete) are defined with AWS CDK in `infra/`. You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`).
+A workout file that `My Workouts` exported from the Apple Watch (JSON) is kept and made queryable by itself, once it lands in the bucket under `workouts/` or `manual/`:
+
+1. An AWS Lambda function, `omni-pilot-ingest`, copies the unchanged file to `archive/workouts/<workout ID>.json`. When the same workout was exported more than once, the newest export wins, whatever the order of arrival. A file it can't read goes to `archive/unreadable/`.
+2. It then adds the workout to the Health Index, a SQLite file at `index/health.sqlite`. The index has everything in the file except the second-by-second series and the GPS routes, which stay in the archived file.
+
+Files under `workouts/` and `manual/` are deleted after 30 days. The archive is kept forever, and the function has no right to delete anything.
+
+The index can always be built again from the archive, with your AWS login:
+
+```bash
+make rebuild-index
+```
+
+It waits for the result, prints how many workouts are in the index and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout starts the rebuild.
+
+The function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone or a value from a file.
+
+---
+
+## Deploying the AWS Stacks
+
+Two stacks are defined with AWS CDK in `infra/`, both in `eu-central-1`:
+
+- **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and the `omni-pilot-app` IAM user. The user can list the bucket, read and write the three data files and `exports/`, and delete nothing.
+- **`OmniPilotIngest`**: the function described above, what starts it, its log, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
+
+You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). Docker is not needed.
 
 1. Once per account and region, bootstrap CDK:
    ```bash
    cdk bootstrap aws://<account-id>/eu-central-1
    ```
-2. Review what will change:
+2. Create the file with your private values, which git ignores, and set the email address for the budget in it:
    ```bash
-   make infra-diff
+   cp infra/deploy.env.example infra/deploy.env
    ```
-3. Deploy:
+3. Review what will change. This builds the function first (`infra/build.sh`):
+   ```bash
+   make infra-diff                       # both stacks
+   make infra-diff STACK=OmniPilotData   # only one
+   ```
+4. Deploy, with the same choice:
    ```bash
    make infra-deploy
    ```
-4. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
+5. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
 
-Destroying the stack keeps the bucket and its data.
+Destroying the data stack keeps the bucket and its data.
 
 ---
 
@@ -255,9 +286,9 @@ Destroying the stack keeps the bucket and its data.
   # or
   uv run pytest
   ```
-- **Run the AWS stack tests** (need the `infra` dependency group):
+- **Run the tests of the cloud backend and the AWS stacks** (they never talk to AWS; the first run downloads packages):
   ```bash
-  uv run --group infra pytest infra/tests
+  make test-cloud
   ```
 - **Recompile requirements:**
   ```bash
