@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 
 import pytest
 from aws_cdk import App, Environment
@@ -6,7 +7,7 @@ from aws_cdk.assertions import Template
 from omni_pilot_infra.data_stack import BUCKET_NAME, OmniPilotDataStack
 from omni_pilot_infra.ingest_stack import OmniPilotIngestStack
 from omni_pilot_infra.server_stack import OmniPilotServerStack
-from template_helpers import as_list, objects, only, resources
+from template_helpers import objects, only, resources
 
 from omni_pilot_cloud import REGION, SERVER_FUNCTION_NAME, TOKEN_PATH
 
@@ -59,16 +60,43 @@ def test_function(template):
 def test_role(template):
     # No s3:GetObjectVersion and no s3:ListBucket. Without the list permission S3 answers 403, not 404, for a missing
     # file: index_copy.read_object treats a 403 as "missing".
+    role, properties = only(template, "AWS::IAM::Role")  # the function's only role, with nothing but its log
+    assert properties["ManagedPolicyArns"] == [{"Fn::Join": ["", [
+        "arn:", {"Ref": "AWS::Partition"}, ":iam::aws:policy/service-role/AWSLambdaBasicExecutionRole",
+    ]]}]
+    assert "Policies" not in properties
     [policy] = resources(template, "AWS::IAM::Policy").values()
-    statements = policy["PolicyDocument"]["Statement"]
-    assert all(statement["Effect"] == "Allow" for statement in statements)
-    assert {
-        action: as_list(statement["Resource"]) for statement in statements for action in as_list(statement["Action"])
-    } == {
-        "s3:GetObject": [objects("index/*"), objects("archive/workouts/*")],
-        "ssm:GetParametersByPath": [{"Fn::Join": ["", [
+    assert policy["Roles"] == [{"Ref": role}]
+    assert policy["PolicyDocument"]["Statement"] == [
+        {"Action": "s3:GetObject", "Effect": "Allow", "Resource": [objects("index/*"), objects("archive/workouts/*")]},
+        {"Action": "ssm:GetParametersByPath", "Effect": "Allow", "Resource": {"Fn::Join": ["", [
             "arn:", {"Ref": "AWS::Partition"}, f":ssm:{REGION}:123456789012:parameter{TOKEN_PATH}",
-        ]]}],
+        ]]}},
+    ]
+
+
+def test_only_these_resources_exist(template):
+    """Nothing else, such as a function URL, a second role or a record, can come in unseen."""
+    kinds = Counter(item["Type"] for item in template.to_json()["Resources"].values())
+    assert kinds == {
+        "AWS::ApiGatewayV2::Api": 1, "AWS::ApiGatewayV2::ApiMapping": 1, "AWS::ApiGatewayV2::DomainName": 1,
+        "AWS::ApiGatewayV2::Integration": 1, "AWS::ApiGatewayV2::Route": 1, "AWS::ApiGatewayV2::Stage": 1,
+        "AWS::CertificateManager::Certificate": 1, "AWS::IAM::Policy": 1, "AWS::IAM::Role": 1,
+        "AWS::Lambda::Function": 1, "AWS::Lambda::Permission": 1, "AWS::Logs::LogGroup": 2,
+        "AWS::Route53::RecordSet": 1,
+    }
+
+
+def test_only_the_api_may_call_the_function(template):
+    function, _ = _function(template)
+    api, _ = only(template, "AWS::ApiGatewayV2::Api")
+    _, permission = only(template, "AWS::Lambda::Permission")
+    assert permission == {
+        "Action": "lambda:InvokeFunction", "FunctionName": {"Fn::GetAtt": [function, "Arn"]},
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {"Fn::Join": ["", [
+            "arn:", {"Ref": "AWS::Partition"}, f":execute-api:{REGION}:123456789012:", {"Ref": api}, "/*/*/mcp",
+        ]]},
     }
 
 
@@ -104,8 +132,14 @@ def test_domain(template):
     assert properties["DomainName"] == HOSTNAME
     _, mapping = only(template, "AWS::ApiGatewayV2::ApiMapping")
     assert mapping["DomainName"] == {"Ref": domain}
-    records = [item for item in resources(template, "AWS::Route53::RecordSet").values() if item["Type"] == "A"]
-    assert [(item["Name"], item["HostedZoneId"]) for item in records] == [(f"{HOSTNAME}.", "Z0123456789EXAMPLE")]
+    _, record = only(template, "AWS::Route53::RecordSet")
+    assert record == {
+        "Name": f"{HOSTNAME}.", "Type": "A", "HostedZoneId": "Z0123456789EXAMPLE",
+        "AliasTarget": {
+            "DNSName": {"Fn::GetAtt": [domain, "RegionalDomainName"]},
+            "HostedZoneId": {"Fn::GetAtt": [domain, "RegionalHostedZoneId"]},
+        },
+    }
     template.resource_count_is("AWS::Route53::HostedZone", 0)  # the zone is referenced, not made or looked up
 
 
@@ -123,14 +157,6 @@ def test_outputs_have_no_hostname(template):
     outputs = template.find_outputs("*")
     assert set(outputs) == {"FunctionName", "LogGroupName", "AccessLogGroupName"}
     assert "example.com" not in json.dumps(outputs)
-
-
-def test_nothing_may_write_or_delete(template):
-    actions = [
-        action for policy in resources(template, "AWS::IAM::Policy").values()
-        for statement in policy["PolicyDocument"]["Statement"] for action in as_list(statement["Action"])
-    ]
-    assert not [action for action in actions if "Put" in action or "Delete" in action or "*" in action]
 
 
 def test_no_stack_needs_the_other(stacks):

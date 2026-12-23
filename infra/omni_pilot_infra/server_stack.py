@@ -70,7 +70,8 @@ class OmniPilotServerStack(Stack):
         )
 
         # Reading only: no listing, so S3 answers 403 instead of 404 for a file that doesn't exist, and the server
-        # treats a 403 like a missing file. Nothing may be written or deleted.
+        # treats a 403 like a missing file. Nothing may be written or deleted, except by CDK's basic role for the
+        # function's own log.
         function.add_to_role_policy(
             iam.PolicyStatement(actions=["s3:GetObject"], resources=[bucket.arn_for_objects(name) for name in READABLE])
         )
