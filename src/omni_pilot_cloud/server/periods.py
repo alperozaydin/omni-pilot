@@ -35,6 +35,8 @@ def period(start: str | None, end: str | None, today: date, days: int = 28) -> t
             first = date.min
     else:
         first = parse_day("start_date", start)
+    if first > last and end is None:
+        raise ReadableError(f"start_date {first.isoformat()} is in the future. Use an earlier day.")
     if first > last:
         raise ReadableError(f"start_date {first.isoformat()} is after end_date {last.isoformat()}. "
                             "Change one of them, or leave end_date out for up to today.")

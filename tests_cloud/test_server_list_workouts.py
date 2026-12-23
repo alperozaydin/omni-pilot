@@ -59,7 +59,7 @@ def test_today_is_the_day_in_berlin(now, expected):
 
 @pytest.mark.parametrize(("parameters", "message"), [
     ({"start_date": "2026-01-06", "end_date": "2026-01-05"}, "start_date 2026-01-06.*end_date 2026-01-05"),
-    ({"start_date": "2027-01-01"}, "start_date 2027-01-01.*end_date 2026-01-05"),
+    ({"start_date": "2027-01-01"}, "^start_date 2027-01-01 is in the future. Use an earlier day.$"),
     ({"end_date": "yesterday"}, "end_date has to be a day"),
     ({"cursor": "2"}, "cursor"),
     ({"cursor": "2026-01-05T06:00:00Z/"}, "cursor"),
