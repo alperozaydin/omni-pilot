@@ -18,9 +18,11 @@ from tests_cloud.helpers import (
     export_file,
     food,
     index_rows,
+    lift,
     quick_day,
     simple_document,
     store_exports,
+    strength_set,
     versions,
     watch_document,
     watch_file,
@@ -409,3 +411,71 @@ def test_an_unreadable_export_fails_and_is_left_out_of_a_rebuild(store):
     assert rebuild(store) == RebuildResult(
         workouts=1, exports=1, failed={"exports/broken.xlsx": "the file can't be opened"})
     assert index_rows(store) == before
+
+
+def links(store) -> list[tuple[str, str]]:
+    return [(row["workout_id"], row["session_key"]) for row in index_rows(store)["workout_links"]]
+
+
+STRENGTH_EXPORT = export_file(sessions=[strength_set("2026-01-05"), strength_set("2026-01-06", duration=2000)])
+
+
+def test_links_do_not_depend_on_the_order(store):
+    rebuild(store)
+    empty = store.get(INDEX).body
+    archive(store, lift("A"), lift("B", "2026-01-06T09:00:00+01:00"))
+    keys = [key("A"), key("B"), *store_exports(store, STRENGTH_EXPORT, OLDER_EXPORT)]
+    found = []
+    for order in itertools.permutations(keys):
+        store.put(INDEX, empty)
+        assert {index_file(store, name).outcome for name in order} == {"indexed"}
+        found.append(index_rows(store))
+    rebuild(store)
+    assert all(rows == index_rows(store) for rows in found)
+    assert links(store) == [("A", "2026-01-05 3000 1")]
+    assert index_rows(store)["unlinked_workouts"] == [{"workout_id": "B", "reason": "too_far"}]
+
+
+@pytest.mark.parametrize(("changed", "expected"), [
+    (lift("A", "2026-01-06T09:00:00+01:00", seconds=2000), [("A", "2026-01-06 2000 1")]),
+    (lift("A", "2026-01-07T09:00:00+01:00"), []),
+    (lift("A", activityType="climbing"), []),
+], ids=["another day with a session", "another day", "another type"])
+def test_a_newer_copy_on_another_day_or_of_another_type_loses_the_link(store, changed, expected):
+    archive(store, lift("A"))
+    store_exports(store, STRENGTH_EXPORT)
+    rebuild(store)
+    assert links(store) == [("A", "2026-01-05 3000 1")]
+    archive(store, changed)
+    assert index_file(store, key("A")).outcome == "indexed"
+    file_by_file = index_rows(store)
+    assert links(store) == expected
+    rebuild(store)
+    assert index_rows(store) == file_by_file
+
+
+def test_a_workout_that_moves_away_frees_the_session_for_another(store):
+    archive(store, lift("A"), lift("B", "2026-01-05T18:00:00+01:00"))
+    store_exports(store, STRENGTH_EXPORT)
+    rebuild(store)
+    assert links(store) == []
+    archive(store, lift("A", "2026-01-07T09:00:00+01:00"))
+    index_file(store, key("A"))
+    assert links(store) == [("B", "2026-01-05 3000 1")]
+    assert index_rows(store)["unlinked_workouts"] == []
+
+
+def test_a_workout_that_cannot_be_indexed_any_more_loses_its_link(store):
+    archive(store, lift("A"), lift("B", "2026-01-05T18:00:00+01:00", seconds=3100))
+    store_exports(store, STRENGTH_EXPORT)
+    rebuild(store)
+    assert index_rows(store)["unlinked_workouts"] == [
+        {"workout_id": "A", "reason": "ambiguous"}, {"workout_id": "B", "reason": "ambiguous"}]
+    archive(store, lift("A", durationSeconds="SECRET"))
+    with pytest.raises(FieldError):
+        index_file(store, key("A"))
+    file_by_file = index_rows(store)
+    assert links(store) == [("B", "2026-01-05 3000 1")]
+    assert file_by_file["unlinked_workouts"] == []
+    rebuild(store)
+    assert index_rows(store) == file_by_file

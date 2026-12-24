@@ -12,6 +12,7 @@ from math import fsum
 from omni_pilot.macrofactor import Program
 from omni_pilot_cloud.export_file import Export, Session
 from omni_pilot_cloud.health_index import insert
+from omni_pilot_cloud.workout_links import link_day
 
 _SET_COLUMNS = ("exercise", "superset", "set_type", "weight_kg", "reps", "rir", "base_weight_kg", "duration",
                 "distance_short_m", "distance_long_km")
@@ -21,6 +22,8 @@ def merge(connection: sqlite3.Connection, export: Export, source_key: str, rank:
     """Part of the transaction of export_index.add_export, after the export's own row is written."""
     for session in export.sessions:
         _merge_session(connection, session, export.workout_log_complete, source_key, rank)
+    for date in sorted({session.date for session in export.sessions}):
+        link_day(connection, date)
     for date in export.muscle_groups:
         _merge_muscle_groups(connection, export, date, source_key, rank)
     if export.program is not None:

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.workout_file import Workout
+from omni_pilot_cloud.workout_links import link_day
 
 SCHEMA_VERSION = 3
 
@@ -86,6 +87,10 @@ CREATE TABLE muscle_group_daily (
     date TEXT, muscle_group TEXT, sets REAL, volume_kg REAL, PRIMARY KEY (date, muscle_group)
 );
 CREATE TABLE active_program (source_key TEXT PRIMARY KEY, program_json TEXT NOT NULL);  -- at most one row
+-- Worked out by workout_links.py for every date a new file has. A workout or a session can have two rows.
+CREATE TABLE workout_links (workout_id TEXT, session_key TEXT, PRIMARY KEY (workout_id, session_key));
+-- Strength workouts without a link, on days that have a session without one too.
+CREATE TABLE unlinked_workouts (workout_id TEXT PRIMARY KEY, reason TEXT NOT NULL);
 """
 
 
@@ -119,11 +124,12 @@ def holds(connection: sqlite3.Connection, archive_key: str, etag: str) -> bool:
 
 
 def add_workout(connection: sqlite3.Connection, workout: Workout, archive_key: str, etag: str) -> None:
-    """Replace all rows of this workout, or change nothing and raise FieldError."""
+    """Replace all rows of this workout and link its day, or change nothing and raise FieldError."""
     workout_id = {"workout_id": workout.workout_id}
     source = {"source_key": archive_key, "etag": etag, "exported_at": workout.exported_at}
     try:
         with connection:  # one transaction
+            old_date = _date_of(connection, archive_key)
             _delete(connection, archive_key)
             insert(connection, "watch_workouts", {**workout.row, "archive_key": archive_key})
             for zone in workout.zones:
@@ -131,6 +137,8 @@ def add_workout(connection: sqlite3.Connection, workout: Workout, archive_key: s
             for step in workout.steps:
                 insert(connection, "watch_workout_steps", {**workout_id, **step})
             insert(connection, "indexed_sources", source)
+            for date in {workout.row["date"], old_date or workout.row["date"]}:
+                link_day(connection, date)
     except sqlite3.IntegrityError as error:  # its text names the columns, not their values
         raise FieldError(f"the file doesn't fit the index: {error}") from None
     except OverflowError:
@@ -142,11 +150,21 @@ def add_workout(connection: sqlite3.Connection, workout: Workout, archive_key: s
 def remove_file(connection: sqlite3.Connection, archive_key: str) -> bool:
     """Remove all rows of an archived file. Returns whether there were any."""
     with connection:
-        return _delete(connection, archive_key)
+        date = _date_of(connection, archive_key)
+        removed = _delete(connection, archive_key)
+        if date is not None:
+            link_day(connection, date)  # its session may belong to another workout now
+        return removed
+
+
+def _date_of(connection: sqlite3.Connection, archive_key: str) -> str | None:
+    """The local day of the workout that the index has from this file."""
+    found = connection.execute("SELECT date FROM watch_workouts WHERE archive_key = ?", (archive_key,)).fetchone()
+    return found[0] if found else None
 
 
 def _delete(connection: sqlite3.Connection, archive_key: str) -> bool:
-    for table in ("watch_workout_zones", "watch_workout_steps"):
+    for table in ("watch_workout_zones", "watch_workout_steps", "workout_links", "unlinked_workouts"):
         connection.execute(
             f"DELETE FROM {table} WHERE workout_id IN (SELECT workout_id FROM watch_workouts WHERE archive_key = ?)",
             (archive_key,),

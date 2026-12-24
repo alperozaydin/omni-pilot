@@ -14,6 +14,7 @@ from typing import Literal
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.data_age import DataAge, data_age
 from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, type_name
+from omni_pilot_cloud.workout_links import STRENGTH_TYPES
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class Kind:
     raw: tuple[str | None, ...]  # activity types in the index
 
 
-STRENGTH = Kind("Strength training", ("traditionalStrengthTraining", "functionalStrengthTraining"))
+STRENGTH = Kind("Strength training", STRENGTH_TYPES)
 _MULTISPORT = "swimBikeRun"
 _ENOUGH_ZONES = 0.9  # share of the active time that heart rate zones have to cover
 
