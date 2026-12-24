@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import sys
+import zipfile
 from datetime import date, datetime
+from io import BytesIO
 from pathlib import Path
 
+import openpyxl
 import pytest
 
-from omni_pilot.macrofactor import MacroFactorError, export_key, read_export
+from omni_pilot.macrofactor import MacroFactorError, export_key, is_partly_logged, read_export
 from tests.helpers import (
     FOOD_LOG_HEADERS,
     MUSCLE_GROUPS,
@@ -316,3 +320,60 @@ def test_named_by_the_other_sheets_without_food(tmp_path, sheets, dates):
 
 def test_no_name_without_a_date(tmp_path):
     assert key_of(tmp_path, {"Food Log": foods_on(), "Active Program": [["Program: Test Plan"]]})[0] is None
+
+
+def _made(created: datetime) -> bytes:
+    wb = openpyxl.Workbook()
+    wb.properties.created = created
+    file = BytesIO()
+    wb.save(file)
+    return file.getvalue()
+
+
+def _with_core(file: bytes, change) -> bytes:
+    """The same file with another docProps/core.xml: `change` gets its text and returns the new one, or None."""
+    changed = BytesIO()
+    with zipfile.ZipFile(BytesIO(file)) as old, zipfile.ZipFile(changed, "w") as new:
+        for name in old.namelist():
+            body = old.read(name)
+            if name == "docProps/core.xml":
+                text = change(body.decode())
+                assert text != body.decode()
+                if text is None:
+                    continue
+                body = text.encode()
+            new.writestr(name, body)
+    return changed.getvalue()
+
+
+def test_made_at_is_the_files_own_time():
+    assert read_export(_made(datetime(2026, 1, 5, 12))).made_at == "2026-01-05T12:00:00.000000"
+
+
+@pytest.mark.parametrize(("text", "made_at"), [
+    ("2026-01-05T12:00:00", "2026-01-05T12:00:00.000000"),
+    ("2026-01-05T12:00:00.123456", "2026-01-05T12:00:00.123456"),
+    ("2026-01-05T12:00:00+02:00", "2026-01-05T12:00:00.000000"),  # as it reads, not converted
+])
+def test_made_at_always_has_the_same_form(text, made_at):
+    file = _made(datetime(2026, 1, 5, 12))
+    file = _with_core(file, lambda core: re.sub(r"(<dcterms:created[^>]*>).*?<", rf"\g<1>{text}<", core))
+    assert read_export(file).made_at == made_at
+
+
+@pytest.mark.parametrize("change", [
+    lambda core: None,
+    lambda core: re.sub(r"<dcterms:created.*?</dcterms:created>", "", core),
+    lambda core: re.sub(r"(<dcterms:created[^>]*>).*?<", r"\1<", core),
+], ids=["no part", "no element", "empty"])
+def test_made_at_is_none_when_the_file_has_no_time(change):
+    """openpyxl would give the current time, another one at every read."""
+    file = _with_core(_made(datetime(2026, 1, 5, 12)), change)
+    assert [read_export(file).made_at for _ in range(2)] == [None, None]
+
+
+@pytest.mark.parametrize(("logged", "expenditure", "partial"), [
+    (1399.0, 2000.0, True), (1400.0, 2000.0, False), (0.0, 2000.0, True), (100.0, None, False),
+])
+def test_is_partly_logged(logged, expenditure, partial):
+    assert is_partly_logged(logged, expenditure) is partial

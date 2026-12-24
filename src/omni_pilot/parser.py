@@ -11,7 +11,15 @@ from typing import TypedDict
 import openpyxl
 import yaml
 
-from omni_pilot.macrofactor import FOOD_LOG_SHEET, MacroFactorError, read_daily_expenditure, read_food_log
+from omni_pilot.macrofactor import (
+    FOOD_LOG_SHEET,
+    NEEDED_FOOD_COLUMNS,
+    MacroFactorError,
+    is_partly_logged,
+    read_daily_expenditure,
+    read_food_log,
+)
+from omni_pilot.macrofactor import PARTIAL_DAY_SHARE as PARTIAL_DAY_SHARE
 from omni_pilot.macrofactor import is_placeholder_weight as is_placeholder_weight
 
 logger = logging.getLogger(__name__)
@@ -44,17 +52,6 @@ class LastDayCheck(TypedDict):
     partial: bool
 
 
-# A last day logged under this share of its expenditure is taken as still in progress.
-# Full days in the exports so far reached at least 79%; the partly logged last
-# days 47% and 52% (a lunch-time export), which a cutoff of half let through.
-PARTIAL_DAY_SHARE = 0.7
-
-# "Food Log" columns the analysis can't do without. Any other missing column counts as empty.
-_NEEDED_COLUMNS = (
-    "Date", "Food Name", "Serving Qty", "Serving Weight (g)", "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)",
-)
-
-
 @contextmanager
 def _naming(xlsx_path: str) -> Iterator[None]:
     """Put the export's path in front of the reader's error message."""
@@ -82,7 +79,7 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
     """
     with _naming(xlsx_path):
         rows, missing = read_food_log(xlsx_path)
-        needed = [f'"{column}"' for column in missing if column in _NEEDED_COLUMNS]
+        needed = [f'"{column}"' for column in missing if column in NEEDED_FOOD_COLUMNS]
         if needed:
             columns = "column" if len(needed) == 1 else "columns"
             raise MacroFactorError(
@@ -146,7 +143,7 @@ def check_last_day(entries: list[FoodEntry], daily_expenditure: dict[str, float]
         date=last_day,
         logged_kcal=logged_kcal[last_day],
         expenditure_kcal=expenditure,
-        partial=expenditure is not None and logged_kcal[last_day] < PARTIAL_DAY_SHARE * expenditure,
+        partial=is_partly_logged(logged_kcal[last_day], expenditure),
     )
 
 
