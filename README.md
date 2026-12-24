@@ -249,7 +249,7 @@ The index can always be built again from the archive, with your AWS login:
 make rebuild-index
 ```
 
-It waits for the result, prints how many workouts and exports are in the index (`Health Index rebuilt: 3 workouts, 2 exports`) and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout starts the rebuild.
+It waits for the result, prints how many workouts and exports are in the index (`Health Index rebuilt: 3 workouts, 2 exports`) and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout or export starts the rebuild.
 
 The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone, a food or another value from a file.
 
