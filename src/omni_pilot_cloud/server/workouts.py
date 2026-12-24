@@ -180,6 +180,12 @@ def nearest_days(connection: sqlite3.Connection, day: str, kind: Kind | None) ->
     return earlier, later
 
 
+def first_and_last_day(connection: sqlite3.Connection) -> tuple[date, date]:
+    """The local days of the workouts. There has to be one."""
+    first, last = connection.execute("SELECT MIN(date), MAX(date) FROM watch_workouts").fetchone()
+    return date.fromisoformat(first), date.fromisoformat(last)
+
+
 def athlete_values(connection: sqlite3.Connection, column: Literal["athlete_vo2max", "athlete_resting_heart_rate"],
                    first: date, last: date) -> dict[date, float]:
     """By local day, the value of the workout that started last and has one."""

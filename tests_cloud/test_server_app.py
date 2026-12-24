@@ -195,9 +195,13 @@ def test_the_strength_tools_answer(app, store, tmp_path, version):
     assert is_error and text.startswith('No exercise is called "row". Closest: Test Row')
     is_error, text = ask(app, "get_exercise_history", {}, version)
     assert is_error and text.startswith("exercise: ")
+    is_error, text = ask(app, "get_training_summary", {}, version)
+    assert not is_error and "Mon 5 Jan 2026 (so far) | 0 " in text and "Strength training 1" in text
+    is_error, text = ask(app, "get_training_summary", {"group_by": "day"}, version)
+    assert is_error and text.startswith("group_by") and "week" in text and "month" in text
 
 
-def test_lists_eight_read_only_tools(app, version):
+def test_lists_nine_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
     tools = {tool["name"]: tool for tool in json.loads(answer["body"])["result"]["tools"]}
@@ -210,10 +214,12 @@ def test_lists_eight_read_only_tools(app, version):
         "get_fitness_trend": ["metrics", "start_date", "end_date", "group_by"],
         "get_strength_progress": ["start_date", "end_date"],
         "get_exercise_history": ["exercise", "start_date", "end_date"],
+        "get_training_summary": ["start_date", "end_date", "group_by"],
     }
     assert {name: tool["inputSchema"].get("required", []) for name, tool in tools.items()} == {
         "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"], "get_nutrition": [],
         "list_meals": [], "get_fitness_trend": [], "get_strength_progress": [], "get_exercise_history": ["exercise"],
+        "get_training_summary": [],
     }
     for tool in tools.values():
         assert tool["annotations"] == {

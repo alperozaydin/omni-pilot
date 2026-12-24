@@ -170,6 +170,18 @@ def _exercises(working: list[sqlite3.Row], names: dict[str, str]) -> tuple[Done,
     return tuple(Done(name, supersets[name], tuple(done)) for name, done in sets.items())
 
 
+def muscle_sets(connection: sqlite3.Connection, first: str, last: str) -> dict[str, dict[str, float]]:
+    """MacroFactor's Working Sets by date and muscle group. It gives them only per day, so they count for the days
+    that have a linked session."""
+    found: dict[str, dict[str, float]] = {}
+    for row in connection.execute(
+            "SELECT date, muscle_group, sets FROM muscle_group_daily WHERE sets IS NOT NULL AND date BETWEEN ? AND ? "
+            "AND date IN (SELECT date FROM strength_sessions JOIN workout_links USING (session_key)) "
+            "ORDER BY date, muscle_group", (first, last)):
+        found.setdefault(row["date"], {})[row["muscle_group"]] = row["sets"]
+    return found
+
+
 def exercise_names(connection: sqlite3.Connection) -> dict[str, str]:
     """For every name in the log, as plain_name() gives it: what the exercise is called today.
 

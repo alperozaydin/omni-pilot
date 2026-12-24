@@ -25,6 +25,7 @@ from omni_pilot_cloud.server.get_fitness_trend import TrendMetric
 from omni_pilot_cloud.server.get_fitness_trend import get_fitness_trend as trend_answer
 from omni_pilot_cloud.server.get_nutrition import get_nutrition as nutrition_answer
 from omni_pilot_cloud.server.get_strength_progress import get_strength_progress as progress_answer
+from omni_pilot_cloud.server.get_training_summary import get_training_summary as summary_answer
 from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
 from omni_pilot_cloud.server.get_workout_series import Metric
 from omni_pilot_cloud.server.get_workout_series import get_workout_series as series_answer
@@ -221,5 +222,20 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         start_date, end_date: days in the form 2026-01-05."""
         with index.open() as connection:
             return history_answer(connection, today_in_berlin(now()), exercise, start_date, end_date)
+
+    @server.offer
+    def get_training_summary(start_date: str | None = None, end_date: str | None = None,
+                             group_by: Literal["week", "month"] = "week") -> str:
+        """All training by week or month, from the oldest to the newest: the number of workouts, how many of each type
+        with their distance, active time, Zone 3+ Time, and the Working Sets per muscle group. For the single workouts,
+        use list_workouts.
+
+        Without parameters: this week and the 3 before it. Only start_date: from that day to today. Only end_date: the
+        same length up to that day.
+
+        start_date, end_date: days in the form 2026-01-05. The period is widened to whole weeks or months.
+        group_by: week (default, Monday to Sunday) or month, which without dates shows this month and the 5 before."""
+        with index.open() as connection:
+            return summary_answer(connection, today_in_berlin(now()), start_date, end_date, group_by)
 
     return server
