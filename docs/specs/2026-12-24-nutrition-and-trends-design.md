@@ -236,7 +236,7 @@ All data is made up. No test talks to AWS.
 - **Never in an answer:** calories burned, vitamins and minerals, coordinates.
 - **Never in a log:** food names, figures, unknown column names.
 - **Integration:** two quick shares, a newer export with empty cells and a strength-only export, from the upload to the answer over HTTP.
-- **Existing behaviour:** the app's tests pass unchanged. New ones: the three users of all exports skip a file with a renamed column and name it, and `analyze` still refuses it.
+- **Existing behaviour:** the app's tests pass unchanged, except the one that has `update-mapping` stop for a renamed column. New ones: the three users of all exports skip a file with a renamed column and name it, and `analyze` still refuses it.
 
 ### Live check
 
