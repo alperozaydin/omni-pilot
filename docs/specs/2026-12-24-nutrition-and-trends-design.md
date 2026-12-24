@@ -2,7 +2,7 @@
 
 **Document Version:** 1.0
 **Date:** 2026-12-24
-**Status:** Draft
+**Status:** Approved
 **Implements:** BAR-148 (part of BAR-144, the remote health MCP server)
 **Related:** BAR-130 (real files), BAR-135 (Health Index), BAR-136 (tools), BAR-145 (MacroFactor reader), BAR-146 (ingest), BAR-147 (MCP server)
 
