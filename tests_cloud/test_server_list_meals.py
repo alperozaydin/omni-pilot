@@ -30,7 +30,7 @@ Total |               |        | 900      | 55      | 30  | 102
 
 {PHOTOS}
 
-Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026."""
+Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, no strength sessions yet."""
 
 
 def test_the_sample_answer(tmp_path):
@@ -74,7 +74,7 @@ def test_days_without_food(tmp_path):
     answer = call(tmp_path, export, start_date=JAN[1], end_date=JAN[4])
     assert answer.startswith(f"{no_food}\n\n{no_entries}\n\n{no_data}\n\nSun 4 Jan 2026\nTime")
 
-    last = "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet."
+    last = "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet, no strength sessions yet."
     nearest = "Nearest days with meals: Sun 4 Jan 2026."
     for n, text in ((1, no_food), (2, no_entries), (3, no_data)):
         assert error(tmp_path, export, start_date=JAN[n]) == f"{text}\n{nearest}\n{last}"
@@ -90,7 +90,7 @@ def test_an_index_without_meals(tmp_path):
     assert error(tmp_path, sample_run()).startswith("There are no meals in the Health Index yet.\nData has arrived up")
     assert error(tmp_path, export_file([quick_day(JAN[1], 2000)]), start_date=JAN[1]) == (
         "There are no meals in the Health Index yet.\n"
-        "Data has arrived up to: nutrition Thu 1 Jan 2026, no workouts yet.")
+        "Data has arrived up to: nutrition Thu 1 Jan 2026, no workouts yet, no strength sessions yet.")
 
 
 def test_an_entry_is_one_row_whatever_its_name(tmp_path):

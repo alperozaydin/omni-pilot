@@ -184,4 +184,8 @@ def test_from_a_shared_export_to_the_answer(store, ssm, tmp_path, keep_running):
 
     share(store, STRENGTH_ONLY)
     assert nutrition() == after
-    assert answer("list_meals") == meals
+    before, now = meals.rpartition("\n\n"), answer("list_meals").rpartition("\n\n")
+    assert now[0] == before[0]
+    assert (before[2], now[2]) == (
+        "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet, no strength sessions yet.",
+        "Data has arrived up to: nutrition Sun 4 Jan 2026, strength sessions Mon 5 Jan 2026, no workouts yet.")

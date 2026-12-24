@@ -8,9 +8,11 @@ from omni_pilot_cloud.server.formats import (
     effort,
     kg,
     km,
+    load,
     month,
     one_line,
     pace,
+    signed,
     time_of_day,
     type_name,
     whole,
@@ -64,3 +66,14 @@ def test_type_names():
     assert type_name("running") == "Running"
     assert type_name("") == "Unknown type"
     assert len(type_name("x" * 200)) == 60
+
+
+@pytest.mark.parametrize(("value", "text"), [
+    (20, "20"), (22.5, "22.5"), (1.255, "1.26"), (100, "100"), (0, "0"), (22.499, "22.5"), (1234567.25, "1234567.25")])
+def test_load(value, text):
+    assert load(value) == text
+
+
+@pytest.mark.parametrize(("value", "text"), [(2.5, "+2.5"), (-2, "−2"), (0, "+0"), (-0.255, "−0.26")])
+def test_signed(value, text):
+    assert signed(value, load) == text

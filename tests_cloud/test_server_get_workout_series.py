@@ -93,7 +93,7 @@ From  | Avg HR | Pace     | Power | Cadence
 40:00 | 180    | 5:00 /km | 280 W | 170
 40:30 | 181    | 6:40 /km | 281 W | 160
 
-Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, no strength sessions yet."""
 
 PAUSE = [{"type": "pause", "t": 1200}, {"type": "resume", "t": 1260}]
 
@@ -144,7 +144,7 @@ def test_a_part_has_finer_rows(store, tmp_path):
         "Distance was recorded in stretches of up to 0:30, so the pace is an even spread over them.",
         "Steps were recorded in stretches of up to 0:30, so the cadence is an even spread over them.",
         "",
-        "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.",
+        "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, no strength sessions yet.",
     ]
 
 
@@ -169,7 +169,8 @@ def test_missing_metrics(store, tmp_path):
     assert "not recorded" not in plain
     with pytest.raises(ReadableError, match="none of the curves") as error:
         answer(store, tmp_path, heart_only, metrics=["power", "cadence"])
-    assert str(error.value).endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+    assert str(error.value).endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                                     "no strength sessions yet.")
     with pytest.raises(ReadableError, match="none of the curves"):
         answer(store, tmp_path, sample_run(series={}))
 
@@ -331,7 +332,7 @@ Running, Mon 5 Jan 2026, 07:00, ID TEST-1
 
 Nothing to show: the workout was paused during this part.
 
-Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, no strength sessions yet."""
 
 
 def test_a_part_shorter_than_a_second_says_so(store, tmp_path):
@@ -343,10 +344,12 @@ def test_an_unknown_id_and_a_missing_file(store, tmp_path):
     index = connect(tmp_path, sample_run())
     with pytest.raises(ReadableError, match="No workout has the ID NOPE") as error:
         get_workout_series(index, store, "NOPE")
-    assert str(error.value).endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+    assert str(error.value).endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                                     "no strength sessions yet.")
     with pytest.raises(ReadableError, match="archived file") as error:
         get_workout_series(index, store, "TEST-1")
-    assert str(error.value).endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+    assert str(error.value).endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                                     "no strength sessions yet.")
 
 
 def test_a_file_that_cannot_be_read_is_a_readable_error(store, tmp_path):

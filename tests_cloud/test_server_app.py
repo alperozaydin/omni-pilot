@@ -137,7 +137,8 @@ def test_answers_a_tool_call_once(app, version):
     [content] = result["content"]
     assert content["type"] == "text"
     assert content["text"].startswith("Running (2 steps), Mon 5 Jan 2026, 07:00 to 07:41\nID: TEST-1")
-    assert content["text"].endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+    assert content["text"].endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                                    "no strength sessions yet.")
 
 
 def test_every_tool_answers(app, store, version):

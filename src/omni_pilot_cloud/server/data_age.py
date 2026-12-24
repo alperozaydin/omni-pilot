@@ -13,20 +13,23 @@ class DataAge:
 
     workouts: str | None
     nutrition: str | None
+    strength: str | None  # the latest Strength Session in any export, linked or not
 
 
 def data_age(connection: sqlite3.Connection) -> DataAge:
-    """The day of the workout that started last, and the last day any export covers."""
+    """The day of the workout that started last, the last day any export covers and its latest Strength Session."""
     workout = connection.execute("SELECT date FROM watch_workouts ORDER BY start_utc DESC, workout_id DESC LIMIT 1")
     [nutrition] = connection.execute("SELECT MAX(date) FROM daily_nutrition_logs").fetchone()
-    return DataAge(next((row["date"] for row in workout), None), nutrition)
+    [strength] = connection.execute("SELECT MAX(date) FROM strength_sessions").fetchone()
+    return DataAge(next((row["date"] for row in workout), None), nutrition, strength)
 
 
 def data_age_line(age: DataAge) -> str:
-    if age.workouts and age.nutrition:
-        return f"Data has arrived up to: workouts {day(age.workouts)}, nutrition {day(age.nutrition)}."
-    if age.workouts:
-        return f"Data has arrived up to: workouts {day(age.workouts)}, no nutrition data yet."
-    if age.nutrition:
-        return f"Data has arrived up to: nutrition {day(age.nutrition)}, no workouts yet."
-    return "No data has arrived yet."
+    """What there is, then what there isn't."""
+    kinds = {"workouts": age.workouts, "nutrition": age.nutrition, "strength sessions": age.strength}
+    there = [f"{kind} {day(last)}" for kind, last in kinds.items() if last]
+    if not there:
+        return "No data has arrived yet."
+    names = {"nutrition": "nutrition data"}
+    missing = [f"no {names.get(kind, kind)} yet" for kind, last in kinds.items() if not last]
+    return f"Data has arrived up to: {', '.join(there + missing)}."

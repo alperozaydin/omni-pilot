@@ -44,7 +44,7 @@ Not in the averages of calories, macros and targets: Thu 1 Jan 2026 (no food log
 Steps leave out Sun 4 Jan 2026.
 No data: Mon 5 Jan 2026.
 
-Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026."""
+Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, no strength sessions yet."""
 
 
 def test_by_week(tmp_path):
@@ -62,7 +62,7 @@ Steps leave out Sun 4 Jan 2026.
 No data: Mon 5 Jan 2026.
 No data before Tue 30 Dec 2025.
 
-Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026."""
+Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, no strength sessions yet."""
 
 
 def test_by_month(tmp_path):
@@ -195,7 +195,7 @@ def test_no_data_in_the_period_names_the_nearest_days(tmp_path):
         with pytest.raises(ReadableError) as caught:
             call(tmp_path, export, **parameters)
         text, last = str(caught.value).split("\n")
-        assert last == "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet."
+        assert last == "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet, no strength sessions yet."
         return text
 
     assert error(start_date=JAN_2, end_date=JAN_3) == (
@@ -210,14 +210,15 @@ def test_no_data_in_the_period_names_the_nearest_days(tmp_path):
 
 def test_only_nutrition_in_the_index(tmp_path):
     assert call(tmp_path, sample_week()).endswith(
-        "\n\nData has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet.")
+        "\n\nData has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet, no strength sessions yet.")
 
 
 def test_no_nutrition_in_the_index(tmp_path):
     with pytest.raises(ReadableError) as error:
         call(tmp_path, sample_run())
     assert str(error.value) == ("There is no nutrition data in the Health Index yet.\n"
-                                "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+                                "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                                "no strength sessions yet.")
 
 
 def test_vitamins_and_fiber_are_never_shown(tmp_path):

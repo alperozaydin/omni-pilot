@@ -79,7 +79,8 @@ def test_pages_have_every_workout_once(tmp_path):
     assert len(ids(first)) == MAX_ROWS
     assert "12 more. For the rest, call again with start_date=2025-12-09, end_date=2026-01-05, type=Running, cursor=" \
         in first
-    assert first.endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+    assert first.endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                          "no strength sessions yet.")
 
     (tmp_path / "later").mkdir()
     second = call(connect(tmp_path / "later", *documents), **next_call(first))
@@ -135,7 +136,8 @@ def test_no_workouts_in_the_period(tmp_path):
     with pytest.raises(ReadableError) as error:
         call(connection, type="climbing")
     assert str(error.value) == ("No workout of the type Climbing from Tue 9 Dec 2025 to Mon 5 Jan 2026.\n"
-                                "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
+                                "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, "
+                                "no strength sessions yet.")
 
 
 def test_the_longest_page_fits(tmp_path):
@@ -161,7 +163,7 @@ Date           | Start | Type              | Duration | Avg HR | Zone 3+ | Effor
 Mon 5 Jan 2026 | 07:00 | Running (2 steps) | 40:00    | 150    | 21:30   | 7      | 7.00 km  | TEST-1
 Sun 4 Jan 2026 | 10:00 | Climbing          | –        | –      | –       | –      | –        | CLIMB
 
-Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, no strength sessions yet."""
 
 
 def test_effort_estimates_are_marked(tmp_path):
@@ -180,7 +182,7 @@ Sun 4 Jan 2026 | 07:00 | Underwater diving | 45:00    | 95     | 0:00    | –  
 
 {LITTLE_COVERED}
 
-Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet, no strength sessions yet."""
 
 
 @pytest.mark.parametrize("document", [

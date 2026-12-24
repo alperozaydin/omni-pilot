@@ -3,10 +3,10 @@ import pytest
 
 from omni_pilot_cloud.server.answer import MAX_CHARACTERS, Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import DataAge, data_age, data_age_line
-from tests_cloud.helpers import connect, export_file, quick_day, simple_document
+from tests_cloud.helpers import connect, export_file, quick_day, simple_document, strength_set
 
-AGE = DataAge("2026-01-05", None)
-LAST_LINE = "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."
+AGE = DataAge("2026-01-05", None, "2026-01-03")
+LAST_LINE = "Data has arrived up to: workouts Mon 5 Jan 2026, strength sessions Sat 3 Jan 2026, no nutrition data yet."
 
 
 def test_table():
@@ -88,14 +88,25 @@ def test_the_longest_table_is_cut_first():
     assert text.count("\ns") == 5 and "more rows" in text
 
 
+WORKOUTS, NUTRITION, STRENGTH = "2026-01-05", "2026-01-04", "2026-01-03"
+
+
 @pytest.mark.parametrize(("age", "line"), [
-    (DataAge("2026-01-05", "2026-01-04"),
-     "Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026."),
-    (DataAge("2026-01-05", None), "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."),
-    (DataAge(None, "2026-01-04"), "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet."),
-    (DataAge(None, None), "No data has arrived yet."),
+    (DataAge(WORKOUTS, NUTRITION, STRENGTH),
+     "workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, strength sessions Sat 3 Jan 2026."),
+    (DataAge(WORKOUTS, NUTRITION, None),
+     "workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, no strength sessions yet."),
+    (DataAge(WORKOUTS, None, STRENGTH),
+     "workouts Mon 5 Jan 2026, strength sessions Sat 3 Jan 2026, no nutrition data yet."),
+    (DataAge(None, NUTRITION, STRENGTH),
+     "nutrition Sun 4 Jan 2026, strength sessions Sat 3 Jan 2026, no workouts yet."),
+    (DataAge(WORKOUTS, None, None), "workouts Mon 5 Jan 2026, no nutrition data yet, no strength sessions yet."),
+    (DataAge(None, NUTRITION, None), "nutrition Sun 4 Jan 2026, no workouts yet, no strength sessions yet."),
+    (DataAge(None, None, STRENGTH), "strength sessions Sat 3 Jan 2026, no workouts yet, no nutrition data yet."),
+    (DataAge(None, None, None), None),
 ])
-def test_the_last_line_names_both_kinds(age, line):
+def test_the_last_line_names_every_kind(age, line):
+    line = "No data has arrived yet." if line is None else f"Data has arrived up to: {line}"
     assert data_age_line(age) == line
     assert write([], age) == line
     assert write([Section("A", ["Text"])], age) == f"Text\n\n{line}"
@@ -105,9 +116,10 @@ def test_how_current_the_data_is(tmp_path):
     """The workout that started last can have an earlier local day. The nutrition day is the last one any export has."""
     late = simple_document("LATE", start="2026-01-04T23:00:00-10:00")
     early = simple_document("EARLY", start="2026-01-05T01:00:00+01:00")
-    export = export_file([quick_day("2026-01-03", 2000), quick_day("2026-01-06")])
-    assert data_age(connect(tmp_path, late, early, export)) == DataAge("2026-01-04", "2026-01-06")
-    assert data_age(connect(tmp_path)) == DataAge(None, None)
+    export = export_file([quick_day("2026-01-03", 2000), quick_day("2026-01-06")],
+                         sessions=[strength_set("2026-01-02"), strength_set("2026-01-01")])
+    assert data_age(connect(tmp_path, late, early, export)) == DataAge("2026-01-04", "2026-01-06", "2026-01-02")
+    assert data_age(connect(tmp_path)) == DataAge(None, None, None)
 
 
 def test_the_notes_of_another_tool():
