@@ -74,6 +74,12 @@ def time_of_day(iso_time: str) -> str:
     return datetime.fromisoformat(iso_time).strftime("%H:%M")
 
 
+def one_line(text: str, longest: int = 100) -> str:
+    """A text from a file for one cell of a table: without line breaks and `|`, and not too long."""
+    joined = " ".join(text.replace("|", " ").split())
+    return joined if len(joined) <= longest else joined[: longest - 1] + "…"
+
+
 def effort(score: float | None, is_estimate: bool = False) -> str | None:
     """`7` or `5.5`, and `6 (est.)` for Apple's estimate."""
     if score is None:

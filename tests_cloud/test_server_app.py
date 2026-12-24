@@ -159,6 +159,14 @@ def test_get_nutrition_answers(app, store, tmp_path, version):
     assert is_error and text.startswith("group_by") and all(name in text for name in ("day", "week", "month"))
 
 
+def test_list_meals_answers(app, store, tmp_path, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), sample_week()))
+    is_error, text = ask(app, "list_meals", {}, version)
+    assert not is_error and text.startswith("Sun 4 Jan 2026, partly logged\n") and "Test Lasagne" in text
+    is_error, text = ask(app, "list_meals", {"start_date": "2026-01-01"}, version)
+    assert is_error and text.startswith("Thu 1 Jan 2026: no food logged\n")
+
+
 def test_lists_three_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
@@ -168,9 +176,11 @@ def test_lists_three_read_only_tools(app, version):
         "list_workouts": ["start_date", "end_date", "type", "cursor"],
         "get_workout_series": ["workout_id", "metrics", "start_minute", "end_minute"],
         "get_nutrition": ["start_date", "end_date", "group_by"],
+        "list_meals": ["start_date", "end_date"],
     }
     assert {name: tool["inputSchema"].get("required", []) for name, tool in tools.items()} == {
         "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"], "get_nutrition": [],
+        "list_meals": [],
     }
     for tool in tools.values():
         assert tool["annotations"] == {

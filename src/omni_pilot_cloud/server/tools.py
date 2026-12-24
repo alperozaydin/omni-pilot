@@ -25,6 +25,7 @@ from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
 from omni_pilot_cloud.server.get_workout_series import Metric
 from omni_pilot_cloud.server.get_workout_series import get_workout_series as series_answer
 from omni_pilot_cloud.server.index_copy import IndexCopy
+from omni_pilot_cloud.server.list_meals import list_meals as meals_answer
 from omni_pilot_cloud.server.list_workouts import list_workouts as list_answer
 from omni_pilot_cloud.server.periods import GroupBy, today_in_berlin
 from omni_pilot_cloud.store import Store
@@ -156,5 +157,17 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         dates it is this week and the 3 before it; by month, this month and the 5 before it."""
         with index.open() as connection:
             return nutrition_answer(connection, today_in_berlin(now()), start_date, end_date, group_by)
+
+    @server.offer
+    def list_meals(start_date: str | None = None, end_date: str | None = None) -> str:
+        """Everything eaten on a day, or on each day of a period of up to 7 days: time, food, amount, calories, protein,
+        fat and carbs of every entry, and the day's total. For totals over more days, use get_nutrition.
+
+        Without parameters: the latest day with food. Only one of the two dates: that one day. Both days belong to the
+        period.
+
+        start_date, end_date: days in the form 2026-01-05."""
+        with index.open() as connection:
+            return meals_answer(connection, start_date, end_date)
 
     return server

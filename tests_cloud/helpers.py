@@ -282,7 +282,7 @@ def quick_day(day: str, kcal: object = None, **cells: object) -> dict:
     return {"Date": datetime.fromisoformat(day), "Calories (kcal)": kcal, **named}
 
 
-def food(day: str | None, name: str | None = "Test Porridge", kcal: object = 300, *, time: str = "08:00",
+def food(day: str | None, name: str | None = "Test Porridge", kcal: object = 300, *, time: str | None = "08:00",
          grams: float | None = 250, **cells: object) -> dict:
     """A row of "Food Log": one serving of `grams`. With 100 g and more macros than that, it is a photo meal."""
     named = {_FOOD_CELLS.get(cell, cell): value for cell, value in cells.items()}

@@ -8,6 +8,7 @@ from omni_pilot_cloud.server.formats import (
     kg,
     km,
     month,
+    one_line,
     pace,
     time_of_day,
     type_name,
@@ -47,6 +48,14 @@ def test_halves_round_up():
 def test_day_names_are_english_whatever_the_locale():
     assert day("2026-03-01") == "Sun 1 Mar 2026"
     assert day("2025-12-09") == "Tue 9 Dec 2025"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("Test Soup", "Test Soup"), ("Test\nSoup | hot", "Test Soup hot"), (" a \r\n\t b\u2028c||d ", "a b c d"),
+    ("x" * 100, "x" * 100), ("x" * 101, "x" * 99 + "…"), ("|", ""),
+])
+def test_one_line(text, expected):
+    assert one_line(text) == expected
 
 
 def test_type_names():

@@ -55,12 +55,30 @@ def first_and_last_day(connection: sqlite3.Connection) -> tuple[date, date] | No
     return None if first is None else (date.fromisoformat(first), date.fromisoformat(last))
 
 
-def nearest_days(connection: sqlite3.Connection, first: date, last: date) -> tuple[str | None, str | None]:
-    """The last day with data before the period, and the first one after it."""
+def nearest_days(connection: sqlite3.Connection, first: date, last: date,
+                 with_meals: bool = False) -> tuple[str | None, str | None]:
+    """The last day with data (or with meals) before the period, and the first one after it."""
+    table = "food_log_days" if with_meals else "daily_nutrition_logs"
     earlier, later = connection.execute(
-        "SELECT MAX(date) FILTER (WHERE date < ?), MIN(date) FILTER (WHERE date > ?) FROM daily_nutrition_logs",
+        f"SELECT MAX(date) FILTER (WHERE date < ?), MIN(date) FILTER (WHERE date > ?) FROM {table}",
         (first.isoformat(), last.isoformat())).fetchone()
     return earlier, later
+
+
+def meals_between(connection: sqlite3.Connection, first: date, last: date) -> dict[date, list[sqlite3.Row]]:
+    """The entries of each day that has any, by time and then in the order of the file. Without a time: at the end."""
+    rows = connection.execute(
+        "SELECT * FROM food_log_entries WHERE date BETWEEN ? AND ? ORDER BY date, time IS NULL, time, position",
+        (first.isoformat(), last.isoformat()))
+    found: dict[date, list[sqlite3.Row]] = {}
+    for row in rows:
+        found.setdefault(date.fromisoformat(row["date"]), []).append(row)
+    return found
+
+
+def last_day_with_meals(connection: sqlite3.Connection) -> date | None:
+    [last] = connection.execute("SELECT MAX(date) FROM food_log_days").fetchone()
+    return None if last is None else date.fromisoformat(last)
 
 
 def average(values: Iterable[float | None]) -> float | None:
