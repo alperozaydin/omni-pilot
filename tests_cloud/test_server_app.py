@@ -514,8 +514,8 @@ def test_logs_hold_nothing_private(app, store, tmp_path, log_of_everything, monk
     lines = log_of_everything()
     assert len(lines) == 20
     written = json.dumps(lines).upper()
-    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT",
-                    "JAN", "2000", "77.7"):
+    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT", "JAN",
+                    "2000", "77.7"):
         assert private not in written
 
 
