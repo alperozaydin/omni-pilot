@@ -16,6 +16,7 @@ from omni_pilot.parser import (
     is_placeholder_weight,
     parse_daily_expenditure,
     parse_food_log,
+    parse_food_logs,
 )
 from tests.helpers import (
     FOOD_LOG_HEADERS,
@@ -340,3 +341,28 @@ def test_a_food_log_with_an_empty_header_row_stops_the_run(tmp_path):
     path = write_workbook(tmp_path / "e.xlsx", {"Food Log": [[None], FOOD_LOG_HEADERS, food_row("Test Porridge")]})
     with pytest.raises(MacroFactorError, match='the Food Log sheet has no columns "Date", "Food Name"'):
         parse_food_log(path)
+
+
+def test_parse_food_logs_skips_an_export_with_a_renamed_column(tmp_path, capsys):
+    first = write_food_log(tmp_path / "a.xlsx", [food_row("Test Porridge")])
+    renamed = write_food_log(tmp_path / "b.xlsx", [food_row("Test Lasagne")],
+                             headers=["Eiweiß (g)" if h == "Protein (g)" else h for h in FOOD_LOG_HEADERS])
+    last = write_food_log(tmp_path / "c.xlsx", [food_row("Test Soup")])
+
+    logs = parse_food_logs([first, renamed, last])
+
+    assert [[entry["food_name"] for entry in log] for log in logs] == [["Test Porridge"], ["Test Soup"]]
+    captured = capsys.readouterr()
+    assert captured.err == (
+        f'Skipped {renamed}: the Food Log sheet has no column "Protein (g)" (renamed by MacroFactor?)\n'
+    )
+    assert captured.out == ""
+
+
+def test_parse_food_logs_stops_for_a_broken_cell(tmp_path):
+    good = write_food_log(tmp_path / "a.xlsx", [food_row("Test Porridge")])
+    broken = write_workbook(tmp_path / "b.xlsx", {
+        "Food Log": sheet(FOOD_LOG_HEADERS, {"Food Name": "Test Soup", "Serving Qty": "x"}),
+    })
+    with pytest.raises(MacroFactorError, match='"Serving Qty" is not a number'):
+        parse_food_logs([good, broken])

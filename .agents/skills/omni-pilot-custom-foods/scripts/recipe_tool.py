@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import glob
-import logging
 import os
 import sys
 
@@ -58,7 +57,7 @@ from omni_pilot.matcher import (
     logged_macros_for_matching,
     macro_distance,
 )
-from omni_pilot.parser import parse_food_log
+from omni_pilot.parser import parse_food_logs
 
 # Retinol is stored only for vitamin A's upper limit: it is no reference nutrient and takes
 # no part in coverage, so it is not counted or listed as missing.
@@ -156,18 +155,13 @@ def _logged(settings: dict, extra: list[str]) -> Logged:
     entries = []
     seen: set[tuple] = set()
     newest: dict[str, tuple[str, list]] = {}  # food → (its newest export's last date, its entries there)
-    logging.disable(logging.WARNING)  # the parser warns about every "Quick Add" row
-    try:
-        for path in _export_paths(settings, extra):
-            file_entries = parse_food_log(path)
-            entries += [e for e in file_entries if tuple(e.values()) not in seen]
-            seen |= {tuple(e.values()) for e in file_entries}
-            last_date = max((e["date"] for e in file_entries), default="")
-            for name in {e["food_name"] for e in file_entries}:
-                if last_date >= newest.get(name, ("", []))[0]:
-                    newest[name] = (last_date, [e for e in file_entries if e["food_name"] == name])
-    finally:
-        logging.disable(logging.NOTSET)
+    for file_entries in parse_food_logs(_export_paths(settings, extra)):
+        entries += [e for e in file_entries if tuple(e.values()) not in seen]
+        seen |= {tuple(e.values()) for e in file_entries}
+        last_date = max((e["date"] for e in file_entries), default="")
+        for name in {e["food_name"] for e in file_entries}:
+            if last_date >= newest.get(name, ("", []))[0]:
+                newest[name] = (last_date, [e for e in file_entries if e["food_name"] == name])
     grams: dict[str, float] = {}
     placeholders: dict[str, int] = {}
     for entry in entries:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -43,6 +44,10 @@ class FoodEntry(TypedDict):
     weight_is_placeholder: bool
 
 
+class MissingColumnsError(MacroFactorError):
+    """The Food Log lacks a column the analysis needs, most likely because MacroFactor renamed it."""
+
+
 class LastDayCheck(TypedDict):
     date: str
     logged_kcal: float
@@ -58,7 +63,7 @@ def _naming(xlsx_path: str) -> Iterator[None]:
     try:
         yield
     except MacroFactorError as e:
-        raise MacroFactorError(f"{xlsx_path}: {e}") from e
+        raise type(e)(f"{xlsx_path}: {e}") from e
 
 
 def has_food_log(xlsx_path: str) -> bool:
@@ -75,14 +80,14 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
 
     Returns a list of FoodEntry dicts. Skips rows with no food name.
     An export without the sheet (strength data only) gives an empty list.
-    Raises MacroFactorError when a column the analysis needs is missing.
+    Raises MissingColumnsError when a column the analysis needs is missing.
     """
     with _naming(xlsx_path):
         rows, missing = read_food_log(xlsx_path)
         needed = [f'"{column}"' for column in missing if column in NEEDED_FOOD_COLUMNS]
         if needed:
             columns = "column" if len(needed) == 1 else "columns"
-            raise MacroFactorError(
+            raise MissingColumnsError(
                 f"the {FOOD_LOG_SHEET} sheet has no {columns} {', '.join(needed)} (renamed by MacroFactor?)"
             )
 
@@ -110,6 +115,25 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
             weight_is_placeholder=row["weight_is_placeholder"],
         ))
     return entries
+
+
+def parse_food_logs(paths: Iterable[str]) -> list[list[FoodEntry]]:
+    """Parse several exports, one list of entries per export.
+
+    An export that lacks a needed column is skipped and named on stderr: the phone uploads
+    exports that `analyze` never saw, and one of them must not stop everything that reads all of them.
+    """
+    logs = []
+    logging.disable(logging.WARNING)  # parse_food_log warns about every "Quick Add" row
+    try:
+        for path in paths:
+            try:
+                logs.append(parse_food_log(path))
+            except MissingColumnsError as e:
+                print(f"Skipped {e}", file=sys.stderr)
+    finally:
+        logging.disable(logging.NOTSET)
+    return logs
 
 
 def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:
@@ -154,14 +178,7 @@ def extract_unique_foods(entries: list[FoodEntry]) -> list[str]:
 
 def food_names_in_exports(paths: Iterable[str]) -> set[str]:
     """The unique food names logged in any of the given MacroFactor exports."""
-    names: set[str] = set()
-    logging.disable(logging.WARNING)  # the parser warns about every "Quick Add" row
-    try:
-        for path in paths:
-            names.update(extract_unique_foods(parse_food_log(path)))
-    finally:
-        logging.disable(logging.NOTSET)
-    return names
+    return {entry["food_name"] for log in parse_food_logs(paths) for entry in log}
 
 
 def generate_food_mappings(
