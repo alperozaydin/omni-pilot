@@ -286,6 +286,15 @@ Only after the user has approved the diff and the deploy:
 
 Until BAR-151, "last workout" means the newest file someone copied. The last line of each answer shows that.
 
+**Results (24 Dec 2026):**
+
+- **First answer after a pause:** 2.6 s from the client's first request to the finished answer, with a cold start of 1.4 s in it. The slowest single request took 1.8 s at the gateway. Later tool calls take about 0.1 s.
+- **Clients:** questions were answered in the Claude app, on the Watch (which speaks `2025-11-25`) and in Claude Code, where the connector appeared by itself. Antigravity connects and lists all three tools.
+- **Figures:** an easy run and an interval run matched the Fitness app.
+- **Real files:** all ten were indexed, each in under a second.
+- **Logs:** no token, health data or parameter in either log.
+- **Found and fixed:** the watch often records a pause right before the end, which the curve named as a pause without a length.
+
 ## 13. Documentation
 
 - **README:** setup of the connector without the address: where it goes, paste only the token without "Bearer", how to set "Always allow", how to replace a token.
