@@ -35,8 +35,8 @@ from omni_pilot_cloud.store import Store
 CRASHED = "Something went wrong on the server."
 INSTRUCTIONS = """\
 The user's workouts recorded by Apple Watch (heart rate, heart rate zones, pace, power, splits, interval steps, \
-VO₂max) and nutrition logged in MacroFactor (calories, protein, fat, carbs, targets, expenditure, body weight, steps, \
-meals). Read-only.
+VO₂max) and nutrition logged in MacroFactor (calories, protein, fat, carbs, targets, expenditure, body weight, \
+steps, meals). Read-only.
 Answers hold figures without a verdict on them.
 Heart rate zones are numbered 1 to 5, as in the Fitness app. Zone 3+ Time is the time in zone 3 and above.
 Durations are min:s or h:min:s. Dates and times of day are the workout's own local time.
