@@ -20,9 +20,11 @@ from pydantic import ValidationError
 
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_exercise_history import get_exercise_history as history_answer
 from omni_pilot_cloud.server.get_fitness_trend import TrendMetric
 from omni_pilot_cloud.server.get_fitness_trend import get_fitness_trend as trend_answer
 from omni_pilot_cloud.server.get_nutrition import get_nutrition as nutrition_answer
+from omni_pilot_cloud.server.get_strength_progress import get_strength_progress as progress_answer
 from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
 from omni_pilot_cloud.server.get_workout_series import Metric
 from omni_pilot_cloud.server.get_workout_series import get_workout_series as series_answer
@@ -191,5 +193,33 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         group_by: week (default, Monday to Sunday) or month, which without dates shows the last 6 months."""
         with index.open() as connection:
             return trend_answer(connection, today_in_berlin(now()), metrics, start_date, end_date, group_by)
+
+    @server.offer
+    def get_strength_progress(start_date: str | None = None, end_date: str | None = None) -> str:
+        """Whether the user gets stronger: every exercise of a period in one line, with its best set of the first 4
+        weeks, its best set of the last 4 weeks, the change between them and the day it was last done. For single
+        sessions of an exercise, use get_exercise_history.
+
+        Without parameters: the 13 weeks up to the last strength workout with sets. Only start_date: from that day to
+        the last one. Only end_date: the 13 weeks up to that day. Both days belong to the period. Under 8 weeks there
+        is only the best set of the period, without a change.
+
+        start_date, end_date: days in the form 2026-01-05."""
+        with index.open() as connection:
+            return progress_answer(connection, today_in_berlin(now()), start_date, end_date)
+
+    @server.offer
+    def get_exercise_history(exercise: str, start_date: str | None = None, end_date: str | None = None) -> str:
+        """One strength exercise session by session, from the oldest to the newest: all its sets with load, reps and
+        RIR, the best set and the estimated one-rep max.
+
+        Only exercise: the 26 weeks up to the last time it was done. Only start_date besides it: from that day to the
+        last time. Only end_date: the 26 weeks up to that day. Both days belong to the period.
+
+        exercise: required, its full name as other answers show it. Case, spaces and punctuation don't matter. Any other
+        name gives the closest ones instead of figures.
+        start_date, end_date: days in the form 2026-01-05."""
+        with index.open() as connection:
+            return history_answer(connection, today_in_berlin(now()), exercise, start_date, end_date)
 
     return server

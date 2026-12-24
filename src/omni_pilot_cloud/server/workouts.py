@@ -14,7 +14,7 @@ from typing import Literal, Protocol
 
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.data_age import DataAge, data_age
-from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, type_name
+from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, letters, type_name
 from omni_pilot_cloud.workout_links import STRENGTH_TYPES
 
 
@@ -125,19 +125,15 @@ def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
     """The types in the index that `text` names. There is at least one workout of the kind it returns."""
     in_index = [row["activity_type"] for row in connection.execute(
         "SELECT DISTINCT activity_type FROM watch_workouts ORDER BY activity_type")]
-    wanted = _plain(text)
-    if wanted in ("strength", _plain(STRENGTH.label)) and not set(STRENGTH.raw).isdisjoint(in_index):
+    wanted = letters(text)
+    if wanted in ("strength", letters(STRENGTH.label)) and not set(STRENGTH.raw).isdisjoint(in_index):
         return STRENGTH
-    raw = tuple(name for name in in_index if _plain(type_name(name)) == wanted)
+    raw = tuple(name for name in in_index if letters(type_name(name)) == wanted)
     if raw:
         return Kind(type_name(raw[0]), raw)
     names = ", ".join(sorted({type_name(name) for name in in_index}))
     raise ReadableError(f"No workout has the type {text[:MAX_TYPE_NAME]}. Types in the Health Index: {names}.",
                         age=data_age(connection))
-
-
-def _plain(text: str) -> str:
-    return "".join(letter for letter in text.casefold() if letter.isalnum())
 
 
 def kind_of(summary: Summary) -> Kind:

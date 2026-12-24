@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
@@ -317,6 +318,13 @@ def lift(workout_id: str, start: str = "2026-01-05T09:00:00+01:00", seconds: flo
         **workout,
     }
     return {**simple_document(workout_id, start=start, **figures), "zones": heart_rate_zones(600, 1500, 700, 200, 0)}
+
+
+def trainings(days: dict[str, list[tuple]], watched: Callable[[str], bool] = lambda day: True) -> list[dict | bytes]:
+    """One Strength Session per day with its sets as (exercise, load, reps, RIR), and the workout "ON-<day>" that
+    recorded it, unless `watched` says no."""
+    rows = [strength_set(day, *one) for day, sets in days.items() for one in sets]
+    return [*(lift(f"ON-{day}", f"{day}T09:00:00+01:00") for day in days if watched(day)), export_file(sessions=rows)]
 
 
 def export_file(days=(), foods=(), sessions=(), *, made: str | None = "2026-01-05T12:00:00",

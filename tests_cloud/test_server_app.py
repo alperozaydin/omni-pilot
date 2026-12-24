@@ -32,6 +32,7 @@ from tests_cloud.helpers import (
     sample_past,
     sample_run,
     sample_week,
+    trainings,
 )
 
 HOST = "mcp.example.com"
@@ -183,7 +184,20 @@ def test_get_fitness_trend_answers(app, store, tmp_path, version):
         assert all(name in text for name in (("vo2max", "trend_weight") if "metrics" in wrong else ("week", "month")))
 
 
-def test_lists_six_read_only_tools(app, version):
+def test_the_strength_tools_answer(app, store, tmp_path, version):
+    documents = trainings({"2025-11-01": [("Test Row", 20, 10, 2)], "2026-01-04": [("Test Row", 22.5, 9, 2)]})
+    store.put(INDEX_KEY, index_file_of(tmp_path, *documents))
+    is_error, text = ask(app, "get_strength_progress", {}, version)
+    assert not is_error and "+2.5 kg, −1 rep, e1RM +2.8 kg (+10%)" in text
+    is_error, text = ask(app, "get_exercise_history", {"exercise": "test row", "start_date": "2026-01-01"}, version)
+    assert not is_error and text.startswith("Test Row, 1 session on Sun 4 Jan 2026.")
+    is_error, text = ask(app, "get_exercise_history", {"exercise": "row"}, version)
+    assert is_error and text.startswith('No exercise is called "row". Closest: Test Row')
+    is_error, text = ask(app, "get_exercise_history", {}, version)
+    assert is_error and text.startswith("exercise: ")
+
+
+def test_lists_eight_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
     tools = {tool["name"]: tool for tool in json.loads(answer["body"])["result"]["tools"]}
@@ -194,10 +208,12 @@ def test_lists_six_read_only_tools(app, version):
         "get_nutrition": ["start_date", "end_date", "group_by"],
         "list_meals": ["start_date", "end_date"],
         "get_fitness_trend": ["metrics", "start_date", "end_date", "group_by"],
+        "get_strength_progress": ["start_date", "end_date"],
+        "get_exercise_history": ["exercise", "start_date", "end_date"],
     }
     assert {name: tool["inputSchema"].get("required", []) for name, tool in tools.items()} == {
         "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"], "get_nutrition": [],
-        "list_meals": [], "get_fitness_trend": [],
+        "list_meals": [], "get_fitness_trend": [], "get_strength_progress": [], "get_exercise_history": ["exercise"],
     }
     for tool in tools.values():
         assert tool["annotations"] == {

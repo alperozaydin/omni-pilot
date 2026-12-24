@@ -92,6 +92,11 @@ def time_of_day(iso_time: str) -> str:
     return datetime.fromisoformat(iso_time).strftime("%H:%M")
 
 
+def letters(text: str) -> str:
+    """A name without case, spaces and punctuation, to find what someone typed."""
+    return "".join(letter for letter in text.casefold() if letter.isalnum())
+
+
 def one_line(text: str, longest: int = 100) -> str:
     """A text from a file for one cell of a table: without line breaks and `|`, and not too long."""
     joined = " ".join(text.replace("|", " ").split())

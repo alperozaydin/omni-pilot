@@ -11,15 +11,17 @@ from dataclasses import dataclass
 from datetime import date
 
 from omni_pilot_cloud.health_index import plain_name
-from omni_pilot_cloud.server.answer import GAP
-from omni_pilot_cloud.server.formats import decimal, load, one_line, signed, whole
-from omni_pilot_cloud.server.periods import day_ranges
+from omni_pilot_cloud.server.answer import GAP, ReadableError
+from omni_pilot_cloud.server.data_age import data_age
+from omni_pilot_cloud.server.formats import day, decimal, load, one_line, signed, whole
+from omni_pilot_cloud.server.periods import day_ranges, period
 
 SAME_WORKOUT = 0.5  # share of all their exercises that two workouts have in common
 
 _WARM_UP = "Warm-Up Set"
 _LOAD_ON_TOP = "weighted"  # names that begin so have load on top of body weight
 _MOST_REPS = 12  # with RIR, for an e1RM
+_LACKS_SOMETHING = "no set has all it needs"
 
 
 @dataclass(frozen=True)
@@ -50,15 +52,25 @@ class Session:
 
 
 def linked_sessions(connection: sqlite3.Connection) -> dict[str, list[Session]]:
-    """The sessions that count, by workout ID, in the order of the day."""
+    """The sessions that count, by workout ID: the workouts by their start, the sessions of each in the day's order."""
     found: dict[str, list[Session]] = {}
     by_key = {session.key: session for session in _sessions(
         connection, "session_key IN (SELECT session_key FROM workout_links)")}
-    links = connection.execute("SELECT workout_id, session_key FROM workout_links JOIN strength_sessions "
-                               "USING (session_key) ORDER BY date, position, session_key")
+    links = connection.execute(
+        "SELECT workout_id, session_key FROM workout_links JOIN watch_workouts USING (workout_id) "
+        "JOIN strength_sessions USING (session_key) ORDER BY start_utc, workout_id, position, session_key")
     for link in links:
         found.setdefault(link["workout_id"], []).append(by_key[link["session_key"]])
     return found
+
+
+def counted_sessions(connection: sqlite3.Connection) -> list[tuple[str, Session]]:
+    """Every session that counts, once, oldest first, with the ID of the (first) workout that recorded it."""
+    found: dict[str, tuple[str, Session]] = {}
+    for workout_id, sessions in linked_sessions(connection).items():
+        for session in sessions:
+            found.setdefault(session.key, (workout_id, session))
+    return list(found.values())
 
 
 def session_name(session: Session) -> str:
@@ -83,8 +95,54 @@ def left_out_note(connection: sqlite3.Connection, first: str, last: str) -> str 
     return f"{len(left_out)} sessions in MacroFactor have no linked Watch Workout and don't count here: {days}."
 
 
+def linked_period(days: list[date], start: str | None, end: str | None, today: date,
+                  length: int) -> tuple[date, date] | None:
+    """The first and the last of `days` inside the asked period, None when there is none. `days` are in order.
+
+    Exports arrive days or weeks apart. Up to today, the last weeks of a period would often be half empty.
+    """
+    first, last = _asked_period(days, start, end, today, length)
+    inside = [one for one in days if first <= one <= last]
+    return (inside[0], inside[-1]) if inside else None
+
+
+def _asked_period(days: list[date], start: str | None, end: str | None, today: date, length: int) -> tuple[date, date]:
+    """Without an end: up to the last of `days`. Without a start: `length` days."""
+    return period(start, end, days[-1] if start is None else max(today, days[-1]), length)
+
+
+def notes_of_period(connection: sqlite3.Connection, days: list[date], start: str | None, end: str | None, today: date,
+                    length: int) -> list[str]:
+    """The line about the sessions that don't count, for the period as it was asked for.
+
+    Without an end it also names those after the last linked session: their workouts may still arrive.
+    """
+    first, last = _asked_period(days, start, end, today, length)
+    note = left_out_note(connection, first.isoformat(), (date.max if end is None else last).isoformat())
+    return [] if note is None else [note]
+
+
+def nothing_linked(connection: sqlite3.Connection) -> ReadableError:
+    """For an index without any session that counts."""
+    note = left_out_note(connection, date.min.isoformat(), date.max.isoformat())
+    text = "There are no strength workouts with sets in the Health Index yet."
+    return ReadableError("\n".join(filter(None, (text, note))), age=data_age(connection))
+
+
+def nothing_in_period(connection: sqlite3.Connection, what: str, days: list[date], start: str | None, end: str | None,
+                      today: date, length: int) -> ReadableError:
+    """For a period without any of `days`."""
+    first, last = _asked_period(days, start, end, today, length)
+    nearest = [max((one for one in days if one < first), default=None),
+               min((one for one in days if one > last), default=None)]
+    named = " and ".join(day(one.isoformat()) for one in nearest if one)
+    text = f"No {what} from {day(first.isoformat())} to {day(last.isoformat())}. Nearest days with one: {named}."
+    notes = notes_of_period(connection, days, start, end, today, length)
+    return ReadableError("\n".join([text, *notes]), age=data_age(connection))
+
+
 def _sessions(connection: sqlite3.Connection, condition: str, values: tuple[str, ...] = ()) -> list[Session]:
-    names = _current_names(connection)
+    names = exercise_names(connection)
     sets: dict[str, list[sqlite3.Row]] = {}
     for row in connection.execute(
             "SELECT session_key, exercise, superset, set_type, weight_kg, reps, rir "
@@ -112,7 +170,7 @@ def _exercises(working: list[sqlite3.Row], names: dict[str, str]) -> tuple[Done,
     return tuple(Done(name, supersets[name], tuple(done)) for name, done in sets.items())
 
 
-def _current_names(connection: sqlite3.Connection) -> dict[str, str]:
+def exercise_names(connection: sqlite3.Connection) -> dict[str, str]:
     """For every name in the log, as plain_name() gives it: what the exercise is called today.
 
     That is the name in the alias file, else the logged one in its latest spelling.
@@ -127,10 +185,36 @@ def _current_names(connection: sqlite3.Connection) -> dict[str, str]:
 
 def e1rm(exercise: str, one: Set) -> float | None:
     """The estimated one-rep max in kg. None when the set lacks something for it or the estimate would be too rough."""
-    if one.load is None or one.reps is None or one.rir is None or plain_name(exercise).startswith(_LOAD_ON_TOP):
+    return None if _why_no_e1rm(exercise, one) else one.load * (1 + (one.reps + one.rir) / 30)
+
+
+def logged_names(connection: sqlite3.Connection, exercise: str) -> list[str]:
+    """The other names under which the log has this exercise."""
+    names = exercise_names(connection)
+    logged = connection.execute("SELECT exercise FROM strength_sets JOIN strength_sessions USING (session_key) "
+                                "GROUP BY exercise ORDER BY MAX(date), exercise")
+    others = {plain_name(row["exercise"]): row["exercise"] for row in logged
+              if names[plain_name(row["exercise"])] == exercise}
+    others.pop(plain_name(exercise), None)
+    return sorted(others.values())
+
+
+def _why_no_e1rm(exercise: str, one: Set) -> str | None:
+    if one.load is None:
+        return "done without load"
+    if plain_name(exercise).startswith(_LOAD_ON_TOP):
+        return "the load is added to body weight"
+    if one.reps is None or one.rir is None:
+        return _LACKS_SOMETHING
+    return f"every set has more than {_MOST_REPS} reps including RIR" if one.reps + one.rir > _MOST_REPS else None
+
+
+def no_e1rm_note(exercise: str, sets: Iterable[Set]) -> str | None:
+    """The line that says why none of the sets has an e1RM. None when one has."""
+    reasons = {_why_no_e1rm(exercise, one) for one in sets}
+    if None in reasons:
         return None
-    reps = one.reps + one.rir
-    return one.load * (1 + reps / 30) if reps <= _MOST_REPS else None
+    return f"No e1RM: {reasons.pop() if len(reasons) == 1 else _LACKS_SOMETHING}."
 
 
 def best_set(exercise: str, sets: Iterable[Set]) -> Set:
