@@ -23,8 +23,11 @@ from omni_pilot_cloud.server.login import Tokens, fingerprint
 from tests_cloud.helpers import (
     archive,
     call,
+    export_file,
+    food,
     gateway_event,
     index_file_of,
+    quick_day,
     s3_error,
     sample_past,
     sample_run,
@@ -179,7 +182,7 @@ def test_get_fitness_trend_answers(app, store, tmp_path, version):
         assert all(name in text for name in (("vo2max", "trend_weight") if "metrics" in wrong else ("week", "month")))
 
 
-def test_lists_three_read_only_tools(app, version):
+def test_lists_six_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
     tools = {tool["name"]: tool for tool in json.loads(answer["body"])["result"]["tools"]}
@@ -213,7 +216,8 @@ def test_says_how_to_read_the_answers(app):
     params = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
     answer = send(app, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
     instructions = json.loads(answer["body"])["result"]["instructions"]
-    for part in ("Read-only", "Zone 3+ Time", "h:min:s", "not recorded", "newest workout"):
+    for part in ("Read-only", "Zone 3+ Time", "h:min:s", "not recorded", "MacroFactor", "no food logged",
+                 "no data", "partly logged", "up to which day workouts and nutrition have arrived"):
         assert part in instructions
 
 
@@ -433,6 +437,8 @@ def test_log_lines(app, log, store, monkeypatch, version):
     assert line_of(tool_call("get_workout", date="2026-01-04")) == error
     assert line_of(tool_call("get_workout", day="2026-01-05")) == error
     assert line_of(tool_call("get_workout", date=5)) == error
+    for tool in ("get_nutrition", "list_meals", "get_fitness_trend"):  # the index has no nutrition and no such figures
+        assert line_of(tool_call(tool, start_date="2026-01-04")) == {**error, "tool": tool}
     assert line_of(tool_call("drop_workout")) == {**error, "tool": "unknown"}
     assert line_of(LIST_TOOLS, host="other.example.com") == rejected
     assert line_of(None, method="GET") == {**rejected, "method": "unknown"}
@@ -477,7 +483,13 @@ def test_the_method_is_read_from_a_body_in_base64(app, log):
     assert (line["method"], line["outcome"]) == ("tools/list", "answered")
 
 
-def test_logs_hold_nothing_private(app, log_of_everything, monkeypatch, version):
+def test_logs_hold_nothing_private(app, store, tmp_path, log_of_everything, monkeypatch, version):
+    export = export_file([quick_day("2026-01-03", 2000, trend=77.7)], [food("2026-01-03", "PRIVATE-FOOD", 2000)])
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), *sample_past(3), export))
+    for tool, figure in (("get_nutrition", "2000"), ("list_meals", "PRIVATE-FOOD"), ("get_fitness_trend", "77.7 kg")):
+        is_error, text = ask(app, tool, {"end_date": "2026-01-03"}, version)
+        assert not is_error and figure in text
+        assert ask(app, tool, {"start_date": "PRIVATE-DATE"}, version)[0]
     is_error, text = ask(app, "get_workout", {"workout_id": "TEST-1"}, version)
     assert not is_error and "150 bpm" in text
     assert ask(app, "get_workout", {"date": "2026-01-04"}, version)[0]
@@ -500,9 +512,10 @@ def test_logs_hold_nothing_private(app, log_of_everything, monkeypatch, version)
     assert ask(app, "get_workout", {}, version) == (True, CRASHED)
 
     lines = log_of_everything()
-    assert len(lines) == 14
+    assert len(lines) == 20
     written = json.dumps(lines).upper()
-    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT", "JAN"):
+    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT",
+                    "JAN", "2000", "77.7"):
         assert private not in written
 
 

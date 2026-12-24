@@ -154,3 +154,33 @@ def test_from_an_upload_to_the_answer(store, ssm, tmp_path, keep_running):
     newer["workout"]["statistics"]["heartRate"]["average"] = 144
     arrive(store, ("workouts/2026-01-05/b.json", newer))
     assert "Average heart rate: 144 bpm" in answer()
+
+
+def test_from_a_shared_export_to_the_answer(store, ssm, tmp_path, keep_running):
+    ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
+    server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server"))
+
+    def answer(tool: str, **arguments) -> str:
+        status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
+        assert (status, body["result"]["isError"]) == (200, False)
+        return body["result"]["content"][0]["text"]
+
+    def nutrition() -> dict[str, str]:
+        """Calories by day."""
+        lines = answer("get_nutrition", start_date="2026-01-02", end_date="2026-01-04").split("\n\n")[0].split("\n")
+        return {cells[0].strip(): cells[1].strip() for cells in (line.split("|") for line in lines[2:])}
+
+    share(store, OLDER_EXPORT)
+    assert nutrition()["Sat 3 Jan 2026"] == "2000"
+    assert answer("list_meals").startswith("Sat 3 Jan 2026\n")
+
+    share(store, NEWER_EXPORT)
+    after = {"Fri 2 Jan 2026": "1800", "Sat 3 Jan 2026": "2000", "Sun 4 Jan 2026": "1900", "Average": "1900"}
+    assert nutrition() == after
+    meals = answer("list_meals")
+    assert meals.startswith("Sun 4 Jan 2026\n")
+    assert "Total |" in answer("list_meals", start_date="2026-01-03")
+
+    share(store, STRENGTH_ONLY)
+    assert nutrition() == after
+    assert answer("list_meals") == meals

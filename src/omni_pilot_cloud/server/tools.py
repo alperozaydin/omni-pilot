@@ -34,14 +34,17 @@ from omni_pilot_cloud.store import Store
 
 CRASHED = "Something went wrong on the server."
 INSTRUCTIONS = """\
-The user's workouts recorded by Apple Watch: heart rate, heart rate zones, pace, power, splits and interval steps. \
-Read-only.
+The user's workouts recorded by Apple Watch (heart rate, heart rate zones, pace, power, splits, interval steps, \
+VO₂max) and nutrition logged in MacroFactor (calories, protein, fat, carbs, targets, expenditure, body weight, steps, \
+meals). Read-only.
 Answers hold figures without a verdict on them.
 Heart rate zones are numbered 1 to 5, as in the Fitness app. Zone 3+ Time is the time in zone 3 and above.
 Durations are min:s or h:min:s. Dates and times of day are the workout's own local time.
 "not recorded" and "–" mean that a figure is missing, not that it is zero.
-The last line of an answer gives the day of the newest workout. Mention it only when it matters: the data ends before \
-the period the user asked about, or the user asks about today."""
+"no food logged" means that MacroFactor has the day without food. "no data" means that no export has arrived for the day.
+Averages of calories, macros and targets leave out days without food and a partly logged day. The answer names them.
+The last line of an answer says up to which day workouts and nutrition have arrived. Mention it only when it matters: \
+the data ends before the period the user asked about, or the user asks about today."""
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 _LONGEST_NAME = 50  # of an unknown parameter, repeated in the error
