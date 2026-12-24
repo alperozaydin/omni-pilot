@@ -257,7 +257,7 @@ Only after the user has approved the diff and the deploy:
 - **A new export:** copied to `macrofactor/macrofactor.xlsx`, it was in `exports/` with the same bytes and in the index within a few seconds.
 - **The merge:** the daily rows and the number of entries per day in the live index equal those of a separately written merge of all real exports.
 - **Logs:** one line per job, with the export's key and nothing else from the file. The server's lines hold no figure or date.
-- **The new tools:** run on a copy of the live index, they name days without food and leave them out of the averages. Asked through Claude, `get_nutrition` and `get_fitness_trend` answered, and the user found the figures right. `list_meals` hasn't been asked through Claude yet.
+- **The new tools:** run on a copy of the live index, they name days without food and leave them out of the averages. Asked through Claude, all three answered without an error, and the user checked the figures.
 
 ## 11. Documentation
 
