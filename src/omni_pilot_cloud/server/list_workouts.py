@@ -5,12 +5,17 @@ import re
 import sqlite3
 from datetime import date
 
-from omni_pilot_cloud.server.answer import ReadableError, Section, Table, write
+from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.formats import clock, day, effort, km, time_of_day, whole
 from omni_pilot_cloud.server.periods import period
-from omni_pilot_cloud.server.workouts import Summary, data_until, find_kind, in_period, zone3_cell, zone3_notes
-
-MAX_WORKOUTS = 50
+from omni_pilot_cloud.server.workouts import (
+    Summary,
+    age_with_workouts,
+    find_kind,
+    in_period,
+    zone3_cell,
+    zone3_notes,
+)
 
 _COLUMNS = ("Date", "Start", "Type", "Duration", "Avg HR", "Zone 3+", "Effort", "Distance", "ID")
 _CURSOR = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)/(.+)", re.DOTALL)
@@ -19,8 +24,8 @@ _CURSOR = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)/(.+)", re.DOTALL)
 def list_workouts(connection: sqlite3.Connection, today: date, start_date: str | None = None,
                   end_date: str | None = None, type: str | None = None, cursor: str | None = None) -> str:
     """`today` is the Berlin day of the call. The cursor is `<start_utc>/<workout_id>` of the last workout shown."""
-    until = data_until(connection)
-    newest = date.fromisoformat(until)
+    age = age_with_workouts(connection)
+    newest = date.fromisoformat(age.workouts)
     first, last = period(start_date, end_date, max(today, newest))
     after = None if cursor is None else _parse_cursor(cursor)
     kind = None if type is None else find_kind(connection, type)
@@ -29,13 +34,13 @@ def list_workouts(connection: sqlite3.Connection, today: date, start_date: str |
     found = in_period(connection, start, end, kind)
     if not found:
         what = "workout" if kind is None else f"workout of the type {kind.label}"
-        raise ReadableError(f"No {what} from {day(start)} to {day(end)}.", data_until=until)
+        raise ReadableError(f"No {what} from {day(start)} to {day(end)}.", age=age)
     rest = found if after is None else [other for other in found if (other.start_utc, other.workout_id) < after]
     if not rest:
         raise ReadableError("No workout of this period comes after the cursor. "
-                            "Leave cursor out to start at the newest workout.", data_until=until)
+                            "Leave cursor out to start at the newest workout.", age=age)
 
-    page, left = rest[:MAX_WORKOUTS], len(rest) - MAX_WORKOUTS
+    page, left = rest[:MAX_ROWS], len(rest) - MAX_ROWS
     skipped = len(found) - len(rest)
     count = f"{len(found)} workout{'' if len(found) == 1 else 's'}"
     title = (f"{count} from {day(start)} to {day(end)}, newest first. "
@@ -43,7 +48,7 @@ def list_workouts(connection: sqlite3.Connection, today: date, start_date: str |
     parts: list[str | Table] = [Table(_COLUMNS, [_row(summary) for summary in page], title), *zone3_notes(page)]
     if left > 0:
         parts.append(_note(left, start, end, kind.label if kind else None, page[-1]))
-    return write([Section("list", parts)], until)
+    return write([Section("list", parts)], age)
 
 
 def _parse_cursor(text: str) -> tuple[str, str]:

@@ -10,6 +10,7 @@ BUILD = Path(__file__).parents[1] / "build.sh"
 SOURCE = Path(__file__).parents[2] / "src"
 ENTRIES = {"ingest": "omni_pilot_cloud.handler", "server": "omni_pilot_cloud.server.handler"}
 NAMES = list(ENTRIES)
+OURS = ("omni_pilot", "omni_pilot_cloud")
 
 
 @pytest.fixture(scope="module")
@@ -53,6 +54,11 @@ def test_compiled_packages_are_for_lambda(builds, name):
     assert [path.name for path in libraries if path.read_bytes()[18:20] != b"\xb7\x00"] == []  # ARM 64
 
 
+def test_only_the_ingest_function_has_code_of_the_app(builds):
+    held = {name: sorted(path.name for path in (builds[0] / name / "omni_pilot").glob("*.py")) for name in NAMES}
+    assert held == {"ingest": ["__init__.py", "macrofactor.py"], "server": []}
+
+
 @pytest.mark.parametrize(
     ("name", "wanted"), [("ingest", {"openpyxl", "yaml"}), ("server", {"mcp", "mangum", "tzdata"})]
 )
@@ -60,7 +66,7 @@ def test_holds_the_function_and_only_what_lambda_lacks(builds, name, wanted):
     folder = builds[0] / name
     names = {path.name for path in folder.iterdir()}
     assert wanted <= names
-    assert not {"boto3", "moto", "bin", "omni_pilot"} & names
+    assert not {"boto3", "moto", "bin"} & names
     assert (folder / _source(ENTRIES[name]).relative_to(SOURCE)).is_file()
 
 
@@ -68,7 +74,7 @@ def _source(module: str) -> Path | None:
     """The file of one of our modules (a package's `__init__.py`), None for any other name."""
     path = SOURCE / module.replace(".", "/")
     found = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
-    return found if module.split(".")[0] == "omni_pilot_cloud" and found.is_file() else None
+    return found if module.split(".")[0] in OURS and found.is_file() else None
 
 
 def _imported_by(module: str) -> set[str]:
@@ -99,8 +105,8 @@ def _needed(entry: str) -> set[str]:
 @pytest.mark.parametrize(("name", "entry"), ENTRIES.items())
 def test_holds_exactly_the_modules_the_function_imports(builds, name, entry):
     """The module lists in build.sh are kept by hand, so a change to a tool can't change the other package."""
-    package = builds[0] / name / "omni_pilot_cloud"
-    held = {path.relative_to(package.parent) for path in package.rglob("*.py")}
+    package = builds[0] / name
+    held = {path.relative_to(package) for ours in OURS for path in (package / ours).rglob("*.py")}
     needed = {_source(module).relative_to(SOURCE) for module in _needed(entry)}
     assert held == needed
 

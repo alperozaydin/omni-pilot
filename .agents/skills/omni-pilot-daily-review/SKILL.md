@@ -65,12 +65,17 @@ failed (step 6).
 PYTHONPATH=src uv run python $T pending --limit 20
 ```
 
-If it prints `Nothing to review.`, end the run with the one line
+If it prints `Nothing to review.` and skipped no export, end the run with the one line
 `Daily food review YYYY-MM-DD: nothing new to review.` as your last message.
 No push, no notification.
 
 Otherwise it lists at most the 20 heaviest unsettled foods. A last line
 `N of M shown` means the rest wait for tomorrow; say so in the report.
+
+A line `Skipped data/….xlsx: the Food Log sheet has no column …` (on stderr)
+means that MacroFactor renamed a column, so the foods of that export are
+missing from the review. Go on with the others, but always tell the user
+(steps 6 and 7), also when there is nothing to review.
 
 ## 3. Settle each listed food
 
@@ -155,7 +160,7 @@ If the second push is refused too, nothing is saved: the run has failed
 ## 6. Notify
 
 Use the `PushNotification` tool (load it with ToolSearch first if only its
-name is listed). Send exactly one push, and only in these two cases:
+name is listed). Send exactly one push, and only in these three cases:
 
 - **Changes saved:** at least one food was approved or fixed, and `make push`
   succeeded. Message: `Food review: 3 approved, 2 fixed, 1 left for you`.
@@ -163,9 +168,12 @@ name is listed). Send exactly one push, and only in these two cases:
   `check` not passing, the push refused twice). Message:
   `Food review failed: <step>, nothing saved`. The report (step 7) then names
   the step and quotes the error.
+- **An export was skipped** (step 2): add `, 1 export skipped (renamed column)`
+  to the message of a run that saved changes. Without changes, the message is
+  `Food review: 1 export skipped, MacroFactor renamed a column`.
 
-No push for `Nothing to review.`, and none for a run whose only outcome is
-foods left for the user. Send the push before writing the report, so the
+Otherwise no push for `Nothing to review.`, and none for a run whose only
+outcome is foods left for the user. Send the push before writing the report, so the
 report stays the session's last message.
 
 ## 7. Report
@@ -182,6 +190,9 @@ Left for you:
 - Protein Riegel XY: logged macros impossible (P+F+C 130 g per 100 g); fix the weight in MacroFactor.
 
 Approved (3): Boiled Eggs, Watermelon, Fresh, Gouda
+
+Skipped exports:
+- 2026-10-01_2026-10-20_1a2b3c4d.xlsx: no column "Protein (g)". The reader (src/omni_pilot/macrofactor.py) has to learn the new name.
 
 12 more foods wait for tomorrow's run.
 ```

@@ -8,8 +8,11 @@ from __future__ import annotations
 import math
 import sqlite3
 from dataclasses import dataclass
+from datetime import date
+from typing import Literal
 
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.data_age import DataAge, data_age
 from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, type_name
 
 
@@ -98,13 +101,12 @@ FROM watch_workouts AS workouts
 """
 
 
-def data_until(connection: sqlite3.Connection) -> str:
-    """The date of the workout that started last."""
-    last = connection.execute("SELECT date FROM watch_workouts ORDER BY start_utc DESC, workout_id DESC LIMIT 1")
-    row = last.fetchone()
-    if row is None:
-        raise ReadableError("There are no workouts in the Health Index yet.")
-    return row["date"]
+def age_with_workouts(connection: sqlite3.Connection) -> DataAge:
+    """How current the data is, for the tools that need a workout. Raises ReadableError when there is none."""
+    age = data_age(connection)
+    if age.workouts is None:
+        raise ReadableError("There are no workouts in the Health Index yet.", age=age)
+    return age
 
 
 def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
@@ -119,7 +121,7 @@ def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
         return Kind(type_name(raw[0]), raw)
     names = ", ".join(sorted({type_name(name) for name in in_index}))
     raise ReadableError(f"No workout has the type {text[:MAX_TYPE_NAME]}. Types in the Health Index: {names}.",
-                        data_until=data_until(connection))
+                        age=data_age(connection))
 
 
 def _plain(text: str) -> str:
@@ -168,6 +170,15 @@ def nearest_days(connection: sqlite3.Connection, day: str, kind: Kind | None) ->
         "SELECT MAX(date) FILTER (WHERE date < ?), MIN(date) FILTER (WHERE date > ?) "
         f"FROM watch_workouts WHERE {condition}", (day, day, *values)).fetchone()
     return earlier, later
+
+
+def athlete_values(connection: sqlite3.Connection, column: Literal["athlete_vo2max", "athlete_resting_heart_rate"],
+                   first: date, last: date) -> dict[date, float]:
+    """By local day, the value of the workout that started last and has one."""
+    rows = connection.execute(
+        f"SELECT date, {column} AS value FROM watch_workouts WHERE {column} IS NOT NULL AND date BETWEEN ? AND ? "
+        "ORDER BY start_utc, workout_id", (first.isoformat(), last.isoformat()))
+    return {date.fromisoformat(row["date"]): row["value"] for row in rows}
 
 
 def _of_kind(kind: Kind | None) -> tuple[str, tuple[str | None, ...]]:

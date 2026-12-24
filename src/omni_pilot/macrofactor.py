@@ -12,9 +12,11 @@ import re
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from io import BytesIO
 from typing import BinaryIO, TypedDict
+from xml.etree import ElementTree
+from zipfile import ZipFile
 
 import openpyxl
 from openpyxl.workbook import Workbook
@@ -43,6 +45,11 @@ _NUTRIENT_COLUMNS = (
     "Phosphorus (mg)", "Potassium (mg)", "Selenium (mcg)", "Sodium (mg)", "Starch (g)", "Sugars (g)",
     "Sugars Added (g)", "Threonine (g)", "Tryptophan (g)", "Tyrosine (g)", "Valine (g)", "Vitamin A (mcg)",
     "Vitamin C (mg)", "Vitamin D (mcg)", "Vitamin E (mg)", "Vitamin K (mcg)", "Water (g)", "Zinc (mg)",
+)
+
+# "Food Log" columns the app and the merged Food Log can't do without. Any other missing column counts as empty.
+NEEDED_FOOD_COLUMNS = (
+    "Date", "Food Name", "Serving Qty", "Serving Weight (g)", "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)",
 )
 
 _MUSCLE_GROUPS = (
@@ -85,6 +92,11 @@ _PROGRAM_CYCLE = re.compile(r"Cycle \d+")
 # can; the margin absorbs whole-gram rounding.
 PLACEHOLDER_SERVING_G = 100.0
 PLACEHOLDER_MACRO_MARGIN = 1.05
+
+# A last day logged under this share of its expenditure is taken as still in progress.
+# Full days in the exports so far reached at least 79%; the partly logged last
+# days 47% and 52% (a lunch-time export), which a cutoff of half let through.
+PARTIAL_DAY_SHARE = 0.7
 
 
 class MacroFactorError(ValueError):
@@ -218,6 +230,8 @@ class MacroFactorExport:
     missing_columns: dict[str, list[str]] = field(default_factory=dict)
     unknown_columns: dict[str, list[str]] = field(default_factory=dict)
     unknown_sheets: list[str] = field(default_factory=list)
+    # When the file was made, as "2026-01-05T12:00:00.000000" in the phone's local time. None when the file doesn't say.
+    made_at: str | None = None
 
 
 def read_export(file_bytes: bytes) -> MacroFactorExport:
@@ -227,6 +241,7 @@ def read_export(file_bytes: bytes) -> MacroFactorExport:
         export.unknown_sheets = [name for name in wb.sheetnames if name not in _KNOWN_SHEETS]
         tables = {name: _read_table(wb, name) for name in _KNOWN_COLUMNS}
         export.program, missing, unknown = _read_program(wb)
+    export.made_at = _made_at(file_bytes)
     changes = {name: (table.missing, table.unknown) for name, table in tables.items()}
     changes[PROGRAM_SHEET] = (missing, unknown)
     export.missing_columns = {name: missing for name, (missing, _) in changes.items() if missing}
@@ -293,6 +308,11 @@ def is_placeholder_weight(
     )
 
 
+def is_partly_logged(logged_kcal: float, expenditure_kcal: float | None) -> bool:
+    """Whether a last day was still being logged. Without an expenditure it counts as a full day."""
+    return expenditure_kcal is not None and logged_kcal < PARTIAL_DAY_SHARE * expenditure_kcal
+
+
 def split_superset(raw: str) -> tuple[str, str | None]:
     """Split "Test Row ∈ SS1" into the exercise and its superset; without a suffix the superset is None."""
     name, _, superset = (part.strip() for part in raw.rpartition("∈"))
@@ -306,6 +326,20 @@ def _open(file: str | BinaryIO) -> Iterator[Workbook]:
         yield wb
     finally:
         wb.close()
+
+
+def _made_at(file_bytes: bytes) -> str | None:
+    """Read from the file itself: openpyxl gives the current time when the file has none."""
+    with ZipFile(BytesIO(file_bytes)) as parts:
+        if "docProps/core.xml" not in parts.namelist():
+            return None
+        properties = ElementTree.fromstring(parts.read("docProps/core.xml"))
+    text = properties.findtext("{http://purl.org/dc/terms/}created", "")
+    try:
+        # A zone, if there is one, is dropped: the time counts as it reads.
+        return datetime.fromisoformat(text.strip()).replace(tzinfo=None).isoformat(timespec="microseconds")
+    except ValueError:
+        return None
 
 
 def _is_blank(cell: object) -> bool:

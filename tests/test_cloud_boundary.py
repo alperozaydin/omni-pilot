@@ -3,6 +3,9 @@ import ast
 import re
 from pathlib import Path
 
+import omni_pilot_cloud
+from omni_pilot import macrofactor
+
 ROOT = Path(__file__).parent.parent
 APP_CODE = ("src/omni_pilot", "scripts", ".agents/skills")
 
@@ -26,6 +29,10 @@ def test_the_app_never_imports_the_cloud_package():
         if any(name.split(".")[0] == "omni_pilot_cloud" for name in _imported_modules(path))
     ]
     assert offenders == []
+
+
+def test_both_mean_the_same_folder_of_exports():
+    assert omni_pilot_cloud.EXPORTS_PREFIX == macrofactor.EXPORTS_PREFIX
 
 
 def test_the_iphone_copy_leaves_the_cloud_code_out():

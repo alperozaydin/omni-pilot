@@ -4,9 +4,20 @@ import json
 
 import pytest
 
+from omni_pilot import macrofactor
 from omni_pilot_cloud.archiver import Archived, archive_upload
 from omni_pilot_cloud.errors import IngestError, WriteConflict
-from tests_cloud.helpers import before_put, simple_document, upload, versions, watch_file
+from tests_cloud.helpers import (
+    before_put,
+    export_file,
+    food,
+    quick_day,
+    simple_document,
+    strength_set,
+    upload,
+    versions,
+    watch_file,
+)
 
 KEY = "workouts/2026-01-05/a.json"
 ARCHIVED = "archive/workouts/TEST-1.json"
@@ -127,3 +138,61 @@ def test_a_deleted_upload_fails(store):
     with pytest.raises(IngestError):
         archive_upload(store, KEY, "00000000-0000-0000-0000-000000000000")
     assert store.list_keys("archive/") == []
+
+
+EXPORT_KEY = "macrofactor/macrofactor.xlsx"  # the phone always uses the same name
+EXPORT = export_file([quick_day("2026-01-03", 2000)], [food("2026-01-02"), food("2026-01-03")])
+NEXT_EXPORT = export_file([quick_day("2026-01-04", 1900)], [food("2026-01-04")])
+
+
+def app_key(body: bytes) -> str:
+    return macrofactor.export_key(body, macrofactor.read_export(body))
+
+
+def test_an_export_is_kept_under_the_apps_name(store):
+    result = deliver_upload(store, EXPORT, EXPORT_KEY)
+    digest = hashlib.sha256(EXPORT).hexdigest()[:8]
+    assert result == Archived("archived", digest, None, f"exports/2026-01-02_2026-01-03_{digest}.xlsx")
+    assert result.export_key == app_key(EXPORT)
+    assert store.get(result.export_key).body == EXPORT
+    assert store.list_keys("archive/") == []
+
+
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_two_quick_shares_are_both_kept(store, order):
+    """The second one overwrites the first before the function has run."""
+    uploaded = [upload(store, EXPORT_KEY, body) for body in (EXPORT, NEXT_EXPORT)]
+    for index in order:
+        assert archive_upload(store, EXPORT_KEY, uploaded[index]).outcome == "archived"
+    assert store.list_keys("exports/") == sorted([app_key(EXPORT), app_key(NEXT_EXPORT)])
+
+
+@pytest.mark.parametrize("stored_by_the_app", [True, False])
+def test_the_same_export_again_writes_nothing(store, stored_by_the_app):
+    if stored_by_the_app:
+        store.put(app_key(EXPORT), EXPORT)
+    else:
+        deliver_upload(store, EXPORT, EXPORT_KEY)
+    digest = hashlib.sha256(EXPORT).hexdigest()[:8]
+    assert deliver_upload(store, EXPORT, EXPORT_KEY) == Archived("already_archived", digest, None, app_key(EXPORT))
+    assert versions(store, app_key(EXPORT)) == 1
+
+
+def test_a_strength_only_export_is_kept(store):
+    body = export_file(sessions=[strength_set("2026-01-03")])
+    assert deliver_upload(store, body, EXPORT_KEY).export_key == app_key(body)
+    assert store.get(app_key(body)).body == body
+
+
+@pytest.mark.parametrize("body", [
+    b"broken", export_file(foods=[food(None)]), export_file([quick_day("2026-01-03", "x")]),
+], ids=["no workbook", "no date", "a text as calories"])
+def test_an_unreadable_export_goes_unchanged_to_unreadable(store, body):
+    digest = hashlib.sha256(body).hexdigest()
+    for _ in range(2):
+        assert deliver_upload(store, body, EXPORT_KEY) == Archived("unreadable", digest[:8], None)
+    kept = f"archive/unreadable/{digest}.xlsx"
+    assert store.list_keys("archive/") + store.list_keys("exports/") == [kept]
+    assert versions(store, kept) == 1
+    assert store.get(kept).body == body
+    assert store.get(kept).metadata == {"source-key": EXPORT_KEY}

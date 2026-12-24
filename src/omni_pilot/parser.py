@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -11,7 +12,15 @@ from typing import TypedDict
 import openpyxl
 import yaml
 
-from omni_pilot.macrofactor import FOOD_LOG_SHEET, MacroFactorError, read_daily_expenditure, read_food_log
+from omni_pilot.macrofactor import (
+    FOOD_LOG_SHEET,
+    NEEDED_FOOD_COLUMNS,
+    MacroFactorError,
+    is_partly_logged,
+    read_daily_expenditure,
+    read_food_log,
+)
+from omni_pilot.macrofactor import PARTIAL_DAY_SHARE as PARTIAL_DAY_SHARE
 from omni_pilot.macrofactor import is_placeholder_weight as is_placeholder_weight
 
 logger = logging.getLogger(__name__)
@@ -35,6 +44,10 @@ class FoodEntry(TypedDict):
     weight_is_placeholder: bool
 
 
+class MissingColumnsError(MacroFactorError):
+    """The Food Log lacks a column the analysis needs, most likely because MacroFactor renamed it."""
+
+
 class LastDayCheck(TypedDict):
     date: str
     logged_kcal: float
@@ -44,24 +57,13 @@ class LastDayCheck(TypedDict):
     partial: bool
 
 
-# A last day logged under this share of its expenditure is taken as still in progress.
-# Full days in the exports so far reached at least 79%; the partly logged last
-# days 47% and 52% (a lunch-time export), which a cutoff of half let through.
-PARTIAL_DAY_SHARE = 0.7
-
-# "Food Log" columns the analysis can't do without. Any other missing column counts as empty.
-_NEEDED_COLUMNS = (
-    "Date", "Food Name", "Serving Qty", "Serving Weight (g)", "Calories (kcal)", "Fat (g)", "Carbs (g)", "Protein (g)",
-)
-
-
 @contextmanager
 def _naming(xlsx_path: str) -> Iterator[None]:
     """Put the export's path in front of the reader's error message."""
     try:
         yield
     except MacroFactorError as e:
-        raise MacroFactorError(f"{xlsx_path}: {e}") from e
+        raise type(e)(f"{xlsx_path}: {e}") from e
 
 
 def has_food_log(xlsx_path: str) -> bool:
@@ -78,14 +80,14 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
 
     Returns a list of FoodEntry dicts. Skips rows with no food name.
     An export without the sheet (strength data only) gives an empty list.
-    Raises MacroFactorError when a column the analysis needs is missing.
+    Raises MissingColumnsError when a column the analysis needs is missing.
     """
     with _naming(xlsx_path):
         rows, missing = read_food_log(xlsx_path)
-        needed = [f'"{column}"' for column in missing if column in _NEEDED_COLUMNS]
+        needed = [f'"{column}"' for column in missing if column in NEEDED_FOOD_COLUMNS]
         if needed:
             columns = "column" if len(needed) == 1 else "columns"
-            raise MacroFactorError(
+            raise MissingColumnsError(
                 f"the {FOOD_LOG_SHEET} sheet has no {columns} {', '.join(needed)} (renamed by MacroFactor?)"
             )
 
@@ -113,6 +115,25 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
             weight_is_placeholder=row["weight_is_placeholder"],
         ))
     return entries
+
+
+def parse_food_logs(paths: Iterable[str]) -> list[list[FoodEntry]]:
+    """Parse several exports, one list of entries per export.
+
+    An export that lacks a needed column is skipped and named on stderr: the phone uploads
+    exports that `analyze` never saw, and one of them must not stop everything that reads all of them.
+    """
+    logs = []
+    logging.disable(logging.WARNING)  # parse_food_log warns about every "Quick Add" row
+    try:
+        for path in paths:
+            try:
+                logs.append(parse_food_log(path))
+            except MissingColumnsError as e:
+                print(f"Skipped {e}", file=sys.stderr)
+    finally:
+        logging.disable(logging.NOTSET)
+    return logs
 
 
 def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:
@@ -146,7 +167,7 @@ def check_last_day(entries: list[FoodEntry], daily_expenditure: dict[str, float]
         date=last_day,
         logged_kcal=logged_kcal[last_day],
         expenditure_kcal=expenditure,
-        partial=expenditure is not None and logged_kcal[last_day] < PARTIAL_DAY_SHARE * expenditure,
+        partial=is_partly_logged(logged_kcal[last_day], expenditure),
     )
 
 
@@ -157,14 +178,7 @@ def extract_unique_foods(entries: list[FoodEntry]) -> list[str]:
 
 def food_names_in_exports(paths: Iterable[str]) -> set[str]:
     """The unique food names logged in any of the given MacroFactor exports."""
-    names: set[str] = set()
-    logging.disable(logging.WARNING)  # the parser warns about every "Quick Add" row
-    try:
-        for path in paths:
-            names.update(extract_unique_foods(parse_food_log(path)))
-    finally:
-        logging.disable(logging.NOTSET)
-    return names
+    return {entry["food_name"] for log in parse_food_logs(paths) for entry in log}
 
 
 def generate_food_mappings(

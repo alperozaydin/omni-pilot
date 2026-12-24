@@ -15,7 +15,7 @@ from omni_pilot_cloud.server.answer import ReadableError, Section, Table, write
 from omni_pilot_cloud.server.curves import Sample, Span
 from omni_pilot_cloud.server.formats import NOT_RECORDED, clock, day, pace, time_of_day, type_name, whole
 from omni_pilot_cloud.server.index_copy import read_object
-from omni_pilot_cloud.server.workouts import by_id, data_until, number
+from omni_pilot_cloud.server.workouts import age_with_workouts, by_id, number
 from omni_pilot_cloud.store import Store
 from omni_pilot_cloud.workout_file import DISTANCE_KEYS, read_workout
 
@@ -38,22 +38,22 @@ def get_workout_series(connection: sqlite3.Connection, store: Store, workout_id:
                        metrics: list[Metric] | None = None, start_minute: float | None = None,
                        end_minute: float | None = None) -> str:
     """The curves of the workout, averaged per row, for all of it or the part between two minutes."""
-    until = data_until(connection)
+    age = age_with_workouts(connection)
     summary = by_id(connection, workout_id)
     if summary is None:
         raise ReadableError(f"No workout has the ID {workout_id[:_LONGEST_ID]}. list_workouts shows the IDs.",
-                            data_until=until)
+                            age=age)
     unknown = [metric for metric in metrics or [] if metric not in _METRICS]
     if unknown:
         raise ReadableError(f"Unknown metric {unknown[0]!r}. The metrics are: {', '.join(_METRICS)}.")
     stored = read_object(store, summary.archive_key)
     if stored is None:
         raise ReadableError("The archived file of this workout is missing, so there is no curve to show.",
-                            data_until=until)
+                            age=age)
     workout = _read(stored.body)
     if workout is None:
         raise ReadableError("The archived file of this workout can't be read, so there is no curve to show.",
-                            data_until=until)
+                            age=age)
     row = workout.row
     document = json.loads(stored.body)
     available = _curves(document.get("series"), _stored(row["statistics_json"]), row["activity_type"] == "swimming")
@@ -62,7 +62,7 @@ def get_workout_series(connection: sqlite3.Connection, store: Store, workout_id:
     shown = [metric for metric in _METRICS if metric in wanted and metric in available]
     if not shown:
         names = ", ".join(_NAMES[metric].lower() for metric in _METRICS if metric in wanted)
-        raise ReadableError(f"This workout has none of the curves asked for ({names}).", data_until=until)
+        raise ReadableError(f"This workout has none of the curves asked for ({names}).", age=age)
     gone = [metric for metric in _METRICS if metrics and metric in wanted and metric not in available]
 
     workout_end = _workout_end(row, list(available.values()))
@@ -90,7 +90,7 @@ def get_workout_series(connection: sqlite3.Connection, store: Store, workout_id:
         parts = [title, f"Nothing to show: {why}."]
     if notes:
         parts.append("\n".join(notes))
-    return write([Section(workout_id, parts)], until)
+    return write([Section(workout_id, parts)], age)
 
 
 def _read(body: bytes):

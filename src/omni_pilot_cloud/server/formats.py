@@ -37,6 +37,22 @@ def km(meters: float | None) -> str | None:
     return None if meters is None else f"{meters / 1000:.2f} km"
 
 
+def decimal(value: float | None) -> str | None:
+    """With one decimal: `42.0`."""
+    return None if value is None else f"{_round(value * 10) / 10:.1f}"
+
+
+def kg(value: float | None) -> str | None:
+    return None if value is None else f"{decimal(value)} kg"
+
+
+def with_target(value: float | None, target: float | None) -> str | None:
+    """`2050 (2200)`, or `2050` without a target."""
+    if value is None or target is None:
+        return whole(value)
+    return f"{whole(value)} ({whole(target)})"
+
+
 def pace(seconds: float | None, meters: float | None, swim: bool = False) -> str | None:
     """Time per km, or per 100 m for swims."""
     if seconds is None or not meters:
@@ -52,9 +68,21 @@ def day(iso_date: str | None) -> str | None:
     return f"{_WEEKDAYS[parsed.weekday()]} {parsed.day} {_MONTHS[parsed.month - 1]} {parsed.year}"
 
 
+def month(iso_date: str) -> str:
+    """`Jan 2026`"""
+    parsed = date.fromisoformat(iso_date)
+    return f"{_MONTHS[parsed.month - 1]} {parsed.year}"
+
+
 def time_of_day(iso_time: str) -> str:
     """The local time as the file has it: `07:00`."""
     return datetime.fromisoformat(iso_time).strftime("%H:%M")
+
+
+def one_line(text: str, longest: int = 100) -> str:
+    """A text from a file for one cell of a table: without line breaks and `|`, and not too long."""
+    joined = " ".join(text.replace("|", " ").split())
+    return joined if len(joined) <= longest else joined[: longest - 1] + "…"
 
 
 def effort(score: float | None, is_estimate: bool = False) -> str | None:

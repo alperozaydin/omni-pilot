@@ -7,7 +7,7 @@ from omni_pilot_infra.data_stack import BUCKET_NAME, OmniPilotDataStack
 from omni_pilot_infra.ingest_stack import OmniPilotIngestStack
 from template_helpers import as_list, objects, only, resources
 
-from omni_pilot_cloud import FUNCTION_NAME, TRIGGER_PREFIXES
+from omni_pilot_cloud import FUNCTION_NAME
 
 ENV = Environment(account="123456789012", region="eu-central-1")
 BUCKET_ARN = {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":s3:::{BUCKET_NAME}"]]}
@@ -57,9 +57,10 @@ def test_new_files_start_the_function(template):
     assert notifications["BucketName"] == BUCKET_NAME
     assert notifications["Managed"] is False  # other notifications of the bucket stay
     triggers = notifications["NotificationConfiguration"]["LambdaFunctionConfigurations"]
-    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * len(TRIGGER_PREFIXES)
+    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 5
     rules = [trigger["Filter"]["Key"]["FilterRules"] for trigger in triggers]
-    assert rules == [[{"Name": "prefix", "Value": prefix}] for prefix in TRIGGER_PREFIXES]
+    assert rules == [[{"Name": "prefix", "Value": prefix}] for prefix in (
+        "workouts/", "manual/", "macrofactor/", "archive/workouts/", "exports/")]
 
 
 def test_role_reads_and_writes_only_what_it_needs(template):

@@ -1,5 +1,7 @@
 """The Health Index: a SQLite file that answers questions about the archived files. No S3.
 
+Here are all of its tables and how a Watch Workout gets into them; nutrition_index.py adds the MacroFactor exports.
+
 It holds nothing that isn't in the Raw Archive, so a changed table needs no migration: raise
 SCHEMA_VERSION, and the next run builds the index again. No column says when a row was written,
 so two indexes of the same archive have the same rows.
@@ -12,7 +14,7 @@ from pathlib import Path
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.workout_file import Workout
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _TABLES = """
 CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -42,6 +44,30 @@ CREATE TABLE watch_workout_steps (
     swimming_location_type TEXT, lap_length_m REAL, start_s REAL, end_s REAL, duration_s REAL,
     statistics_json TEXT, zones_json TEXT, events_json TEXT, metadata_json TEXT, PRIMARY KEY (workout_id, step)
 );
+CREATE TABLE macrofactor_exports (
+    source_key TEXT PRIMARY KEY, rank TEXT NOT NULL, made_on TEXT, last_day TEXT, partial_day TEXT,
+    food_log_complete INTEGER NOT NULL
+);
+CREATE TABLE export_findings (
+    source_key TEXT, kind TEXT, sheet TEXT, name TEXT, PRIMARY KEY (source_key, kind, sheet, name)
+);
+-- Merged from all exports: one row per date and field, never an empty value, with the export it came from.
+CREATE TABLE nutrition_values (
+    date TEXT, field TEXT, value REAL NOT NULL, source_key TEXT NOT NULL, PRIMARY KEY (date, field)
+);
+CREATE TABLE food_log_days (date TEXT PRIMARY KEY, source_key TEXT NOT NULL);
+CREATE TABLE food_log_entries (
+    date TEXT, position INTEGER, time TEXT, food_name TEXT NOT NULL, serving_size TEXT, serving_qty REAL,
+    serving_weight_g REAL, total_weight_g REAL, weight_is_placeholder INTEGER NOT NULL, calories_kcal REAL,
+    protein_g REAL, fat_g REAL, carbs_g REAL, fiber_g REAL, PRIMARY KEY (date, position)
+);
+-- Worked out from the merged tables above, for every date a new file has.
+CREATE TABLE daily_nutrition_logs (
+    date TEXT PRIMARY KEY, expenditure_kcal REAL, trend_weight_kg REAL, weight_kg REAL, calories_kcal REAL,
+    protein_g REAL, fat_g REAL, carbs_g REAL, target_calories_kcal REAL, target_protein_g REAL, target_fat_g REAL,
+    target_carbs_g REAL, steps REAL, macros_source TEXT, partly_logged INTEGER NOT NULL,
+    steps_unfinished INTEGER NOT NULL
+);
 """
 
 
@@ -51,7 +77,7 @@ def create(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(path)
     connection.executescript(_TABLES)
     with connection:
-        _insert(connection, "index_meta", {"key": "schema_version", "value": str(SCHEMA_VERSION)})
+        insert(connection, "index_meta", {"key": "schema_version", "value": str(SCHEMA_VERSION)})
     return connection
 
 
@@ -81,12 +107,12 @@ def add_workout(connection: sqlite3.Connection, workout: Workout, archive_key: s
     try:
         with connection:  # one transaction
             _delete(connection, archive_key)
-            _insert(connection, "watch_workouts", {**workout.row, "archive_key": archive_key})
+            insert(connection, "watch_workouts", {**workout.row, "archive_key": archive_key})
             for zone in workout.zones:
-                _insert(connection, "watch_workout_zones", {**workout_id, **zone})
+                insert(connection, "watch_workout_zones", {**workout_id, **zone})
             for step in workout.steps:
-                _insert(connection, "watch_workout_steps", {**workout_id, **step})
-            _insert(connection, "indexed_sources", source)
+                insert(connection, "watch_workout_steps", {**workout_id, **step})
+            insert(connection, "indexed_sources", source)
     except sqlite3.IntegrityError as error:  # its text names the columns, not their values
         raise FieldError(f"the file doesn't fit the index: {error}") from None
     except OverflowError:
@@ -111,7 +137,7 @@ def _delete(connection: sqlite3.Connection, archive_key: str) -> bool:
     return connection.execute("DELETE FROM indexed_sources WHERE source_key = ?", (archive_key,)).rowcount > 0
 
 
-def _insert(connection: sqlite3.Connection, table: str, row: dict[str, object]) -> None:
+def insert(connection: sqlite3.Connection, table: str, row: dict[str, object]) -> None:
     """The column names are the ones in this package, never names from a file."""
     places = ", ".join(f":{column}" for column in row)
     connection.execute(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({places})", row)

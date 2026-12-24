@@ -110,7 +110,9 @@ def run(tool, tmp_path, monkeypatch, capsys):
             code = 0
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 1
-        return code, capsys.readouterr().out
+        captured = capsys.readouterr()
+        _run.stderr = captured.err
+        return code, captured.out
 
     return _run
 
@@ -353,6 +355,23 @@ def test_a_strength_only_export_changes_nothing(ws, run, command):
 
     assert run(command) == before
     assert before[0] == 0
+
+
+@pytest.mark.parametrize("command", ["pending", "review", "flagged"])
+def test_an_export_with_a_renamed_column_is_skipped(ws, run, command):
+    """A share from the phone reaches data/ without `analyze` seeing it first."""
+    from tests.helpers import FOOD_LOG_HEADERS, food_row, write_food_log
+
+    ws.add(EGGS, _entry("Risotto Alla Milanese", 168943, "Rice and vermicelli mix",
+                        confidence="weak", macro_distance=0.34))
+    _export(ws, EGGS_ROW)
+    before = run(command)
+    headers = ["Eiweiß (g)" if h == "Protein (g)" else h for h in FOOD_LOG_HEADERS]
+    write_food_log(ws.root / "data/renamed.xlsx", [food_row("Test Soup")], headers=headers)
+
+    assert run(command) == before
+    assert before[0] == 0
+    assert "Skipped" in run.stderr and "renamed.xlsx" in run.stderr and '"Protein (g)"' in run.stderr
 
 
 class TestPending:

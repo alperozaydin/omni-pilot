@@ -47,10 +47,14 @@ def rebuild_index(client) -> int:
     if "FunctionError" in response:
         print(f"Rebuild failed: {answer.get('errorMessage', 'see the log of the function')}")
         return 1
-    print(f"Health Index rebuilt: {answer['indexed']} workout{'' if answer['indexed'] == 1 else 's'}")
+    print(f"Health Index rebuilt: {_count(answer['workouts'], 'workout')}, {_count(answer['exports'], 'export')}")
     for archive_key, reason in answer["failed"].items():
         print(f"Not indexed: {archive_key}: {reason}")
     return 1 if answer["failed"] else 0
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from botocore.exceptions import ClientError
 
@@ -17,10 +18,15 @@ class StoredObject:
     body: bytes
     etag: str  # as S3 returned it, quotes included
     metadata: dict[str, str]
+    uploaded_at: datetime  # when S3 got it
 
 
 def _code(error: ClientError) -> str:
     return error.response.get("Error", {}).get("Code", "")
+
+
+def _stored(body: bytes, response: dict) -> StoredObject:
+    return StoredObject(body, response["ETag"], response["Metadata"], response["LastModified"])
 
 
 class Store:
@@ -45,7 +51,7 @@ class Store:
             if code not in _NOT_MODIFIED:
                 raise
         else:
-            return StoredObject(response["Body"].read(), response["ETag"], response["Metadata"])
+            return _stored(response["Body"].read(), response)
         raise NotChanged("the file in S3 is the version already known")
 
     def head(self, key: str) -> StoredObject | None:
@@ -56,7 +62,7 @@ class Store:
             if _code(error) in _MISSING:
                 return None
             raise
-        return StoredObject(b"", response["ETag"], response["Metadata"])
+        return _stored(b"", response)
 
     def put(
         self,

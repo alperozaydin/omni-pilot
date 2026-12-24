@@ -225,14 +225,23 @@ The S3 bucket holds the one shared copy of `food_db.json`, `food_mappings.yaml`,
 
 ---
 
-## Watch Workouts in the Cloud
+## Workouts and Nutrition in the Cloud
 
-A workout file that `My Workouts` exported from the Apple Watch (JSON) is kept and made queryable by itself, once it lands in the bucket under `workouts/` or `manual/`:
+Two kinds of files are kept and made queryable by themselves, once they land in the bucket: a workout that `My Workouts` exported from the Apple Watch (JSON, under `workouts/` or `manual/`), and a MacroFactor export (`.xlsx`, under `macrofactor/`). An AWS Lambda function, `omni-pilot-ingest`, does both.
 
-1. An AWS Lambda function, `omni-pilot-ingest`, copies the unchanged file to `archive/workouts/<workout ID>.json`. When the same workout was exported more than once, the newest export wins, whatever the order of arrival. A file it can't read goes to `archive/unreadable/`.
+**A workout:**
+
+1. The function copies the unchanged file to `archive/workouts/<workout ID>.json`. When the same workout was exported more than once, the newest export wins, whatever the order of arrival. A file it can't read goes to `archive/unreadable/`.
 2. It then adds the workout to the Health Index, a SQLite file at `index/health.sqlite`. The index has everything in the file except the second-by-second series and the GPS routes, which stay in the archived file.
 
-Files under `workouts/` and `manual/` are deleted after 30 days. The archive is kept forever, and the ingest function has no right to delete anything.
+**A MacroFactor export:**
+
+1. The function copies the unchanged file to `exports/`, under the same name `analyze` gives it, so a file is stored once however it got there. Two exports shared right after each other are both kept. A file it can't read goes to `archive/unreadable/`.
+2. It then merges the export into the Health Index. Exports overlap, and a newer one can lack values an older one had, so each figure comes from the newest export that has it, and an empty cell never replaces a value. The logged foods of a day come from the newest export that has any for it. The order in which exports arrive makes no difference.
+
+An export that `analyze` or `push --export` uploads is merged too. When MacroFactor renames a column, the rest of the export is still used: `make update-mapping` and the food skills skip a file that lacks a column they need and name it, and only `analyze` stops for it.
+
+Files under `workouts/` and `manual/` are deleted after 30 days. Under `macrofactor/` the phone overwrites the same file each time, and the replaced versions are deleted after 30 days. The archive is kept forever, and the ingest function has no right to delete anything.
 
 The index can always be built again from the archive, with your AWS login:
 
@@ -240,27 +249,33 @@ The index can always be built again from the archive, with your AWS login:
 make rebuild-index
 ```
 
-It waits for the result, prints how many workouts are in the index and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout starts the rebuild.
+It waits for the result, prints how many workouts and exports are in the index (`Health Index rebuilt: 3 workouts, 2 exports`) and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout or export starts the rebuild.
 
-The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone or a value from a file.
+The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone, a food or another value from a file.
 
 ---
 
-## Ask Claude about Watch Workouts
+## Ask Claude about Workouts, Nutrition and Trends
 
 A second AWS Lambda function, `omni-pilot-server`, is a remote MCP server: it answers questions from AI clients with the figures in the Health Index and the archived files. Once Claude is connected to it, you can ask things like:
 
 - "How was my last workout?"
 - "List my runs of the last 4 weeks with their Zone 3+ Time."
 - "How did my heart rate and pace change in the last 10 minutes of Monday's run?"
+- "How were my calories and protein this week?"
+- "What did I eat on Tuesday?"
+- "How is my VO₂max developing?"
 
-Claude picks one of three tools for that:
+Claude picks one of six tools for that:
 
 - **`get_workout`**: one workout, or every workout of a day: average heart rate, Zone 3+ Time, duration, effort, distance, heart rate zones, splits, interval steps, and the last 5 workouts of the same type before it.
 - **`list_workouts`**: the workouts of a period as a table, 50 to a page. Without dates, the last 4 weeks.
 - **`get_workout_series`**: how heart rate, pace, power and cadence changed during one workout.
+- **`get_nutrition`**: calories, protein, fat and carbs with their targets, expenditure, body weight and steps, by day or as averages by week or month. Without dates, the last 7 days, 4 weeks or 6 months.
+- **`list_meals`**: every food logged on a day, or on up to 7 days. Without dates, the latest day with food.
+- **`get_fitness_trend`**: VO₂max, resting heart rate and trend weight, averaged by week or month. Without dates, the last 6 months.
 
-The tools only read. Their answers hold figures without a verdict on them, and a figure the file doesn't have is named as missing, never shown as zero. Sets, reps and load of strength workouts aren't part of the answers yet.
+The tools only read. Their answers hold figures without a verdict on them, and a figure the file doesn't have is named as missing, never shown as zero. A day without food in MacroFactor and a day that was still being logged when it was exported are left out of the averages of calories and macros, and the answer names them. Sets, reps and load of strength workouts aren't part of the answers yet.
 
 ### Connect Claude
 
@@ -292,9 +307,9 @@ A name that already exists is refused, because a new token under it would cut of
 
 - **401:** no token arrived, or the server doesn't know it: it was removed, copied wrong, or pasted with "Bearer" in front. Create a new one (see [Replace a Token](#replace-a-token)) and connect the client again.
 - **"The Health Index has to be rebuilt":** run `make rebuild-index`.
-- **The data ends earlier than expected:** the last line of each answer names the day of the newest workout, such as `Workouts have arrived up to Mon 5 Jan 2026.` A later workout hasn't reached the bucket yet, or its file couldn't be read. The log of `omni-pilot-ingest` has a line for every file that arrived.
+- **The data ends earlier than expected:** the last line of each answer names the last day of each kind of data, such as `Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026.` A later workout or export hasn't reached the bucket yet, or its file couldn't be read. The log of `omni-pilot-ingest` has a line for every file that arrived.
 
-Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`), with the client, the tool, the outcome, the size and the duration of each request, and API Gateway's (`/aws/apigateway/omni-pilot-server`), with the time, the method, the status and the duration, also of requests it refused because there were too many. Neither ever holds a token, a detail of a question such as a date, a figure from an answer, or an IP address.
+Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`), with the client, the tool, the outcome, the size and the duration of each request, and API Gateway's (`/aws/apigateway/omni-pilot-server`), with the time, the method, the status and the duration, also of requests it refused because there were too many. Neither ever holds a token, a detail of a question such as a date, a figure or a food from an answer, or an IP address.
 
 ---
 

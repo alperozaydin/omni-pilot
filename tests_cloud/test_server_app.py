@@ -20,7 +20,19 @@ from omni_pilot_cloud.server import get_workout as get_workout_module
 from omni_pilot_cloud.server import tools
 from omni_pilot_cloud.server.app import _token, start
 from omni_pilot_cloud.server.login import Tokens, fingerprint
-from tests_cloud.helpers import archive, call, gateway_event, index_file_of, s3_error, sample_past, sample_run
+from tests_cloud.helpers import (
+    archive,
+    call,
+    export_file,
+    food,
+    gateway_event,
+    index_file_of,
+    quick_day,
+    s3_error,
+    sample_past,
+    sample_run,
+    sample_week,
+)
 
 HOST = "mcp.example.com"
 VERSIONS = ["2025-11-25", "2026-07-28"]
@@ -125,7 +137,7 @@ def test_answers_a_tool_call_once(app, version):
     [content] = result["content"]
     assert content["type"] == "text"
     assert content["text"].startswith("Running (2 steps), Mon 5 Jan 2026, 07:00 to 07:41\nID: TEST-1")
-    assert content["text"].endswith("Workouts have arrived up to Mon 5 Jan 2026.")
+    assert content["text"].endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
 
 
 def test_every_tool_answers(app, store, version):
@@ -140,7 +152,37 @@ def test_every_tool_answers(app, store, version):
     assert not is_error and "0:00 to 1:00 of 41:00" in text and "101" in text
 
 
-def test_lists_three_read_only_tools(app, version):
+def test_get_nutrition_answers(app, store, tmp_path, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), sample_week()))
+    is_error, text = ask(app, "get_nutrition", {"start_date": "2025-12-30", "end_date": "2026-01-04"}, version)
+    assert not is_error and text.startswith("Nutrition from Tue 30 Dec 2025 to Sun 4 Jan 2026, by day.")
+    is_error, text = ask(app, "get_nutrition", {"group_by": "week"}, version)  # Wed 7 Jan has begun in Berlin
+    assert not is_error and "Mon 5 Jan 2026 (so far) | 0 of 3" in text
+    is_error, text = ask(app, "get_nutrition", {"group_by": "year"}, version)
+    assert is_error and text.startswith("group_by") and all(name in text for name in ("day", "week", "month"))
+
+
+def test_list_meals_answers(app, store, tmp_path, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), sample_week()))
+    is_error, text = ask(app, "list_meals", {}, version)
+    assert not is_error and text.startswith("Sun 4 Jan 2026, partly logged\n") and "Test Lasagne" in text
+    is_error, text = ask(app, "list_meals", {"start_date": "2026-01-01"}, version)
+    assert is_error and text.startswith("Thu 1 Jan 2026: no food logged\n")
+
+
+def test_get_fitness_trend_answers(app, store, tmp_path, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(athlete={"vo2Max": 41.2}), sample_week()))
+    is_error, text = ask(app, "get_fitness_trend", {}, version)
+    assert not is_error and text.startswith("Fitness trend from Mon 29 Dec 2025 to Wed 7 Jan 2026, averages by week\n")
+    is_error, text = ask(app, "get_fitness_trend", {"metrics": ["vo2max"], "group_by": "month"}, version)
+    assert not is_error and "Jan 2026 (so far) | 41.2" in text
+    for wrong in ({"metrics": ["SECRET"]}, {"group_by": "day"}):
+        is_error, text = ask(app, "get_fitness_trend", wrong, version)
+        assert is_error and text.startswith(next(iter(wrong))) and "SECRET" not in text
+        assert all(name in text for name in (("vo2max", "trend_weight") if "metrics" in wrong else ("week", "month")))
+
+
+def test_lists_six_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
     tools = {tool["name"]: tool for tool in json.loads(answer["body"])["result"]["tools"]}
@@ -148,9 +190,13 @@ def test_lists_three_read_only_tools(app, version):
         "get_workout": ["workout_id", "date", "type"],
         "list_workouts": ["start_date", "end_date", "type", "cursor"],
         "get_workout_series": ["workout_id", "metrics", "start_minute", "end_minute"],
+        "get_nutrition": ["start_date", "end_date", "group_by"],
+        "list_meals": ["start_date", "end_date"],
+        "get_fitness_trend": ["metrics", "start_date", "end_date", "group_by"],
     }
     assert {name: tool["inputSchema"].get("required", []) for name, tool in tools.items()} == {
-        "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"],
+        "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"], "get_nutrition": [],
+        "list_meals": [], "get_fitness_trend": [],
     }
     for tool in tools.values():
         assert tool["annotations"] == {
@@ -170,7 +216,9 @@ def test_says_how_to_read_the_answers(app):
     params = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
     answer = send(app, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
     instructions = json.loads(answer["body"])["result"]["instructions"]
-    for part in ("Read-only", "Zone 3+ Time", "h:min:s", "not recorded", "newest workout"):
+    for part in ("Read-only", "Zone 3+ Time", "h:min:s", "not recorded", "MacroFactor", "no food logged",
+                 "no data", "partly logged", "up to which day workouts and nutrition have arrived",
+                 "keep every row that has a figure"):
         assert part in instructions
 
 
@@ -390,6 +438,8 @@ def test_log_lines(app, log, store, monkeypatch, version):
     assert line_of(tool_call("get_workout", date="2026-01-04")) == error
     assert line_of(tool_call("get_workout", day="2026-01-05")) == error
     assert line_of(tool_call("get_workout", date=5)) == error
+    for tool in ("get_nutrition", "list_meals", "get_fitness_trend"):  # the index has no nutrition and no such figures
+        assert line_of(tool_call(tool, start_date="2026-01-04")) == {**error, "tool": tool}
     assert line_of(tool_call("drop_workout")) == {**error, "tool": "unknown"}
     assert line_of(LIST_TOOLS, host="other.example.com") == rejected
     assert line_of(None, method="GET") == {**rejected, "method": "unknown"}
@@ -434,7 +484,13 @@ def test_the_method_is_read_from_a_body_in_base64(app, log):
     assert (line["method"], line["outcome"]) == ("tools/list", "answered")
 
 
-def test_logs_hold_nothing_private(app, log_of_everything, monkeypatch, version):
+def test_logs_hold_nothing_private(app, store, tmp_path, log_of_everything, monkeypatch, version):
+    export = export_file([quick_day("2026-01-03", 2000, trend=77.7)], [food("2026-01-03", "PRIVATE-FOOD", 2000)])
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), *sample_past(3), export))
+    for tool, figure in (("get_nutrition", "2000"), ("list_meals", "PRIVATE-FOOD"), ("get_fitness_trend", "77.7 kg")):
+        is_error, text = ask(app, tool, {"end_date": "2026-01-03"}, version)
+        assert not is_error and figure in text
+        assert ask(app, tool, {"start_date": "PRIVATE-DATE"}, version)[0]
     is_error, text = ask(app, "get_workout", {"workout_id": "TEST-1"}, version)
     assert not is_error and "150 bpm" in text
     assert ask(app, "get_workout", {"date": "2026-01-04"}, version)[0]
@@ -457,9 +513,10 @@ def test_logs_hold_nothing_private(app, log_of_everything, monkeypatch, version)
     assert ask(app, "get_workout", {}, version) == (True, CRASHED)
 
     lines = log_of_everything()
-    assert len(lines) == 14
+    assert len(lines) == 20
     written = json.dumps(lines).upper()
-    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT", "JAN"):
+    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT", "JAN",
+                    "2000", "77.7"):
         assert private not in written
 
 

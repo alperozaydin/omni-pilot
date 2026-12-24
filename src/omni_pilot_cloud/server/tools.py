@@ -9,7 +9,7 @@ import inspect
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server._otel import OpenTelemetryMiddleware
@@ -20,24 +20,33 @@ from pydantic import ValidationError
 
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_fitness_trend import TrendMetric
+from omni_pilot_cloud.server.get_fitness_trend import get_fitness_trend as trend_answer
+from omni_pilot_cloud.server.get_nutrition import get_nutrition as nutrition_answer
 from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
 from omni_pilot_cloud.server.get_workout_series import Metric
 from omni_pilot_cloud.server.get_workout_series import get_workout_series as series_answer
 from omni_pilot_cloud.server.index_copy import IndexCopy
+from omni_pilot_cloud.server.list_meals import list_meals as meals_answer
 from omni_pilot_cloud.server.list_workouts import list_workouts as list_answer
-from omni_pilot_cloud.server.periods import today_in_berlin
+from omni_pilot_cloud.server.periods import GroupBy, today_in_berlin
 from omni_pilot_cloud.store import Store
 
 CRASHED = "Something went wrong on the server."
 INSTRUCTIONS = """\
-The user's workouts recorded by Apple Watch: heart rate, heart rate zones, pace, power, splits and interval steps. \
-Read-only.
+The user's workouts recorded by Apple Watch (heart rate, heart rate zones, pace, power, splits, interval steps, \
+VO₂max) and nutrition logged in MacroFactor (calories, protein, fat, carbs, targets, expenditure, body weight, \
+steps, meals). Read-only.
 Answers hold figures without a verdict on them.
 Heart rate zones are numbered 1 to 5, as in the Fitness app. Zone 3+ Time is the time in zone 3 and above.
 Durations are min:s or h:min:s. Dates and times of day are the workout's own local time.
 "not recorded" and "–" mean that a figure is missing, not that it is zero.
-The last line of an answer gives the day of the newest workout. Mention it only when it matters: the data ends before \
-the period the user asked about, or the user asks about today."""
+"no food logged" means that MacroFactor has the day without food. "no data" means that no export has arrived for the \
+day.
+Averages of calories, macros and targets leave out days without food and a partly logged day. The answer names them.
+When you make a table from an answer, keep every row that has a figure, and say so when you leave out rows without one.
+The last line of an answer says up to which day workouts and nutrition have arrived. Mention it only when it matters: \
+the data ends before the period the user asked about, or the user asks about today."""
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 _LONGEST_NAME = 50  # of an unknown parameter, repeated in the error
@@ -141,5 +150,46 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         what get_workout shows as the Start of an interval step: 13:47 is 13.78."""
         with index.open() as connection:
             return series_answer(connection, store, workout_id, metrics, start_minute, end_minute)
+
+    @server.offer
+    def get_nutrition(start_date: str | None = None, end_date: str | None = None, group_by: GroupBy = "day") -> str:
+        """Calories, protein, fat and carbs with their targets, expenditure, body weight, trend weight and steps, as a
+        table from the oldest to the newest day, with the averages of the period. For the single foods, use list_meals.
+
+        Without parameters: the last 7 days, today included. Only start_date: from that day to today. Only end_date:
+        the same length up to that day. Both days belong to the period.
+
+        start_date, end_date: days in the form 2026-01-05. With week or month, the period is widened to whole ones.
+        group_by: day (default), week (Monday to Sunday) or month. By week, each row is an average per day, and without
+        dates it is this week and the 3 before it; by month, this month and the 5 before it."""
+        with index.open() as connection:
+            return nutrition_answer(connection, today_in_berlin(now()), start_date, end_date, group_by)
+
+    @server.offer
+    def list_meals(start_date: str | None = None, end_date: str | None = None) -> str:
+        """Everything eaten on a day, or on each day of a period of up to 7 days: time, food, amount, calories, protein,
+        fat and carbs of every entry, and the day's total. For totals over more days, use get_nutrition.
+
+        Without parameters: the latest day with food. Only one of the two dates: that one day. Both days belong to the
+        period.
+
+        start_date, end_date: days in the form 2026-01-05."""
+        with index.open() as connection:
+            return meals_answer(connection, start_date, end_date)
+
+    @server.offer
+    def get_fitness_trend(metrics: list[TrendMetric] | None = None, start_date: str | None = None,
+                          end_date: str | None = None, group_by: Literal["week", "month"] = "week") -> str:
+        """How VO₂max, resting heart rate and trend weight develop over months: a table of averages, one row per week or
+        month, from the oldest to the newest. For the body weight of single days, use get_nutrition.
+
+        Without parameters: all three by week, for the last 26 weeks. Only start_date: from that day to today. Only
+        end_date: the same length up to that day.
+
+        metrics: a list of vo2max, resting_heart_rate and trend_weight.
+        start_date, end_date: days in the form 2026-01-05. The period is widened to whole weeks or months.
+        group_by: week (default, Monday to Sunday) or month, which without dates shows the last 6 months."""
+        with index.open() as connection:
+            return trend_answer(connection, today_in_berlin(now()), metrics, start_date, end_date, group_by)
 
     return server

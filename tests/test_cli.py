@@ -1172,8 +1172,22 @@ class TestCLIUpdateMapping:
         code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry")
 
         assert code == 1
-        assert 'has no column "Calories (kcal)"' in capsys.readouterr().out
+        captured = capsys.readouterr()
+        assert 'has no column "Calories (kcal)"' in captured.err
+        assert 'Unknown food "Haferflocken"' in captured.out
         assert not self.mappings.exists()
+
+    def test_skips_an_export_with_a_renamed_column(self, mocker, tmp_path, capsys):
+        headers = ["Energy (kcal)" if h == "Calories (kcal)" else h for h in FOOD_LOG_HEADERS]
+        (tmp_path / "data").mkdir()
+        write_food_log(tmp_path / "data" / "a.xlsx", [food_row("Milch")], headers=headers)
+        write_food_log(tmp_path / "data" / "b.xlsx", [food_row("Haferflocken")])
+
+        code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry")
+
+        assert code == 0
+        assert "Skipped" in capsys.readouterr().err
+        assert stored_mappings(str(self.db), str(self.mappings)) == {"Haferflocken": "cereals, oats, dry"}
 
     def test_does_not_read_exports_when_the_database_knows_the_food(self, mocker, tmp_path):
         self.write_db()

@@ -11,21 +11,23 @@ folder=${1:-infra/build}
 requirements=$(mktemp)
 trap 'rm -f "$requirements"' EXIT
 
-# build NAME MODULE...: NAME is the dependency group and the folder of the package, MODULE a file or folder of omni_pilot_cloud.
+# build NAME MODULE...: NAME is the dependency group and the folder of the package, MODULE a file or folder below src/,
+# without `.py`.
 build() {
     local name=$1 out="$folder/$1"
     shift
     rm -rf "$out"
-    mkdir -p "$out/omni_pilot_cloud"
+    mkdir -p "$out"
     uv export -q --locked --only-group "$name" --no-emit-project -o "$requirements"
     uv pip install -q --target "$out" --python-version 3.14 --python-platform aarch64-manylinux_2_28 \
         --only-binary :all: --no-deps --require-hashes -r "$requirements"
     rm -rf "$out/bin" "$out/.lock"
     for module in "$@"; do
-        if [ -d "src/omni_pilot_cloud/$module" ]; then
-            rsync -a --exclude __pycache__ "src/omni_pilot_cloud/$module" "$out/omni_pilot_cloud/"
+        mkdir -p "$out/$(dirname "$module")"
+        if [ -d "src/$module" ]; then
+            rsync -a --exclude __pycache__ "src/$module" "$out/$(dirname "$module")/"
         else
-            cp "src/omni_pilot_cloud/$module.py" "$out/omni_pilot_cloud/"
+            cp "src/$module.py" "$out/$module.py"
         fi
     done
     uv run -q --no-project -p 3.14 python -m compileall -q -j 0 --invalidation-mode unchecked-hash \
@@ -33,5 +35,6 @@ build() {
 }
 
 mkdir -p "$folder"
-build ingest __init__ errors store logs workout_file archiver health_index indexer handler
-build server __init__ errors store logs workout_file health_index server
+build ingest omni_pilot/{__init__,macrofactor} \
+    omni_pilot_cloud/{__init__,errors,store,logs,workout_file,export_file,archiver,health_index,nutrition_index,indexer,handler}
+build server omni_pilot_cloud/{__init__,errors,store,logs,workout_file,health_index,server}

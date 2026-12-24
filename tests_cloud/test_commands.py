@@ -31,11 +31,13 @@ ENDPOINT = {"endpoint_url": "https://lambda.invalid"}
 
 
 @pytest.mark.parametrize(("answer", "printed", "exit_code"), [
-    (({"indexed": 3, "failed": {}}, {}), ["Health Index rebuilt: 3 workouts"], 0),
-    (({"indexed": 1, "failed": {}}, {}), ["Health Index rebuilt: 1 workout"], 0),
+    (({"workouts": 3, "exports": 2, "failed": {}}, {}), ["Health Index rebuilt: 3 workouts, 2 exports"], 0),
+    (({"workouts": 1, "exports": 1, "failed": {}}, {}), ["Health Index rebuilt: 1 workout, 1 export"], 0),
+    (({"workouts": 0, "exports": 0, "failed": {}}, {}), ["Health Index rebuilt: 0 workouts, 0 exports"], 0),
     (
-        ({"indexed": 2, "failed": {"archive/workouts/A.json": "workout.start is missing"}}, {}),
-        ["Health Index rebuilt: 2 workouts", "Not indexed: archive/workouts/A.json: workout.start is missing"],
+        ({"workouts": 2, "exports": 0, "failed": {"archive/workouts/A.json": "workout.start is missing"}}, {}),
+        ["Health Index rebuilt: 2 workouts, 0 exports",
+         "Not indexed: archive/workouts/A.json: workout.start is missing"],
         1,
     ),
     (
@@ -83,7 +85,7 @@ def test_the_client_waits_for_the_whole_run_and_never_tries_twice():
 
 
 def test_main_returns_the_exit_code(monkeypatch):
-    client = FakeLambda(({"indexed": 0, "failed": {"archive/workouts/A.json": "reason"}}, {}))
+    client = FakeLambda(({"workouts": 0, "exports": 0, "failed": {"archive/workouts/A.json": "reason"}}, {}))
     monkeypatch.setattr(commands, "lambda_client", lambda: client)
     assert commands.main(["rebuild-index"]) == 1
     assert len(client.calls) == 1
