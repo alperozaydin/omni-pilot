@@ -10,6 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.data_age import DataAge, data_age
 from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, type_name
 
 
@@ -98,13 +99,12 @@ FROM watch_workouts AS workouts
 """
 
 
-def data_until(connection: sqlite3.Connection) -> str:
-    """The date of the workout that started last."""
-    last = connection.execute("SELECT date FROM watch_workouts ORDER BY start_utc DESC, workout_id DESC LIMIT 1")
-    row = last.fetchone()
-    if row is None:
-        raise ReadableError("There are no workouts in the Health Index yet.")
-    return row["date"]
+def age_with_workouts(connection: sqlite3.Connection) -> DataAge:
+    """How current the data is, for the tools that need a workout. Raises ReadableError when there is none."""
+    age = data_age(connection)
+    if age.workouts is None:
+        raise ReadableError("There are no workouts in the Health Index yet.", age=age)
+    return age
 
 
 def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
@@ -119,7 +119,7 @@ def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
         return Kind(type_name(raw[0]), raw)
     names = ", ".join(sorted({type_name(name) for name in in_index}))
     raise ReadableError(f"No workout has the type {text[:MAX_TYPE_NAME]}. Types in the Health Index: {names}.",
-                        data_until=data_until(connection))
+                        age=data_age(connection))
 
 
 def _plain(text: str) -> str:

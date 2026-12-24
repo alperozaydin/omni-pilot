@@ -7,14 +7,15 @@ import sqlite3
 from datetime import datetime
 
 from omni_pilot_cloud.server.answer import ReadableError, Section, Table, write
+from omni_pilot_cloud.server.data_age import DataAge
 from omni_pilot_cloud.server.formats import NOT_RECORDED, clock, day, effort, km, pace, time_of_day, type_name, whole
 from omni_pilot_cloud.server.periods import parse_day
 from omni_pilot_cloud.server.workouts import (
     STRENGTH,
     Summary,
+    age_with_workouts,
     before,
     by_id,
-    data_until,
     find_kind,
     kind_of,
     nearest_days,
@@ -37,12 +38,12 @@ _EARLIER_COLUMNS = ("Date", "Duration", "Avg HR", "Zone 3+", "Effort", "Steps", 
 def get_workout(connection: sqlite3.Connection, workout_id: str | None = None, date: str | None = None,
                 type: str | None = None) -> str:
     """Without parameters: the workout that started last."""
-    until = data_until(connection)
-    found = _find(connection, until, workout_id, date, type)
-    return write([_section(connection, summary) for summary in found], until)
+    age = age_with_workouts(connection)
+    found = _find(connection, age, workout_id, date, type)
+    return write([_section(connection, summary) for summary in found], age)
 
 
-def _find(connection: sqlite3.Connection, until: str, workout_id: str | None, date: str | None,
+def _find(connection: sqlite3.Connection, age: DataAge, workout_id: str | None, date: str | None,
           type: str | None) -> list[Summary]:
     if workout_id is not None:
         if date is not None or type is not None:
@@ -50,7 +51,7 @@ def _find(connection: sqlite3.Connection, until: str, workout_id: str | None, da
         summary = by_id(connection, workout_id)
         if summary is None:
             raise ReadableError(f"No workout has the ID {workout_id[:_LONGEST_ID]}. list_workouts shows the IDs.",
-                                data_until=until)
+                                age=age)
         return [summary]
     kind = None if type is None else find_kind(connection, type)
     if date is None:
@@ -60,7 +61,7 @@ def _find(connection: sqlite3.Connection, until: str, workout_id: str | None, da
     if not found:
         what = "workout" if kind is None else f"workout of the type {kind.label}"
         nearest = " and ".join(day(other) for other in nearest_days(connection, asked, kind) if other)
-        raise ReadableError(f"No {what} on {day(asked)}. Nearest days with one: {nearest}.", data_until=until)
+        raise ReadableError(f"No {what} on {day(asked)}. Nearest days with one: {nearest}.", age=age)
     return found
 
 

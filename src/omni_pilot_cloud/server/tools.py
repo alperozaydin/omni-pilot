@@ -20,12 +20,13 @@ from pydantic import ValidationError
 
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_nutrition import get_nutrition as nutrition_answer
 from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
 from omni_pilot_cloud.server.get_workout_series import Metric
 from omni_pilot_cloud.server.get_workout_series import get_workout_series as series_answer
 from omni_pilot_cloud.server.index_copy import IndexCopy
 from omni_pilot_cloud.server.list_workouts import list_workouts as list_answer
-from omni_pilot_cloud.server.periods import today_in_berlin
+from omni_pilot_cloud.server.periods import GroupBy, today_in_berlin
 from omni_pilot_cloud.store import Store
 
 CRASHED = "Something went wrong on the server."
@@ -141,5 +142,19 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         what get_workout shows as the Start of an interval step: 13:47 is 13.78."""
         with index.open() as connection:
             return series_answer(connection, store, workout_id, metrics, start_minute, end_minute)
+
+    @server.offer
+    def get_nutrition(start_date: str | None = None, end_date: str | None = None, group_by: GroupBy = "day") -> str:
+        """Calories, protein, fat and carbs with their targets, expenditure, body weight, trend weight and steps, as a
+        table from the oldest to the newest day, with the averages of the period. For the single foods, use list_meals.
+
+        Without parameters: the last 7 days, today included. Only start_date: from that day to today. Only end_date:
+        the same length up to that day. Both days belong to the period.
+
+        start_date, end_date: days in the form 2026-01-05. With week or month, the period is widened to whole ones.
+        group_by: day (default), week (Monday to Sunday) or month. By week, each row is an average per day, and without
+        dates it is this week and the 3 before it; by month, this month and the 5 before it."""
+        with index.open() as connection:
+            return nutrition_answer(connection, today_in_berlin(now()), start_date, end_date, group_by)
 
     return server

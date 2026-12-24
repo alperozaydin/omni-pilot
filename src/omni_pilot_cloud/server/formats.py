@@ -37,6 +37,17 @@ def km(meters: float | None) -> str | None:
     return None if meters is None else f"{meters / 1000:.2f} km"
 
 
+def kg(value: float | None) -> str | None:
+    return None if value is None else f"{_round(value * 10) / 10:.1f} kg"
+
+
+def with_target(value: float | None, target: float | None) -> str | None:
+    """`2050 (2200)`, or `2050` without a target."""
+    if value is None or target is None:
+        return whole(value)
+    return f"{whole(value)} ({whole(target)})"
+
+
 def pace(seconds: float | None, meters: float | None, swim: bool = False) -> str | None:
     """Time per km, or per 100 m for swims."""
     if seconds is None or not meters:
@@ -50,6 +61,12 @@ def day(iso_date: str | None) -> str | None:
         return None
     parsed = date.fromisoformat(iso_date)
     return f"{_WEEKDAYS[parsed.weekday()]} {parsed.day} {_MONTHS[parsed.month - 1]} {parsed.year}"
+
+
+def month(iso_date: str) -> str:
+    """`Jan 2026`"""
+    parsed = date.fromisoformat(iso_date)
+    return f"{_MONTHS[parsed.month - 1]} {parsed.year}"
 
 
 def time_of_day(iso_time: str) -> str:

@@ -14,6 +14,7 @@ from tests_cloud.helpers import (
     interval_run,
     sample_past,
     sample_run,
+    sample_week,
     simple_document,
     triathlon,
 )
@@ -57,7 +58,7 @@ Tue 30 Dec 2025 | 30:00    | 128    | 0:00    | 2      | 4.50 km  | 6:40 /km | P
 Sat 27 Dec 2025 | 45:00    | 152    | 32:15   | 8      | 8.00 km  | 5:38 /km | PAST-4
 Tue 23 Dec 2025 | 40:00    | 140    | 10:00   | 5      | 6.40 km  | 6:15 /km | PAST-5
 
-Workouts have arrived up to Mon 5 Jan 2026."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
 
 
 def some_workouts(tmp_path):
@@ -102,7 +103,7 @@ def test_picks_the_workout(tmp_path, question, shown):
     ({"workout_id": "RUN-1", "type": "running"}, ["workout_id", "alone"]),
     ({"type": "chess"}, ["chess", "Running", "Climbing", "Traditional strength training"]),
     ({"date": "5.1.2026"}, ["date", "2026-01-05"]),
-    ({"date": "2026-01-04"}, ["Sun 4 Jan 2026", "Sat 3 Jan 2026", "Mon 5 Jan 2026", "Workouts have arrived up to"]),
+    ({"date": "2026-01-04"}, ["Sun 4 Jan 2026", "Sat 3 Jan 2026", "Mon 5 Jan 2026", "Data has arrived up to"]),
 ])
 def test_readable_errors(tmp_path, question, texts):
     with pytest.raises(ReadableError) as caught:
@@ -114,7 +115,8 @@ def test_readable_errors(tmp_path, question, texts):
 def test_nothing_found_ends_with_the_age_of_the_data(tmp_path, question):
     with pytest.raises(ReadableError) as caught:
         get_workout(some_workouts(tmp_path), **question)
-    assert str(caught.value).split("\n")[1:] == ["Workouts have arrived up to Mon 5 Jan 2026."]
+    assert str(caught.value).split("\n")[1:] == [
+        "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."]
 
 
 def test_the_nearest_days_are_those_of_the_type(tmp_path):
@@ -143,7 +145,7 @@ def test_the_last_five_are_the_ones_before_it(tmp_path):
     other = simple_document("CLIMB", start="2026-01-06T18:00:00+01:00", activityType="climbing")
     answer = get_workout(connect(tmp_path, *runs, other), workout_id="RUN-7")
     assert [row["ID"] for row in table(answer, "Last 5")] == ["RUN-6", "RUN-5", "RUN-4", "RUN-3", "RUN-2"]
-    assert answer.endswith("Workouts have arrived up to Fri 9 Jan 2026.")
+    assert answer.endswith("Data has arrived up to: workouts Fri 9 Jan 2026, no nutrition data yet.")
 
 
 def test_workouts_with_the_same_start_keep_their_places(tmp_path):
@@ -230,7 +232,7 @@ def test_the_last_five_mark_a_zone_3_time_that_zones_cover_only_in_part(tmp_path
     answer = get_workout(connection)
     assert [(row["ID"], row["Zone 3+"]) for row in table(answer, "Last 5")] == [("LITTLE", "0:00*"), ("MOST", "0:00")]
     assert answer.endswith(f" | LITTLE\nFri 2 Jan 2026 | 45:00    | 95     | 0:00    | –      | MOST\n\n{line}\n\n"
-                           "Workouts have arrived up to Mon 5 Jan 2026.")
+                           "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
     little = get_workout(connection, workout_id="LITTLE")
     assert "Heart rate zones cover 1% of this workout." in little and "*" not in little
 
@@ -424,8 +426,10 @@ def test_lines_with_part_of_the_figures(tmp_path, changes, line):
 
 
 def test_an_empty_index(tmp_path):
-    with pytest.raises(ReadableError, match="no workouts in the Health Index yet"):
-        get_workout(connect(tmp_path))
+    with pytest.raises(ReadableError) as error:
+        get_workout(connect(tmp_path, sample_week()))
+    assert str(error.value) == ("There are no workouts in the Health Index yet.\n"
+                                "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet.")
 
 
 @pytest.mark.parametrize("text", ["", "yesterday", "2026-02-30", "2026-01-05T07:00:00", "2026-W02", "20260105"])

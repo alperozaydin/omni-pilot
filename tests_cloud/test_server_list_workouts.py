@@ -4,8 +4,8 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from omni_pilot_cloud.server.answer import ReadableError
-from omni_pilot_cloud.server.list_workouts import MAX_WORKOUTS, list_workouts
+from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError
+from omni_pilot_cloud.server.list_workouts import list_workouts
 from omni_pilot_cloud.server.periods import period, today_in_berlin
 from omni_pilot_cloud.server.workouts import in_period
 from tests_cloud.helpers import connect, dive, heart_rate_zones, sample_run, simple_document, triathlon
@@ -76,10 +76,10 @@ def test_pages_have_every_workout_once(tmp_path):
     first = call(connect(tmp_path, *documents), type="running")
     lines = first.split("\n")
     assert lines[0] == "62 workouts from Tue 9 Dec 2025 to Mon 5 Jan 2026, newest first. This page: 1 to 50."
-    assert len(ids(first)) == MAX_WORKOUTS
+    assert len(ids(first)) == MAX_ROWS
     assert "12 more. For the rest, call again with start_date=2025-12-09, end_date=2026-01-05, type=Running, cursor=" \
         in first
-    assert first.endswith("Workouts have arrived up to Mon 5 Jan 2026.")
+    assert first.endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
 
     (tmp_path / "later").mkdir()
     second = call(connect(tmp_path / "later", *documents), **next_call(first))
@@ -135,7 +135,7 @@ def test_no_workouts_in_the_period(tmp_path):
     with pytest.raises(ReadableError) as error:
         call(connection, type="climbing")
     assert str(error.value) == ("No workout of the type Climbing from Tue 9 Dec 2025 to Mon 5 Jan 2026.\n"
-                                "Workouts have arrived up to Mon 5 Jan 2026.")
+                                "Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
 
 
 def test_the_longest_page_fits(tmp_path):
@@ -161,7 +161,7 @@ Date           | Start | Type              | Duration | Avg HR | Zone 3+ | Effor
 Mon 5 Jan 2026 | 07:00 | Running (2 steps) | 40:00    | 150    | 21:30   | 7      | 7.00 km  | TEST-1
 Sun 4 Jan 2026 | 10:00 | Climbing          | –        | –      | –       | –      | –        | CLIMB
 
-Workouts have arrived up to Mon 5 Jan 2026."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
 
 
 def test_effort_estimates_are_marked(tmp_path):
@@ -180,7 +180,7 @@ Sun 4 Jan 2026 | 07:00 | Underwater diving | 45:00    | 95     | 0:00    | –  
 
 {LITTLE_COVERED}
 
-Workouts have arrived up to Mon 5 Jan 2026."""
+Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet."""
 
 
 @pytest.mark.parametrize("document", [

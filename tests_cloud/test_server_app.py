@@ -20,7 +20,16 @@ from omni_pilot_cloud.server import get_workout as get_workout_module
 from omni_pilot_cloud.server import tools
 from omni_pilot_cloud.server.app import _token, start
 from omni_pilot_cloud.server.login import Tokens, fingerprint
-from tests_cloud.helpers import archive, call, gateway_event, index_file_of, s3_error, sample_past, sample_run
+from tests_cloud.helpers import (
+    archive,
+    call,
+    gateway_event,
+    index_file_of,
+    s3_error,
+    sample_past,
+    sample_run,
+    sample_week,
+)
 
 HOST = "mcp.example.com"
 VERSIONS = ["2025-11-25", "2026-07-28"]
@@ -125,7 +134,7 @@ def test_answers_a_tool_call_once(app, version):
     [content] = result["content"]
     assert content["type"] == "text"
     assert content["text"].startswith("Running (2 steps), Mon 5 Jan 2026, 07:00 to 07:41\nID: TEST-1")
-    assert content["text"].endswith("Workouts have arrived up to Mon 5 Jan 2026.")
+    assert content["text"].endswith("Data has arrived up to: workouts Mon 5 Jan 2026, no nutrition data yet.")
 
 
 def test_every_tool_answers(app, store, version):
@@ -140,6 +149,16 @@ def test_every_tool_answers(app, store, version):
     assert not is_error and "0:00 to 1:00 of 41:00" in text and "101" in text
 
 
+def test_get_nutrition_answers(app, store, tmp_path, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), sample_week()))
+    is_error, text = ask(app, "get_nutrition", {"start_date": "2025-12-30", "end_date": "2026-01-04"}, version)
+    assert not is_error and text.startswith("Nutrition from Tue 30 Dec 2025 to Sun 4 Jan 2026, by day.")
+    is_error, text = ask(app, "get_nutrition", {"group_by": "week"}, version)  # Wed 7 Jan has begun in Berlin
+    assert not is_error and "Mon 5 Jan 2026 (so far) | 0 of 3" in text
+    is_error, text = ask(app, "get_nutrition", {"group_by": "year"}, version)
+    assert is_error and text.startswith("group_by") and all(name in text for name in ("day", "week", "month"))
+
+
 def test_lists_three_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
@@ -148,9 +167,10 @@ def test_lists_three_read_only_tools(app, version):
         "get_workout": ["workout_id", "date", "type"],
         "list_workouts": ["start_date", "end_date", "type", "cursor"],
         "get_workout_series": ["workout_id", "metrics", "start_minute", "end_minute"],
+        "get_nutrition": ["start_date", "end_date", "group_by"],
     }
     assert {name: tool["inputSchema"].get("required", []) for name, tool in tools.items()} == {
-        "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"],
+        "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"], "get_nutrition": [],
     }
     for tool in tools.values():
         assert tool["annotations"] == {

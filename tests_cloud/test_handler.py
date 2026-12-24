@@ -71,7 +71,8 @@ def test_the_command_rebuilds(store, log):
     assert summary == {"job": "rebuild", "outcome": "rebuilt", "workouts": 1, "exports": 0, "failed": 1}
 
 
-@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/", "exports/", "macrofactor/", "macrofactor/.check"])
+@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/", "exports/",
+                                 "macrofactor/", "macrofactor/.check"])
 def test_ignores_what_is_no_workout(store, log, key):
     version = upload(store, key, b"")
     assert run(s3_event((key, version)), store) == {"processed": 0}

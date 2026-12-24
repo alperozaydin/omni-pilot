@@ -5,7 +5,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.export_file import read_export_file
+from omni_pilot_cloud.nutrition_index import add_export
 from omni_pilot_cloud.workout_file import read_workout
 from tests.helpers import FOOD_LOG_HEADERS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
@@ -329,6 +330,32 @@ def export_file(days=(), foods=(), sessions=(), *, made: str | None = "2026-01-0
     return file.getvalue()
 
 
+_TARGETS = {"target_kcal": 2200, "target_protein": 140, "target_fat": 75, "target_carbs": 241}
+# (day, calories, protein, fat, carbs, expenditure, weight, trend weight, steps)
+_SAMPLE_DAYS = [
+    ("2025-12-30", 2050, 128, 70, 227, 2410, 80.4, 80.6, 8120),
+    ("2025-12-31", 2310, 141, 82, 252, 2408, None, 80.6, 10450),
+    ("2026-01-01", None, None, None, None, 2405, None, 80.5, 6200),
+    ("2026-01-02", 2120, 133, 74, 236, 2407, 80.5, 80.5, 9030),
+    ("2026-01-03", 2240, 138, 78, 241, 2404, 80.2, 80.4, 7500),
+    ("2026-01-04", 900, 55, 30, 102, 2402, 80.1, 80.4, 2100),
+]
+
+
+def sample_week() -> bytes:
+    """The export behind the design's sample answers (§7.1 and §7.2), made during its last day."""
+    days = [
+        quick_day(day, kcal, protein=protein, fat=fat, carbs=carbs, expenditure=expenditure, weight=weight, trend=trend,
+                  steps=steps, **(_TARGETS if kcal is not None else {}))
+        for day, kcal, protein, fat, carbs, expenditure, weight, trend, steps in _SAMPLE_DAYS
+    ]
+    foods = [
+        food("2026-01-04", "Test Porridge", 310, time="08:10", grams=250, protein=12, fat=6, carbs=50),
+        food("2026-01-04", "Test Lasagne", 590, time="12:45", grams=100, protein=43, fat=24, carbs=52),  # a photo meal
+    ]
+    return export_file(days, foods, made="2026-01-04T14:00:00")
+
+
 def upload(store, key: str, body: bytes) -> str:
     """Put a file into the bucket like the phone does. Returns the version ID that S3 names in its event."""
     return store._client.put_object(Bucket=store._bucket, Key=key, Body=body)["VersionId"]
@@ -421,22 +448,29 @@ def deliver(store) -> None:
             run(s3_event((key, version_id)), store)
 
 
-def _build_index(tmp_path: Path, documents: tuple[dict, ...]) -> Path:
+def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...]) -> Path:
     path = tmp_path / "built-index" / "health.sqlite"
     path.parent.mkdir(exist_ok=True)
     with closing(health_index.create(path)) as connection:
         for document in documents:
+            if isinstance(document, bytes):
+                export = read_export_file(document)
+                add_export(connection, export, export.key, '"e"', datetime(2026, 1, 10, tzinfo=UTC))
+                continue
             workout = read_workout(watch_file(document))
             health_index.add_workout(connection, workout, f"archive/workouts/{workout.workout_id}.json", '"e"')
     return path
 
 
-def index_file_of(tmp_path: Path, *documents: dict) -> bytes:
-    """A Health Index with these files in it, as S3 would hold it. Built in a folder of its own below `tmp_path`."""
+def index_file_of(tmp_path: Path, *documents: dict | bytes) -> bytes:
+    """A Health Index with these files in it (exports are bytes), as S3 would hold it.
+
+    Built in a folder of its own below `tmp_path`.
+    """
     return _build_index(tmp_path, documents).read_bytes()
 
 
-def connect(tmp_path: Path, *documents: dict) -> sqlite3.Connection:
+def connect(tmp_path: Path, *documents: dict | bytes) -> sqlite3.Connection:
     """The same index, opened with rows as sqlite3.Row."""
     connection = sqlite3.connect(_build_index(tmp_path, documents))
     connection.row_factory = sqlite3.Row
