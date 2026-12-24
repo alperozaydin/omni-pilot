@@ -44,6 +44,7 @@ Durations are min:s or h:min:s. Dates and times of day are the workout's own loc
 "no food logged" means that MacroFactor has the day without food. "no data" means that no export has arrived for the \
 day.
 Averages of calories, macros and targets leave out days without food and a partly logged day. The answer names them.
+When you make a table from an answer, keep every row that has a figure, and say so when you leave out rows without one.
 The last line of an answer says up to which day workouts and nutrition have arrived. Mention it only when it matters: \
 the data ends before the period the user asked about, or the user asks about today."""
 

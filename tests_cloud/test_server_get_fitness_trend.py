@@ -43,6 +43,7 @@ Mon 29 Dec 2025         | 42.5   | 57         | 80.5 kg
 Mon 5 Jan 2026 (so far) | –      | –          | –
 
 {BOTH}
+Weeks without a figure: VO₂max 1 of 2, resting heart rate 1 of 2, trend weight 1 of 2.
 No data before Tue 30 Dec 2025.
 
 Data has arrived up to: workouts Sun 4 Jan 2026, nutrition Sun 4 Jan 2026."""
@@ -80,6 +81,17 @@ def test_a_week_without_a_figure_has_gaps(tmp_path):
     answer = call(tmp_path, workout("OLD", "2025-12-16T07:00:00+01:00", 40.0, 60), *WORKOUTS)
     assert list(rows(answer)) == ["Mon 15 Dec 2025", "Mon 22 Dec 2025", "Mon 29 Dec 2025", "Mon 5 Jan 2026 (so far)"]
     assert rows(answer)["Mon 22 Dec 2025"] == ["–", "–"]
+
+
+def test_gaps_are_counted_per_metric(tmp_path):
+    """An AI client tends to leave rows without a figure out of its own table. The line tells it what it leaves out."""
+    old = workout("OLD", "2025-12-16T07:00:00+01:00", 40.0)
+    weeks = call(tmp_path, old, *WORKOUTS, sample_week())
+    assert "\nWeeks without a figure: VO₂max 2 of 4, resting heart rate 3 of 4, trend weight 3 of 4.\n" in weeks
+    months = call(tmp_path, *WORKOUTS, sample_week(), group_by="month")
+    assert "\nMonths without a figure: VO₂max 1 of 2, resting heart rate 1 of 2.\n" in months
+    january = call(tmp_path, *WORKOUTS, start_date="2026-01-01", group_by="month")
+    assert "without a figure" not in january
 
 
 def test_only_trend_weight_needs_no_workout(tmp_path):

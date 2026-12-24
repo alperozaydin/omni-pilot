@@ -217,7 +217,8 @@ def test_says_how_to_read_the_answers(app):
     answer = send(app, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
     instructions = json.loads(answer["body"])["result"]["instructions"]
     for part in ("Read-only", "Zone 3+ Time", "h:min:s", "not recorded", "MacroFactor", "no food logged",
-                 "no data", "partly logged", "up to which day workouts and nutrition have arrived"):
+                 "no data", "partly logged", "up to which day workouts and nutrition have arrived",
+                 "keep every row that has a figure"):
         assert part in instructions
 
 

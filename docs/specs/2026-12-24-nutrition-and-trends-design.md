@@ -202,13 +202,14 @@ Mon 21 Jul 2025         | –      | –          | 81.9 kg
 Mon 5 Jan 2026 (so far) | 42.0   | 57         | –
 
 VO₂max in ml/kg/min, resting heart rate in bpm. Both exist only on days with a Watch Workout.
+Weeks without a figure: VO₂max 9 of 26, resting heart rate 9 of 26, trend weight 1 of 26.
 Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026.
 ```
 
 - **Without dates:** the last 6 months, which is 26 weeks or 6 months with the current one. Weeks and months are whole ones, as in §7.1.
 - **VO₂max and resting heart rate:** the watch file holds the latest values before the workout started, not those of the day it was exported (checked in BAR-130), so an old workout exported late still has its own. Per day, the value from the last Watch Workout that has one. Then the average of the week's or month's days.
 - **Trend weight:** from MacroFactor, the average of the days that have one.
-- A week without a figure has a row with gaps. At most 50 rows, as in §7.1.
+- A week without a figure has a row with gaps, and a line counts these weeks for each metric: Claude left them out of its own table in the live check, and with them a week that had a figure. The server's instructions also ask for every row that has one. At most 50 rows, as in §7.1.
 - A metric without any value in the period is named. If none has one, that is a readable error.
 
 ## 8. Logs
@@ -256,7 +257,7 @@ Only after the user has approved the diff and the deploy:
 - **A new export:** copied to `macrofactor/macrofactor.xlsx`, it was in `exports/` with the same bytes and in the index within a few seconds.
 - **The merge:** the daily rows and the number of entries per day in the live index equal those of a separately written merge of all real exports.
 - **Logs:** one line per job, with the export's key and nothing else from the file. The server's lines hold no figure or date.
-- **The new tools:** run on a copy of the live index, they name days without food and leave them out of the averages. Asking through Claude, and the comparison with MacroFactor, are still open.
+- **The new tools:** run on a copy of the live index, they name days without food and leave them out of the averages. Asked through Claude, `get_nutrition` and `get_fitness_trend` answered, and the user found the figures right. `list_meals` hasn't been asked through Claude yet.
 
 ## 11. Documentation
 

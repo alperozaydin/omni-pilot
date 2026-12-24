@@ -76,25 +76,32 @@ def get_fitness_trend(connection: sqlite3.Connection, today: date, metrics: list
         raise ReadableError(f"No {listed} from {day(first.isoformat())} to {day(last.isoformat())}.", age=age)
 
     shown = [_METRICS[name] for name in found]
+    cells = [
+        tuple(_METRICS[name].show(average(value for one, value in values.items() if span.first <= one <= span.last))
+              for name, values in found.items())
+        for span in rows[-MAX_ROWS:]
+    ]
     table = Table(
         (GROUP_COLUMNS[group_by], *(metric.column for metric in shown)),
-        [
-            (span_name(span, group_by), *(
-                _METRICS[name].show(average(value for one, value in values.items() if span.first <= one <= span.last))
-                for name, values in found.items()
-            ))
-            for span in rows[-MAX_ROWS:]
-        ],
+        [(span_name(span, group_by), *figures) for span, figures in zip(rows[-MAX_ROWS:], cells)],
         f"Fitness trend from {day(first.isoformat())} to {day(last.isoformat())}, averages by {group_by}",
     )
     notes = _units([metric for metric in shown if metric.unit])
     notes += [f"{_METRICS[name].title}: not recorded in this period." for name in asked if name not in found]
+    notes += _gaps(shown, cells, group_by)
     if begin < min(days):
         notes.append(f"No data before {day(min(days).isoformat())}.")
     if len(rows) > MAX_ROWS:
         only = "" if len(asked) == len(_METRICS) else f", metrics={json.dumps(asked)}"
         notes.append(call_again(rows[:-MAX_ROWS], group_by) + only)
     return write([Section("trend", [table, "\n".join(notes)] if notes else [table])], age)
+
+
+def _gaps(shown: list[_Metric], cells: list[tuple[str | None, ...]], group_by: str) -> list[str]:
+    """How many rows have no figure: an AI client that leaves them out of its own table can say so."""
+    counts = [sum(figure is None for figure in column) for column in zip(*cells)]
+    named = [f"{metric.name} {count} of {len(cells)}" for metric, count in zip(shown, counts) if count]
+    return [f"{group_by.capitalize()}s without a figure: {', '.join(named)}."] if named else []
 
 
 def _units(from_workouts: list[_Metric]) -> list[str]:
