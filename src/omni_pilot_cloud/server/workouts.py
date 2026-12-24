@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Literal, Protocol
 
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.data_age import DataAge, data_age
@@ -70,15 +71,25 @@ class Summary:
         return bool(self.duration_s and self.zones_s) and self.zones_s / self.duration_s < _ENOUGH_ZONES
 
 
-def zone3_cell(summary: Summary) -> str | None:
+class HasZones(Protocol):
+    """A Watch Workout, or a Workout Entry."""
+
+    @property
+    def zone3_s(self) -> float | None: ...
+
+    @property
+    def zones_cover_little(self) -> bool: ...
+
+
+def zone3_cell(one: HasZones) -> str | None:
     """Zone 3+ Time in a list. A `*` marks one that may be too low, and `zone3_notes` explains it."""
-    time = clock(summary.zone3_s)
-    return f"{time}*" if time and summary.zones_cover_little else time
+    time = clock(one.zone3_s)
+    return f"{time}*" if time and one.zones_cover_little else time
 
 
-def zone3_notes(shown: list[Summary]) -> list[str]:
+def zone3_notes(shown: Sequence[HasZones]) -> list[str]:
     """The line that belongs under a list of these workouts, when a `*` is in it."""
-    if not any((zone3_cell(summary) or "").endswith("*") for summary in shown):
+    if not any((zone3_cell(one) or "").endswith("*") for one in shown):
         return []
     return [f"* Heart rate zones cover less than {_ENOUGH_ZONES:.0%} of this workout, "
             "so the real Zone 3+ Time may be longer."]
@@ -157,8 +168,8 @@ def in_period(connection: sqlite3.Connection, start: str, end: str, kind: Kind |
     return _summaries(connection, f"date BETWEEN ? AND ? AND {condition}", (start, end, *values), "DESC")
 
 
-def before(connection: sqlite3.Connection, summary: Summary, limit: int = 5) -> list[Summary]:
-    """The workouts of the same kind that started before this one, newest first."""
+def before(connection: sqlite3.Connection, summary: Summary, limit: int) -> list[Summary]:
+    """The workouts of the same kind that started before this one, newest first. A limit of -1 is none."""
     condition, values = _of_kind(kind_of(summary))
     return _summaries(connection, f"(start_utc, workout_id) < (?, ?) AND {condition}",
                       (summary.start_utc, summary.workout_id, *values), "DESC", limit)

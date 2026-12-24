@@ -10,12 +10,17 @@ from omni_pilot_cloud.server.workouts import number
 from tests_cloud.helpers import (
     connect,
     dive,
+    export_file,
     heart_rate_zones,
     interval_run,
+    lift,
+    muscle_sheets,
+    quick_day,
     sample_past,
     sample_run,
     sample_week,
     simple_document,
+    strength_set,
     triathlon,
 )
 
@@ -173,7 +178,7 @@ def test_the_pace_in_the_last_five_is_over_the_active_time(tmp_path):
 
 def test_both_strength_types_are_one_kind_and_say_that_sets_are_missing(tmp_path):
     connection = some_workouts(tmp_path)
-    line = "Sets, reps and load aren't part of these answers yet."
+    line = "Sets, reps and load are missing: no MacroFactor export for this day yet. Share a new export to add them."
     newer, older = get_workout(connection, workout_id="LIFT-2"), get_workout(connection, workout_id="LIFT-1")
     assert line in newer and line in older and line not in get_workout(connection, type="running")
     assert [row["ID"] for row in table(newer, "Last 5")] == ["LIFT-1"]
@@ -439,3 +444,229 @@ def test_an_empty_index(tmp_path):
 def test_a_day_that_is_none_is_a_readable_error(text):
     with pytest.raises(ReadableError, match="start_date.*2026-01-05"):
         parse_day("start_date", text)
+
+
+JAN_1, JAN_5 = "2026-01-01", "2026-01-05"
+STRENGTH_EXPECTED = """\
+Traditional strength training, Mon 5 Jan 2026, 09:00 to 09:52
+ID: TEST-1
+
+Average heart rate: 128 bpm
+Zone 3+ Time: 4:10
+Duration: 47:00 active, 52:00 from start to end
+Effort: 7 of 10, your rating
+
+Lower A (Test Program), 47:40 in MacroFactor. 4 warm-up sets not shown.
+Working Sets as kg × reps @ RIR. Change: heaviest load and all reps against the last time.
+Exercise     | Superset | Working Sets             | e1RM    | Last time                             | Change
+Test Squat   | SS1      | 22.5 × 9 @2, 22.5 × 8 @1 | 30.8 kg | Thu 1 Jan 2026: 20 × 10 @2, 20 × 9 @1 | +2.5 kg, −2 reps
+Test Push-Up | SS1      | 15 @2, 14 @1, 12 @0      | –       | Thu 1 Jan 2026: 15 @2, 12 @1          | +14 reps, +1 set
+Test Curl    |          | 10 × 10 @1               | 13.7 kg | –                                     | first time
+
+Heart rate zones (limits Apple used)
+Zone | bpm              | Time
+1    | under 120        | 10:00
+2    | 120 to under 140 | 32:50
+3    | 140 to under 155 | 3:20
+4    | 155 to under 170 | 0:50
+5    | 170 and up       | 0:00
+
+Last 5 before this one with at least half of the same exercises
+Date           | Session | Duration | Avg HR | Zone 3+ | Effort | Sets | Reps | ID
+Thu 1 Jan 2026 | Lower A | 46:10    | 126    | 3:30    | 6      | 4    | 46   | TEST-0
+
+Data has arrived up to: workouts Mon 5 Jan 2026, strength sessions Mon 5 Jan 2026, no nutrition data yet."""
+
+
+def logged(day, exercise, *sets, **cells):
+    """Rows of the Workout Log: one per (load, reps, RIR)."""
+    return [strength_set(day, exercise, *one, **cells) for one in sets]
+
+
+def lift_on(day, workout_id=None, **options):
+    return lift(workout_id or f"LIFT-{day}", f"2026-01-{day:02d}T09:00:00+01:00", **options)
+
+
+def test_the_whole_answer_of_a_strength_workout(tmp_path):
+    now = {**lift("TEST-1", seconds=2820), "zones": heart_rate_zones(600, 1970, 200, 50, 0)}
+    earlier = {**lift("TEST-0", "2026-01-01T09:00:00+01:00", 2770, statistics={"heartRate": {"average": 126}},
+                      effort={"rated": 6}), "zones": heart_rate_zones(600, 1960, 210, 0, 0)}
+    export = export_file(sessions=[
+        *logged(JAN_1, "Test Squat ∈ SS1", (20, 10, 2), (20, 9, 1), duration=2800),
+        *logged(JAN_1, "Test Push-Up ∈ SS1", (None, 15, 2), (None, 12, 1), duration=2800),
+        *logged(JAN_5, "Test Squat ∈ SS1", *[(10, 12, None)] * 4, duration=2860, kind="Warm-Up Set"),
+        *logged(JAN_5, "Test Squat ∈ SS1", (22.5, 9, 2), (22.5, 8, 1), duration=2860),
+        *logged(JAN_5, "Test Push-Up ∈ SS1", (None, 15, 2), (None, 14, 1), (None, 12, 0), duration=2860),
+        *logged(JAN_5, "Test Curl", (10, 10, 1), duration=2860),
+    ])
+    assert get_workout(connect(tmp_path, now, earlier, export)) == STRENGTH_EXPECTED
+
+
+SHARE = "Share a new export to add them."
+MISSING = {
+    "not_logged": (export_file([quick_day(JAN_5)], sessions=[strength_set("2026-01-06")]),
+                   "this workout is not logged in MacroFactor."),
+    "not_reached": (export_file([quick_day(JAN_5)], sessions=[strength_set("2026-01-03")]),
+                    f"MacroFactor's strength data doesn't reach past this day yet. {SHARE}"),
+    "no_export": (export_file([quick_day("2026-01-03")]), f"no MacroFactor export for this day yet. {SHARE}"),
+    "too_far": (export_file(sessions=[strength_set(JAN_5, duration=1810)]),
+                "not linked, the durations are too far apart. This day has: Lower A, 30:10."),
+    "ambiguous": (export_file(sessions=[strength_set(JAN_5), strength_set(JAN_5, duration=2990, workout=None)]),
+                  "not linked, more than one match is possible. "
+                  "This day has: Lower A, 50:00; Unnamed session, 49:50."),
+    "no_duration": (export_file(sessions=[strength_set(JAN_5, duration=None)]),
+                    "not linked, a duration is missing. This day has: Lower A, duration not recorded."),
+}
+
+
+@pytest.mark.parametrize("missing", MISSING)
+def test_without_sets_everything_else_is_there(tmp_path, missing):
+    export, text = MISSING[missing]
+    answer = get_workout(connect(tmp_path, lift("A"), lift_on(2), export), workout_id="A")
+    parts = answer.split("\n\n")
+    assert parts[1] == ("Average heart rate: 128 bpm\nZone 3+ Time: 15:00\n"
+                        "Duration: 50:00 active, 55:00 from start to end\nEffort: 7 of 10, your rating")
+    assert parts[2] == f"Sets, reps and load are missing: {text}"
+    assert [row["Time"] for row in table(answer, "Heart rate zones (")] == ["10:00", "25:00", "11:40", "3:20", "0:00"]
+    assert [row["ID"] for row in table(answer, "Last 5 before this one, same type")] == ["LIFT-2"]
+    titles = [part.split("\n")[0] for part in parts if "not linked\n" in part]
+    assert titles == {"too_far": ["Lower A (Test Program), not linked"],
+                      "ambiguous": ["Lower A (Test Program), not linked", "Unnamed session, not linked"],
+                      "no_duration": ["Lower A (Test Program), not linked"]}.get(missing, [])
+
+
+def test_the_sets_of_a_session_that_is_not_linked(tmp_path):
+    export = export_file(sessions=[
+        *logged(JAN_5, "Test Row", (20, 10, 2), (20, 9, 1), duration=1800),
+        *logged(JAN_5, "Test Row", (10, 9, None), duration=1800, kind="Warm-Up Set")])
+    answer = get_workout(connect(tmp_path, lift("A"), export))
+    assert "Lower A (Test Program), not linked. 1 warm-up set not shown.\nWorking Sets as kg × reps @ RIR.\n" in answer
+    assert rows_of(answer) == {
+        "Test Row": {"Exercise": "Test Row", "Working Sets": "20 × 10 @2, 20 × 9 @1", "e1RM": "28.0 kg"}}
+
+
+def test_a_strength_workout_without_any_export_at_all(tmp_path):
+    answer = get_workout(connect(tmp_path, lift("A")))
+    assert f"Sets, reps and load are missing: {MISSING['no_export'][1]}" in answer
+    assert "Average heart rate: 128 bpm" in answer and "No earlier workout of this type." in answer
+
+
+def test_a_later_export_changes_the_reason(tmp_path):
+    first = export_file([quick_day(JAN_5)], sessions=[strength_set("2026-01-03")])
+    later = export_file([quick_day(JAN_5)], sessions=[strength_set("2026-01-07")])
+    assert MISSING["not_reached"][1] in get_workout(connect(tmp_path, lift("A"), first))
+    assert MISSING["not_logged"][1] in get_workout(connect(tmp_path, lift("A"), first, later))
+
+
+def rows_of(answer, title="Lower A"):
+    """The exercises of a session's table: its title has two lines."""
+    lines = next(part for part in answer.split("\n\n") if part.startswith(title)).split("\n")[2:]
+    names, *rows = ([cell.strip() for cell in line.split(" | ")] for line in lines)
+    return {row[0]: dict(zip(names, row, strict=True)) for row in rows}
+
+
+def test_last_time_is_found_in_another_session(tmp_path):
+    export = export_file(sessions=[
+        *logged("2026-01-02", "Test Row", (20, 10, 2), workout="Other Program (Mix)"),
+        *logged("2026-01-02", "Test Dip", (None, 8, 2), workout="Other Program (Mix)"),
+        *logged("2026-01-03", "Test Curl", (10, 8, 2)),
+        *logged(JAN_5, "Test Row", (20, 11, 1)), *logged(JAN_5, "Test Squat", (50, 5, 2))])
+    rows = rows_of(get_workout(connect(tmp_path, lift_on(2), lift_on(3), lift_on(5), export)))
+    assert (rows["Test Row"]["Last time"], rows["Test Row"]["Change"]) == (
+        "Fri 2 Jan 2026: 20 × 10 @2", "same load, +1 rep")
+    assert (rows["Test Squat"]["Last time"], rows["Test Squat"]["Change"]) == ("–", "first time")
+    assert "Superset" not in rows["Test Row"]
+
+
+def test_a_renamed_session_and_exercise_are_still_compared(tmp_path):
+    export = export_file(sessions=[
+        *logged("2026-01-02", "Old Test Row", (20, 10, 2), workout="Old Program (Back)"),
+        *logged(JAN_5, "Test Row", (22.5, 10, 2))])
+    connection = connect(tmp_path, lift_on(2), lift_on(5), export)
+    assert rows_of(get_workout(connection))["Test Row"]["Change"] == "first time"
+    connection.execute("INSERT INTO exercise_aliases VALUES ('old test row', 'Test Row')")
+    answer = get_workout(connection)
+    assert rows_of(answer)["Test Row"]["Change"] == "+2.5 kg, same reps"
+    assert [row["Session"] for row in table(answer, "Last 5 before this one with at least half")] == ["Back"]
+
+
+def test_the_last_five_share_half_of_the_exercises(tmp_path):
+    def session(day, *names):
+        return [strength_set(f"2026-01-{day:02d}", name) for name in names]
+
+    export = export_file(sessions=[
+        *session(5, "A", "B", "C"),
+        *session(4, "A", "B", "D"),  # 2 of 4
+        *session(3, "A", "B", "D", "E"),  # 2 of 5
+        *session(2, "D", "E")])
+    connection = connect(tmp_path, *(lift_on(day) for day in (2, 3, 4, 5)), export)
+    title = "Last 5 before this one with at least half of the same exercises"
+    assert [row["ID"] for row in table(get_workout(connection), title)] == ["LIFT-4"]
+    assert "No earlier workout with at least half of the same exercises." in get_workout(connection, "LIFT-2")
+
+
+def test_an_unlinked_session_is_never_the_last_time(tmp_path):
+    export = export_file(sessions=[strength_set("2026-01-03"), strength_set(JAN_5)])
+    answer = get_workout(connect(tmp_path, lift_on(5), export))
+    assert rows_of(answer)["Test Squat"]["Change"] == "first time" and "3 Jan" not in answer
+
+
+def test_one_workout_for_two_sessions(tmp_path):
+    export = export_file(sessions=[
+        strength_set(JAN_5, "Test Squat", duration=1800),
+        strength_set(JAN_5, "Test Row", workout="Test Program (Upper A)", duration=1200)])
+    answer = get_workout(connect(tmp_path, lift("A"), export))
+    line = "Heart rate, zones and effort cover both sessions."
+    assert shown_ids(answer) == ["A"] and answer.count(line) == 1
+    assert answer.index("Effort") < answer.index(line) < answer.index("Lower A") < answer.index("Upper A") \
+        < answer.index("Heart rate zones (")
+    assert list(rows_of(answer, "Lower A")) == ["Test Squat"] and list(rows_of(answer, "Upper A")) == ["Test Row"]
+
+
+def test_two_workouts_for_one_session(tmp_path):
+    connection = connect(
+        tmp_path, lift("A", seconds=1200), lift("B", "2026-01-05T09:30:00+01:00", 1200,
+                                                statistics={"heartRate": {"average": 141}}),
+        lift_on(6, seconds=2400),
+        export_file(sessions=[strength_set(JAN_5, duration=2400), strength_set("2026-01-06", duration=2400)]))
+    answer = get_workout(connection, workout_id="A")
+    assert get_workout(connection, workout_id="B") == get_workout(connection, date=JAN_5) == answer
+    assert shown_ids(answer) == ["A", "B"]
+    assert answer.index("128 bpm") < answer.index("Heart rate zones (") < answer.index("ID: B") \
+        < answer.index("141 bpm") < answer.rindex("Heart rate zones (") < answer.index("Lower A") \
+        < answer.index("No earlier workout")
+    assert answer.count("Lower A") == 1
+    [earlier] = table(get_workout(connection), "Last 5")
+    assert earlier == {
+        "Date": "Mon 5 Jan 2026", "Session": "Lower A", "Duration": "40:00", "Avg HR": "135", "Zone 3+": "30:00",
+        "Effort": "7 / 7", "Sets": "1", "Reps": "8", "ID": "A"}
+
+
+def test_the_latest_workout_ignores_a_later_session_without_one(tmp_path):
+    export = export_file(sessions=[strength_set(JAN_5), strength_set("2026-01-07")])
+    assert shown_ids(get_workout(connect(tmp_path, lift("A"), export), type="strength")) == ["A"]
+
+
+def test_names_with_a_line_break_or_a_pipe_stay_one_cell(tmp_path):
+    odd = {"workout": "Test\nProgram (Lower | A)"}
+    export = export_file(sessions=[strength_set(JAN_5, "Test\nRow | wide", **odd), strength_set(JAN_5, "|", **odd),
+                                   strength_set("2026-01-02", "Test\nRow | wide", **odd)])
+    answer = get_workout(connect(tmp_path, lift("A"), lift_on(2), export))
+    assert "\n\nLower A (Test Program), 50:00 in MacroFactor.\n" in answer
+    assert list(rows_of(answer)) == ["Test Row wide", "–"]
+    assert table(answer, "Last 5")[0]["Session"] == "Lower A"
+
+
+def test_a_session_with_only_warm_ups(tmp_path):
+    export = export_file(sessions=[strength_set(JAN_5, kind="Warm-Up Set")])
+    answer = get_workout(connect(tmp_path, lift("A"), export))
+    assert "Lower A (Test Program), 50:00 in MacroFactor. 1 warm-up set not shown.\nNo Working Sets.\n\n" in answer
+    assert "No earlier workout with at least half" in answer
+
+
+def test_never_shows_volume(tmp_path):
+    export = export_file(sessions=[strength_set(JAN_5, weight=43.21)],
+                         sheets=muscle_sheets((JAN_5, {"Quads": 98.76})))
+    answer = get_workout(connect(tmp_path, lift("A"), export))
+    assert "43.21" in answer
+    assert not re.search("volume|9876|98.76|345.68", answer, flags=re.IGNORECASE)

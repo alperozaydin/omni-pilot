@@ -12,7 +12,7 @@ from datetime import date
 
 from omni_pilot_cloud.health_index import plain_name
 from omni_pilot_cloud.server.answer import GAP
-from omni_pilot_cloud.server.formats import decimal, load, signed, whole
+from omni_pilot_cloud.server.formats import decimal, load, one_line, signed, whole
 from omni_pilot_cloud.server.periods import day_ranges
 
 SAME_WORKOUT = 0.5  # share of all their exercises that two workouts have in common
@@ -59,6 +59,11 @@ def linked_sessions(connection: sqlite3.Connection) -> dict[str, list[Session]]:
     for link in links:
         found.setdefault(link["workout_id"], []).append(by_key[link["session_key"]])
     return found
+
+
+def session_name(session: Session) -> str:
+    """For showing it. Names change, so nothing is ever compared by them."""
+    return one_line(session.name or "") or "Unnamed session"
 
 
 def unlinked_sessions(connection: sqlite3.Connection, first: str, last: str) -> list[Session]:
