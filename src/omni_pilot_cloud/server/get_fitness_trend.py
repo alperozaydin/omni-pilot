@@ -61,9 +61,10 @@ def get_fitness_trend(connection: sqlite3.Connection, today: date, metrics: list
     asked = [name for name in _METRICS if not metrics or name in metrics]
     recorded = {name: _METRICS[name].values(connection, date.min, date.max) for name in asked}
     days = [one for values in recorded.values() for one in values]
-    period = (start_date, end_date, max([today, *days]), group_by, _DEFAULT_COUNT[group_by])
-    begin, end = whole_period(*period)
-    rows = spans(*period, min(days)) if days else []
+    period = (start_date, end_date, today, group_by, _DEFAULT_COUNT[group_by])
+    latest = max(days, default=None)
+    begin, end = whole_period(*period, latest=latest)
+    rows = spans(*period, min(days), latest=latest) if days else []
     first, last = (rows[0].first, rows[-1].last) if rows else (begin, end)
     found = {
         name: values for name in asked

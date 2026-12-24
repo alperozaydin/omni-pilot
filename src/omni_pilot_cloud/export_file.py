@@ -67,15 +67,18 @@ def read_export_file(body: bytes) -> Export:
         foods=foods,
         food_log_complete=not set(missing) & set(macrofactor.NEEDED_FOOD_COLUMNS),
         last_day=max((day["date"] for day in days), default=None),
-        partial_day=_partial_day(days, foods),
+        partial_day=_partial_day(days, foods, export.made_at),
         findings=_findings(export),
     )
 
 
-def _partial_day(days: list[NutritionDay], foods: dict[str, list[FoodRow]]) -> str | None:
-    """The app's rule for a last day that was still being logged, also for an export with a single day."""
+def _partial_day(days: list[NutritionDay], foods: dict[str, list[FoodRow]], made_at: str | None) -> str | None:
+    """The app's rule for a last day that was still being logged, also for an export with a single day.
+
+    Food logged ahead, for a day after the file was made, doesn't make that day the last one.
+    """
     with_calories = {day["date"]: day for day in days if day["calories_kcal"] is not None}
-    last = max((*foods, *with_calories), default=None)
+    last = max((day for day in (*foods, *with_calories) if made_at is None or day <= made_at[:10]), default=None)
     if last is None:
         return None
     logged = [row["calories_kcal"] for row in foods.get(last, []) if row["calories_kcal"] is not None]

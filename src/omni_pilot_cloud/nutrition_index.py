@@ -111,7 +111,7 @@ def _work_out(connection: sqlite3.Connection, date: str) -> None:
     row |= {
         "date": date,
         "macros_source": source,
-        "partly_logged": behind is not None and _export(connection, behind)["partial_day"] == date,
+        "partly_logged": behind is not None and _is_partly_logged(_export(connection, behind), date),
         "steps_unfinished": "steps" in merged and _made_during(_export(connection, merged["steps"][1]), date),
     }
     connection.execute("DELETE FROM daily_nutrition_logs WHERE date = ?", (date,))
@@ -132,6 +132,11 @@ def _export(connection: sqlite3.Connection, source_key: str) -> dict[str, str | 
     query = f"SELECT {', '.join(columns)} FROM macrofactor_exports WHERE source_key = ?"
     found = connection.execute(query, (source_key,))
     return dict(zip(columns, found.fetchone()))
+
+
+def _is_partly_logged(export: dict[str, str | None], date: str) -> bool:
+    """Whether the day was still being logged, or only planned: it came after the day the export was made."""
+    return export["partial_day"] == date or (export["made_on"] is not None and date > export["made_on"])
 
 
 def _made_during(export: dict[str, str | None], date: str) -> bool:

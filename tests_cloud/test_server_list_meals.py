@@ -47,7 +47,8 @@ def test_one_date_is_one_day(tmp_path, parameter):
 def test_a_week_has_all_entries(tmp_path):
     foods = [food(JAN[n], f"Test Dish {n} {k}", 100, time=f"{k:02d}:00", protein=1, fat=2, carbs=3)
              for n in range(1, 8) for k in range(20)]
-    answer = call(tmp_path, export_file(foods=foods), start_date=JAN[1], end_date=JAN[7])
+    export = export_file(foods=foods, made=f"{JAN[7]}T23:00:00")
+    answer = call(tmp_path, export, start_date=JAN[1], end_date=JAN[7])
     assert answer.count("Test Dish") == 140
     assert "fit" not in answer and PHOTOS not in answer
     assert [line for line in answer.split("\n") if line.endswith("Jan 2026")] == [

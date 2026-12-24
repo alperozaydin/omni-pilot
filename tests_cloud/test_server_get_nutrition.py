@@ -131,6 +131,29 @@ def test_food_logged_ahead(tmp_path):
     assert row(answer, "Tue 6 Jan 2026")["Calories"] == "400"
 
 
+def planned_meal() -> bytes:
+    """Made on Sun 4 Jan at 13:00, with breakfast for Monday logged ahead."""
+    days = [quick_day(day, 2400, protein=140, expenditure=2400) for day in (JAN_1, JAN_2, JAN_3)]
+    return export_file([*days, quick_day(JAN_4, 900, protein=30, expenditure=2400)],
+                       [food(JAN_4, kcal=900, protein=30), food("2026-01-05", kcal=400, protein=10)],
+                       made=f"{JAN_4}T13:00:00")
+
+
+def test_food_logged_ahead_is_not_in_the_averages(tmp_path):
+    answer = call(tmp_path, planned_meal(), today=date(2026, 1, 4))
+    assert row(answer, "Mon 5 Jan 2026")["Calories"] == "400"
+    assert (row(answer, "Average")["Calories"], row(answer, "Average")["Protein"]) == ("2400", "140")
+    assert "Not in the averages of calories, macros and targets: Sun 4 Jan 2026 to Mon 5 Jan 2026 (partly logged)." in \
+        answer
+
+
+def test_so_far_is_the_week_of_today_also_with_food_logged_ahead(tmp_path):
+    answer = call(tmp_path, planned_meal(), today=date(2026, 1, 4), group_by="week")
+    assert row(answer, "Mon 29 Dec 2025 (so far)")["Days"] == "3 of 7"
+    assert row(answer, "Mon 5 Jan 2026")["Week of"] == "Mon 5 Jan 2026"
+    assert row(answer, "Mon 5 Jan 2026")["Days"] == "0 of 1"
+
+
 def many_days(count: int) -> bytes:
     """`count` days up to 4 Jan. The first has 3000 kcal, the others 2000."""
     days = [date(2026, 1, 4) - timedelta(days=n) for n in range(count - 1, -1, -1)]

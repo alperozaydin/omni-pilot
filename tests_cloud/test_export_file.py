@@ -71,6 +71,14 @@ def test_partial_day(days, foods, partial_day):
     assert read_export_file(export_file(days, foods)).partial_day == partial_day
 
 
+@pytest.mark.parametrize(("made", "partial_day"), [
+    ("2026-01-03T13:00:00", DAY), ("2026-01-04T13:00:00", None), (None, None)])
+def test_a_planned_meal_does_not_hide_a_partly_logged_day(made, partial_day):
+    """Food can be logged ahead. The day to check is the last one with food up to the day the file was made."""
+    body = export_file([quick_day(DAY, 900, expenditure=2000)], [food(DAY, kcal=900), food(NEXT, kcal=400)], made=made)
+    assert read_export_file(body).partial_day == partial_day
+
+
 def test_findings():
     body = export_file([quick_day(DAY, 2000)], [food(DAY)], rename={"Steps": "Schritte"}, sheets={"New Sheet": [["x"]]})
     assert sorted(read_export_file(body).findings, key=str) == [

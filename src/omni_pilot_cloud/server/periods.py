@@ -68,32 +68,35 @@ def _wrong_way_round(first: date, last: date) -> ReadableError:
                          "Change one of them, or leave end_date out for up to today.")
 
 
-def whole_period(start: str | None, end: str | None, today: date, group_by: GroupBy, count: int) -> tuple[date, date]:
-    """The period in whole days, weeks or months, up to `today` at the latest.
+def whole_period(start: str | None, end: str | None, today: date, group_by: GroupBy, count: int, *,
+                 latest: date | None = None) -> tuple[date, date]:
+    """The period in whole days, weeks or months, up to `today` at the latest, or up to `latest` when that is later.
 
-    Only a start: up to `today`. Only an end, or nothing: `count` days, weeks or months, the last one with that day.
+    Only a start: up to that last day. Only an end: `count` days, weeks or months, the last one with that day in it.
+    Neither: `count` of them up to today, and what comes after today.
     """
-    last = today if end is None else parse_day("end_date", end)
+    limit = today if latest is None else max(today, latest)
+    last = limit if end is None else parse_day("end_date", end)
     first = None if start is None else parse_day("start_date", start)
-    if first is not None and first > today:
+    if first is not None and first > limit:
         raise _in_the_future(first)
     if first is not None and first > last:
         raise _wrong_way_round(first, last)
-    last = min(last, today)
+    last = min(last, limit)
     if first is None:
-        first = _start_of(last, group_by)
+        first = _start_of(today if end is None else last, group_by)
         for _ in range(count - 1):
             if first == date.min:
                 break
             first = _start_of(first - timedelta(days=1), group_by)
-    return _start_of(first, group_by), min(_end_of(last, group_by), today)
+    return _start_of(first, group_by), min(_end_of(last, group_by), limit)
 
 
-def spans(start: str | None, end: str | None, today: date, group_by: GroupBy, count: int,
-          first_data: date) -> list[Span]:
+def spans(start: str | None, end: str | None, today: date, group_by: GroupBy, count: int, first_data: date, *,
+          latest: date | None = None) -> list[Span]:
     """The rows of `whole_period`, oldest first. It begins with the row that has `first_data` in it when it would begin
     earlier. A period that ends before the first data is one single span."""
-    first, last = whole_period(start, end, today, group_by, count)
+    first, last = whole_period(start, end, today, group_by, count, latest=latest)
     if last < first_data:
         return [Span(first, last)]
     found = []

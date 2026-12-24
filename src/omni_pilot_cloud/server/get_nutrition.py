@@ -33,8 +33,8 @@ def get_nutrition(connection: sqlite3.Connection, today: date, start_date: str |
     if covered is None:
         raise ReadableError("There is no nutrition data in the Health Index yet.", age=age)
     first_data, last_data = covered
-    asked = (start_date, end_date, max(today, last_data), group_by, _DEFAULT_COUNT[group_by])
-    rows = spans(*asked, first_data)
+    asked = (start_date, end_date, today, group_by, _DEFAULT_COUNT[group_by])
+    rows = spans(*asked, first_data, latest=last_data)
     first, last = rows[0].first, rows[-1].last
     logs = days_between(connection, first, last)
     if not logs:
@@ -56,7 +56,7 @@ def get_nutrition(connection: sqlite3.Connection, today: date, start_date: str |
     missing = [one for one in days_of(max(first, first_data), last) if one not in logs]
     if missing:
         notes.append(f"No data: {day_ranges(missing)}.")
-    if whole_period(*asked)[0] < first_data:
+    if whole_period(*asked, latest=last_data)[0] < first_data:
         notes.append(f"No data before {_day(first_data)}.")
     if len(rows) > len(shown):
         notes.append(call_again(rows[:-MAX_ROWS], group_by, still_averaged=by_day))

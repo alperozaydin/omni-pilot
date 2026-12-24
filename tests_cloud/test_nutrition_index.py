@@ -201,6 +201,17 @@ def test_a_partly_logged_day(merge):
     assert merge(elsewhere)[JAN_4]["partly_logged"] == 0  # few calories, but in the middle
 
 
+def test_a_day_after_the_file_was_made_is_partly_logged(merge):
+    """Its food is planned, whatever its calories, until an export made on that day or later has it."""
+    planned = export_file([quick_day(JAN_3, 900, expenditure=2000), quick_day(JAN_4, expenditure=400)],
+                          [food(JAN_3, kcal=900), food(JAN_4, kcal=400)], made=made(JAN_3, "13:00:00"))
+    assert [day["partly_logged"] for day in merge(planned).values()] == [1, 1]
+    eaten = export_file([quick_day(JAN_3, 2000, expenditure=2000), quick_day(JAN_4, 1900, expenditure=2000)],
+                        [food(JAN_3, kcal=2000), food(JAN_4, kcal=1900)], made=made(JAN_4))
+    for order in ((planned, eaten), (eaten, planned)):
+        assert [day["partly_logged"] for day in merge(*order).values()] == [0, 0]
+
+
 def test_a_partly_logged_day_from_the_food_log_alone(merge):
     """Both fallbacks take the mark of the Food Log's export, not that of the calories'."""
     older = export_file([quick_day(JAN_3, 1500, expenditure=2000)], made=made(JAN_3))

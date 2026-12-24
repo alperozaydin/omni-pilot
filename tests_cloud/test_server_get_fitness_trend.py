@@ -151,7 +151,7 @@ def test_a_figure_only_in_the_rows_left_out_is_still_no_missing_one(tmp_path):
 
 def test_a_workout_dated_tomorrow_is_in_the_default_period(tmp_path):
     answer = call(tmp_path, workout("AHEAD", "2026-01-12T00:30:00+13:00", 44.0), today=date(2026, 1, 11))
-    assert rows(answer) == {"Mon 12 Jan 2026 (so far)": ["44.0"]}
+    assert rows(answer) == {"Mon 12 Jan 2026": ["44.0"]}
 
 
 def test_calories_burned_are_never_shown(tmp_path):

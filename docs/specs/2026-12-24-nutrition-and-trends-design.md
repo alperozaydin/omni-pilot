@@ -91,6 +91,8 @@ Each export is checked by itself with the app's rule: its last day with food is 
 
 A day has the mark that the export behind its calories gave it (§5.2). So the mark goes when a newer export brings complete calories, and a day in the middle of the history stays marked when no later export covered it. The app doesn't check an export that has only one day, because nothing would be left to analyse. Here it is checked. The 70% exists once in the code, shared with the app.
 
+**Food logged ahead** (added after the final review): a day after the one the file was made on is only planned, so it counts as partly logged whatever its calories, and the 70% rule looks at the last day with food up to the day the file was made. Otherwise tomorrow's breakfast would hide that today is half logged. A file that doesn't say when it was made keeps the rule above. In the tools, the default period still includes such a day, and `so far` stays with the week or month that contains today.
+
 ### 5.5 Steps of an unfinished day
 
 In nearly half of the real exports, the steps of the last day were far below their final figure, because the export was made during that day. A day's steps are marked as unfinished when the export they come from was made on that same day. Without a time in the file, they are marked when it is that export's last day.

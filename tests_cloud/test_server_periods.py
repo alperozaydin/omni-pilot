@@ -52,6 +52,18 @@ def test_a_period_ends_today_at_the_latest(group_by):
         spans("2026-01-03", "2026-01-02", MONDAY, group_by, 7, LONG_AGO)
 
 
+def test_days_after_today_that_have_data():
+    """They are added at the end: `count` still goes back from today, and `so far` marks the span with today in it."""
+    tuesday = date(2026, 1, 6)
+    assert [span.first.day for span in spans(None, None, SUNDAY, "day", 2, LONG_AGO, latest=tuesday)] == [3, 4, 5, 6]
+    assert shown(spans(None, None, SUNDAY, "week", 2, LONG_AGO, latest=tuesday)) == [
+        ("2025-12-22", "2025-12-28", False), ("2025-12-29", "2026-01-04", True), ("2026-01-05", "2026-01-06", False)]
+    assert shown(spans(None, None, MONDAY, "week", 1, LONG_AGO, latest=tuesday)) == [("2026-01-05", "2026-01-06", True)]
+    assert shown(spans("2026-01-06", None, SUNDAY, "day", 7, LONG_AGO, latest=tuesday)) == [
+        ("2026-01-06", "2026-01-06", False)]
+    assert shown(spans(None, None, MONDAY, "week", 1, LONG_AGO, latest=SUNDAY)) == [("2026-01-05", "2026-01-05", True)]
+
+
 def test_a_period_starts_with_the_span_of_the_first_data():
     first_data = date(2025, 12, 31)
     assert shown(spans("0001-01-01", None, MONDAY, "day", 7, first_data))[0] == ("2025-12-31", "2025-12-31", False)
