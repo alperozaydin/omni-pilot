@@ -1,4 +1,4 @@
-"""Errors of the ingest function. Their text ends up in logs, so it never holds a value from a file."""
+"""Errors of the cloud functions. Their text ends up in logs, so it never holds a value from a file."""
 
 
 class IngestError(Exception):
@@ -7,6 +7,10 @@ class IngestError(Exception):
 
 class WriteConflict(IngestError):
     """S3 refused a conditional write: the object changed since it was read."""
+
+
+class NotChanged(IngestError):
+    """A conditional read: S3 still has the version the caller knows."""
 
 
 class UnreadableFile(IngestError):

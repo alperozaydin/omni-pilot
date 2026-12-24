@@ -1,0 +1,39 @@
+"""Numbers, times, dates and type names as the answers write them."""
+import pytest
+
+from omni_pilot_cloud.server.formats import clock, day, effort, km, pace, time_of_day, type_name, whole
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (clock(240), "4:00"), (clock(59.6), "1:00"), (clock(3599.6), "1:00:00"), (clock(3723), "1:02:03"),
+    (clock(0), "0:00"),
+    (whole(149.6), "150"), (km(7000), "7.00 km"), (km(250), "0.25 km"), (day("2026-01-05"), "Mon 5 Jan 2026"),
+    (pace(2400, 7000), "5:43 /km"), (pace(359.7, 1000), "6:00 /km"), (pace(600, 500, swim=True), "2:00 /100 m"),
+    (pace(600, 0), None), (pace(None, 1000), None), (clock(None), None),
+    (type_name("traditionalStrengthTraining"), "Traditional strength training"), (type_name(None), "Unknown type"),
+    (time_of_day("2026-01-05T07:05:59.9+01:00"), "07:05"),
+    (effort(7), "7"), (effort(5.5), "5.5"), (effort(6.96), "7"), (effort(6, is_estimate=True), "6 (est.)"),
+    (effort(0), "0"), (effort(None), None),
+])
+def test_formats(text, expected):
+    assert text == expected
+
+
+def test_a_missing_value_is_none_and_a_real_zero_is_shown():
+    assert whole(None) is None and km(None) is None and day(None) is None
+    assert whole(0) == "0" and km(0) == "0.00 km"
+
+
+def test_halves_round_up():
+    assert whole(0.5) == "1" and clock(0.5) == "0:01"
+
+
+def test_day_names_are_english_whatever_the_locale():
+    assert day("2026-03-01") == "Sun 1 Mar 2026"
+    assert day("2025-12-09") == "Tue 9 Dec 2025"
+
+
+def test_type_names():
+    assert type_name("running") == "Running"
+    assert type_name("") == "Unknown type"
+    assert len(type_name("x" * 200)) == 60

@@ -4,9 +4,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from urllib.parse import quote_plus
 
-from omni_pilot_cloud import TRIGGER_PREFIXES
+from botocore.exceptions import ClientError
+
+from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
+from omni_pilot_cloud.workout_file import read_workout
 
 
 def _statistics(n: float) -> dict:
@@ -112,6 +116,145 @@ def simple_document(
     return {"exportedAt": exported_at, "workout": {"id": workout_id, "start": start, **workout}}
 
 
+def heart_rate_zones(*seconds: float, source: str = "apple") -> list[dict]:
+    """The `zones` part of a file, with the time in zone 1, zone 2 and so on."""
+    limits = [{"max": 120}, {"min": 120, "max": 140}, {"min": 140, "max": 155}, {"min": 155, "max": 170}, {"min": 170}]
+    zones = [{"index": index, **limits[index], "seconds": time} for index, time in enumerate(seconds)]
+    return [{"metric": "heartRate", "unit": "count/min", "source": source, "zones": zones}]
+
+
+def dive(workout_id: str = "DIVE", *zone_seconds: float, **workout: object) -> dict:
+    """A dive of 45 minutes. Without other zone seconds, only 20 s of it have a heart rate zone."""
+    figures = {"durationSeconds": 2700, "statistics": {"heartRate": {"average": 95}}, **workout}
+    return {**simple_document(workout_id, activityType="underwaterDiving", **figures),
+            "zones": heart_rate_zones(*(zone_seconds or (20, 0, 0, 0, 0)))}
+
+
+def _sample_step(key_path: str, start: float, seconds: float, meters: float, average: float, highest: float,
+                 watts: float) -> dict:
+    return {
+        "activityType": "running", "startT": start, "endT": start + seconds, "durationSeconds": seconds,
+        "statistics": {
+            "heartRate": {"unit": "count/min", "average": average, "max": highest},
+            "distanceWalkingRunning": {"unit": "m", "sum": meters},
+            "runningPower": {"unit": "W", "average": watts},
+        },
+        "metadata": {"WOIntervalStepKeyPath": key_path},
+    }
+
+
+def sample_run(**changes: object) -> dict:
+    """The run TEST-1 from the design's sample answer (§7.1). `changes` replace whole top-level parts of the file."""
+    return {
+        "exportedAt": "2026-01-05T09:30:00+01:00",
+        "workout": {
+            "id": "TEST-1", "activityType": "running",
+            "start": "2026-01-05T07:00:00+01:00", "end": "2026-01-05T07:41:00+01:00",
+            "durationSeconds": 2400, "elapsedSeconds": 2460,
+            "statistics": {
+                "heartRate": {"unit": "count/min", "average": 149.6, "min": 96, "max": 176},
+                "distanceWalkingRunning": {"unit": "m", "sum": 7000},
+            },
+            "weather": {"temperatureCelsius": 4.25, "humidityPercent": 83},
+            "elevation": {"ascendedMeters": 31.5, "descendedMeters": 30},
+            "effort": {"rated": 7, "estimated": 5},
+        },
+        "zones": heart_rate_zones(240, 870, 600, 510, 180),
+        "splits": {
+            "unit": "km", "splitLengthMeters": 1000, "paceUnit": "s/km",
+            "items": [
+                {
+                    "index": 1, "distanceMeters": 1000, "durationSeconds": 365, "avgHeartRate": 130.7,
+                    "maxHeartRate": 142, "avgRunningPower": 214.8, "avgCadence": 160.2, "elevationGainMeters": 6.1,
+                    "elevationLossMeters": 3.9,
+                },
+                {
+                    "index": 2, "distanceMeters": 420, "durationSeconds": 147, "avgHeartRate": 148.2,
+                    "maxHeartRate": 155, "avgRunningPower": 232.4, "avgCadence": 165.8, "elevationGainMeters": 2.2,
+                    "elevationLossMeters": 2.8,
+                },
+            ],
+        },
+        "activities": [
+            _sample_step("0.0.0", 0, 600, 1600, 130.4, 141, 209.9),
+            _sample_step("2.1.0", 660, 60, 250, 164.9, 171, 310.3),
+        ],
+        **changes,
+    }
+
+
+def triathlon(workout_id: str = "TRI", start: str = "2026-01-05T07:00:00+01:00") -> dict:
+    """A swim of 750 m, a ride of 20 km and a run of 5 km, with their distances in the workout's own totals too."""
+    parts = [("swimming", "distanceSwimming", 0, 900, 750), ("transition", None, 900, 120, None),
+             ("cycling", "distanceCycling", 1020, 2400, 20000), ("running", "distanceWalkingRunning", 3420, 1500, 5000)]
+    totals = {key: {"unit": "m", "sum": meters} for _, key, _, _, meters in parts if key}
+    document = simple_document(workout_id, start=start, activityType="swimBikeRun", durationSeconds=4920,
+                               statistics={"heartRate": {"average": 152}, **totals})
+    document["activities"] = [
+        {"activityType": kind, "startT": begin, "durationSeconds": seconds,
+         "statistics": {"heartRate": {"average": 152}, **({key: {"unit": "m", "sum": meters}} if key else {})}}
+        for kind, key, begin, seconds, meters in parts
+    ]
+    return document
+
+
+def interval_run() -> dict:
+    """A warm-up of 10:00, then twice 1:00 fast and 2:00 easy, with a pause of 47 s in the first fast minute.
+
+    So the second one starts at 13:47, although the steps before it take 13:00. Heart rate is 170 when fast, else 130.
+    """
+    steps = [("0.0.0", 0, 600, 2.5), ("1.0.0", 600, 60, 4), ("1.0.1", 707, 120, 2), ("1.1.0", 827, 60, 4),
+             ("1.1.1", 887, 120, 2)]  # position, start, active seconds, meters per second
+    pause = range(630, 677)
+    moving = []  # (second, meters per second)
+    for _, start, seconds, speed in steps:
+        moving += [(t, speed) for t in range(start, 1007) if t not in pause][:seconds]
+    run = simple_document(
+        "INTERVALS", activityType="running", end="2026-01-05T07:16:47+01:00", durationSeconds=960, elapsedSeconds=1007,
+        statistics={"heartRate": {"average": 135}, "distanceWalkingRunning": {"sum": 2460}})
+    run["activities"] = [
+        {
+            "activityType": "running", "startT": start, "durationSeconds": seconds,
+            "statistics": {"heartRate": {"average": 170 if speed == 4 else 130},
+                           "distanceWalkingRunning": {"sum": seconds * speed}},
+            "metadata": {"WOIntervalStepKeyPath": position},
+        }
+        for position, start, seconds, speed in steps
+    ]
+    run["events"] = [{"type": "pause", "t": pause.start}, {"type": "resume", "t": pause.stop}]
+    distance = [[t, 1, speed] for t, speed in moving]
+    run["series"] = {
+        "heartRate": {"fields": ["t", "value"], "data": [[t, 170 if speed == 4 else 130] for t, speed in moving]},
+        "distanceWalkingRunning": {"fields": ["t", "duration", "value"], "data": distance},
+    }
+    return run
+
+
+# (ID, start, active seconds, average heart rate, seconds in zone 3, rating, meters), newest first
+_PAST_RUNS = [
+    ("TEST-0", "2026-01-03T09:00:00+01:00", 2110, 141, 380, 4, 5800),
+    ("PAST-2", "2026-01-01T10:00:00+01:00", 3720, 145, 1500, 6, 10000),
+    ("PAST-3", "2025-12-30T07:30:00+01:00", 1800, 128, 0, 2, 4500),
+    ("PAST-4", "2025-12-27T08:15:00+01:00", 2700, 152, 1935, 8, 8000),
+    ("PAST-5", "2025-12-23T18:00:00+01:00", 2400, 140, 600, 5, 6400),
+    ("PAST-6", "2025-12-20T09:00:00+01:00", 1500, 133, 120, 3, 4000),
+]
+
+
+def sample_past(count: int) -> list[dict]:
+    """The newest `count` of six simple runs before `sample_run`. The first is TEST-0 of the sample answer."""
+    return [
+        {
+            **simple_document(
+                workout_id, start=start, activityType="running", durationSeconds=seconds, effort={"rated": rating},
+                statistics={"heartRate": {"average": heart_rate}, "distanceWalkingRunning": {"sum": meters}},
+            ),
+            "zones": heart_rate_zones(0, seconds - zone3, zone3),
+        }
+        for workout_id, start, seconds, heart_rate, zone3, rating, meters in _PAST_RUNS[:count]
+    ]
+
+
 def watch_file(document: dict | None = None) -> bytes:
     return json.dumps(watch_document() if document is None else document, ensure_ascii=False).encode()
 
@@ -198,3 +341,71 @@ def deliver(store) -> None:
         for key, version_id in new:
             delivered.add(version_id)
             run(s3_event((key, version_id)), store)
+
+
+def _build_index(tmp_path: Path, documents: tuple[dict, ...]) -> Path:
+    path = tmp_path / "built-index" / "health.sqlite"
+    path.parent.mkdir(exist_ok=True)
+    with closing(health_index.create(path)) as connection:
+        for document in documents:
+            workout = read_workout(watch_file(document))
+            health_index.add_workout(connection, workout, f"archive/workouts/{workout.workout_id}.json", '"e"')
+    return path
+
+
+def index_file_of(tmp_path: Path, *documents: dict) -> bytes:
+    """A Health Index with these files in it, as S3 would hold it. Built in a folder of its own below `tmp_path`."""
+    return _build_index(tmp_path, documents).read_bytes()
+
+
+def connect(tmp_path: Path, *documents: dict) -> sqlite3.Connection:
+    """The same index, opened with rows as sqlite3.Row."""
+    connection = sqlite3.connect(_build_index(tmp_path, documents))
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def s3_error(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "made up"}}, "GetObject")
+
+
+def gateway_event(body: object, *, token: str | None, version: str, host: str = "mcp.example.com",
+                  method: str = "POST") -> dict:
+    """A request to /mcp as API Gateway sends it (payload format 2.0). `body` is a JSON-RPC message, or any text."""
+    headers = {
+        "accept": "application/json, text/event-stream", "content-type": "application/json", "host": host,
+        "mcp-protocol-version": version, "user-agent": "test-client/1.0", "x-forwarded-proto": "https",
+    }
+    if token is not None:
+        headers["authorization"] = f"Bearer {token}"
+    if isinstance(body, dict) and version == "2026-07-28":
+        meta = {
+            "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {},
+        }
+        body = {**body, "params": {**body.get("params", {}), "_meta": meta}}
+        headers["mcp-method"] = body["method"]
+        if "name" in body["params"]:
+            headers["mcp-name"] = body["params"]["name"]
+    event = {
+        "version": "2.0", "routeKey": "ANY /mcp", "rawPath": "/mcp", "rawQueryString": "", "headers": headers,
+        "requestContext": {
+            "apiId": "made-up", "domainName": host, "domainPrefix": host.partition(".")[0],
+            "http": {
+                "method": method, "path": "/mcp", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.1",
+                "userAgent": "test-client/1.0",
+            },
+            "requestId": "made-up=", "routeKey": "ANY /mcp", "stage": "$default",
+            "time": "05/Jan/2026:12:00:00 +0000", "timeEpoch": 1767614400000,
+        },
+        "isBase64Encoded": False,
+    }
+    if body is not None:
+        event["body"] = json.dumps(body) if isinstance(body, dict) else body
+    return event
+
+
+def call(handle, tool: str, arguments: dict, *, token: str, version: str) -> tuple[int, dict]:
+    """Call a tool over HTTP. Returns the status and the JSON of the answer."""
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    answer = handle(gateway_event(message, token=token, version=version), None)
+    return answer["statusCode"], json.loads(answer["body"])

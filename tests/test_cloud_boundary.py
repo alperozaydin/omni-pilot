@@ -38,4 +38,4 @@ def test_requirements_have_no_cloud_packages():
     requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
     names = set(re.findall(r"^([a-z0-9._-]+)==", requirements, flags=re.MULTILINE))
     assert "openpyxl" in names
-    assert names.isdisjoint({"boto3", "botocore", "moto", "aws-cdk-lib"})
+    assert names.isdisjoint({"boto3", "botocore", "moto", "aws-cdk-lib", "mcp", "mangum", "tzdata"})

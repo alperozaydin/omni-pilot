@@ -232,7 +232,7 @@ A workout file that `My Workouts` exported from the Apple Watch (JSON) is kept a
 1. An AWS Lambda function, `omni-pilot-ingest`, copies the unchanged file to `archive/workouts/<workout ID>.json`. When the same workout was exported more than once, the newest export wins, whatever the order of arrival. A file it can't read goes to `archive/unreadable/`.
 2. It then adds the workout to the Health Index, a SQLite file at `index/health.sqlite`. The index has everything in the file except the second-by-second series and the GPS routes, which stay in the archived file.
 
-Files under `workouts/` and `manual/` are deleted after 30 days. The archive is kept forever, and the function has no right to delete anything.
+Files under `workouts/` and `manual/` are deleted after 30 days. The archive is kept forever, and the ingest function has no right to delete anything.
 
 The index can always be built again from the archive, with your AWS login:
 
@@ -242,36 +242,96 @@ make rebuild-index
 
 It waits for the result, prints how many workouts are in the index and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout starts the rebuild.
 
-The function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone or a value from a file.
+The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone or a value from a file.
+
+---
+
+## Ask Claude about Watch Workouts
+
+A second AWS Lambda function, `omni-pilot-server`, is a remote MCP server: it answers questions from AI clients with the figures in the Health Index and the archived files. Once Claude is connected to it, you can ask things like:
+
+- "How was my last workout?"
+- "List my runs of the last 4 weeks with their Zone 3+ Time."
+- "How did my heart rate and pace change in the last 10 minutes of Monday's run?"
+
+Claude picks one of three tools for that:
+
+- **`get_workout`**: one workout, or every workout of a day: average heart rate, Zone 3+ Time, duration, effort, distance, heart rate zones, splits, interval steps, and the last 5 workouts of the same type before it.
+- **`list_workouts`**: the workouts of a period as a table, 50 to a page. Without dates, the last 4 weeks.
+- **`get_workout_series`**: how heart rate, pace, power and cadence changed during one workout.
+
+The tools only read. Their answers hold figures without a verdict on them, and a figure the file doesn't have is named as missing, never shown as zero. Sets, reps and load of strength workouts aren't part of the answers yet.
+
+### Connect Claude
+
+The `OmniPilotServer` stack has to be deployed first (see [Deploying the AWS Stacks](#deploying-the-aws-stacks)).
+
+1. Create a token on the Mac, with your AWS login:
+   ```bash
+   make mcp-token NAME=claude
+   ```
+   The token lands on the clipboard and is never shown. AWS stores only its fingerprint, so the token can't be looked up later. Each client gets a token of its own.
+2. In Claude's settings, add a custom connector with the address `https://<your hostname>/mcp`, such as `https://mcp.example.com/mcp`. As its token, paste what is on the clipboard, **without** the word "Bearer" in front.
+3. Set the connector's tools to "Always allow", so that no device asks each time. This is a safe choice here, because every tool only reads.
+
+The connector then works on the web, the iPhone and the Apple Watch, and appears in Claude Code by itself. Antigravity gets the same address and its own token (`make mcp-token NAME=antigravity`). A client that asks for the whole header instead of the token needs `Authorization: Bearer <token>`.
+
+### Replace a Token
+
+Create the new token under a second name and remove the old one last, so that the client is never cut off:
+
+```bash
+make mcp-token NAME=claude-2        # works within 10 seconds
+# switch the client: in Claude, remove the connector and add it again with the new token
+make mcp-token-remove NAME=claude   # the old token stops working within 5 minutes
+```
+
+A name that already exists is refused, because a new token under it would cut off the client that uses the old one.
+
+### When Something Is Wrong
+
+- **401:** no token arrived, or the server doesn't know it: it was removed, copied wrong, or pasted with "Bearer" in front. Create a new one (see [Replace a Token](#replace-a-token)) and connect the client again.
+- **"The Health Index has to be rebuilt":** run `make rebuild-index`.
+- **The data ends earlier than expected:** the last line of each answer names the day of the newest workout, such as `Workouts have arrived up to Mon 5 Jan 2026.` A later workout hasn't reached the bucket yet, or its file couldn't be read. The log of `omni-pilot-ingest` has a line for every file that arrived.
+
+Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`), with the client, the tool, the outcome, the size and the duration of each request, and API Gateway's (`/aws/apigateway/omni-pilot-server`), with the time, the method, the status and the duration, also of requests it refused because there were too many. Neither ever holds a token, a detail of a question such as a date, a figure from an answer, or an IP address.
 
 ---
 
 ## Deploying the AWS Stacks
 
-Two stacks are defined with AWS CDK in `infra/`, both in `eu-central-1`:
+Three stacks are defined with AWS CDK in `infra/`, all in `eu-central-1`:
 
 - **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and the `omni-pilot-app` IAM user. The user can list the bucket, read and write the three data files and `exports/`, and delete nothing.
-- **`OmniPilotIngest`**: the function described above, what starts it, its log, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
+- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it, its log, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
+- **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function can read the Health Index, the archived workouts and the fingerprints of the tokens. It can write nothing but its own log, and delete nothing.
 
-You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). Docker is not needed.
+You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). The server also needs a domain of yours with a hosted zone in Route 53, in the same account. Docker is not needed.
 
 1. Once per account and region, bootstrap CDK:
    ```bash
    cdk bootstrap aws://<account-id>/eu-central-1
    ```
-2. Create the file with your private values, which git ignores, and set the email address for the budget in it:
+2. Create the file with your private values, which git ignores:
    ```bash
    cp infra/deploy.env.example infra/deploy.env
    ```
-3. Review what will change. This builds the function first (`infra/build.sh`):
+   Fill in all three. Every stack command needs all of them, also with `STACK=…`, and stops with the name of a missing one:
+   - `OMNI_PILOT_ALERT_EMAIL`: the email address for the budget.
+   - `OMNI_PILOT_MCP_HOSTNAME`: the hostname of the MCP server, exactly one level below the domain of your hosted zone, such as `mcp.example.com`.
+   - `OMNI_PILOT_HOSTED_ZONE_ID`: the ID of the Route 53 hosted zone for that domain (`example.com`).
+
+   The stack makes the wildcard certificate (`*.example.com`) and the DNS record of the hostname itself, in your own hosted zone. There is nothing to prepare there.
+3. Review what will change. This first builds one package per function (`infra/build.sh`):
    ```bash
-   make infra-diff                       # both stacks
+   make infra-diff                       # all three stacks
    make infra-diff STACK=OmniPilotData   # only one
    ```
 4. Deploy, with the same choice:
    ```bash
    make infra-deploy
    ```
+   `OmniPilotData` has the bucket, so it has to exist before the other two are useful. If you deploy one stack at a time, start with it. The first deploy of `OmniPilotServer` waits some minutes until AWS has checked the new certificate through DNS.
 5. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
 
 Destroying the data stack keeps the bucket and its data.

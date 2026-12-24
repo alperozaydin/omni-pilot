@@ -36,18 +36,22 @@ uv run pytest
 uv run pytest tests/test_analyzer.py
 uv run pytest tests/test_analyzer.py::test_name -v
 
-# Cloud backend tests (S3 faked by moto) and AWS stack tests (CDK); their dependency groups are not installed by plain `uv sync`
+# Cloud backend tests (S3 and SSM faked by moto) and AWS stack tests (CDK); their dependency groups are not installed by plain `uv sync`
 make test-cloud
 # or one of the two:
 uv run --group cloud pytest tests_cloud
-uv run --group infra pytest infra/tests   # test_build.py downloads the function's packages on its first run
+uv run --group infra pytest infra/tests   # test_build.py downloads the functions' packages on its first run
 
-# Build the ingest function, then preview / deploy the AWS stacks (STACK=OmniPilotData or OmniPilotIngest for one); needs infra/deploy.env
+# Build both functions, then preview / deploy the AWS stacks (STACK=OmniPilotData, OmniPilotIngest or OmniPilotServer for one); needs infra/deploy.env
 make infra-diff
 make infra-deploy
 
 # Build the Health Index in S3 again from the Raw Archive (runs in the deployed function, with the user's AWS login)
 make rebuild-index
+
+# Make a token for an MCP client and copy it to the clipboard, never printed / remove a client's token (with the user's AWS login)
+make mcp-token NAME=claude
+make mcp-token-remove NAME=claude
 
 # Regenerate requirements.txt (used for the iOS a-Shell / pip install path)
 uv pip compile pyproject.toml -o requirements.txt
@@ -81,23 +85,43 @@ The CLI's main command (`analyze`, in [src/omni_pilot/cli.py](src/omni_pilot/cli
 
 ### Cloud backend
 
-`src/omni_pilot_cloud/` (design: `docs/specs/2026-12-22-watch-workout-ingest-design.md`, BAR-146, part of BAR-144) is a second package beside the app, using the terms in `CONTEXT.md`. It runs as one Lambda function, `omni-pilot-ingest`, one run at a time, and may import `omni_pilot`, never the reverse (`tests/test_cloud_boundary.py`): the app has to run in a-Shell, without `boto3`. `make sync-iphone` leaves it out. Its dependency groups are `ingest` (packed into the function; `boto3` comes with Lambda) and `cloud` (`ingest` plus `boto3` and `moto`, for the tests and `make rebuild-index`).
+`src/omni_pilot_cloud/` (part of BAR-144) is a second package beside the app, using the terms in `CONTEXT.md`. It runs as two Lambda functions. `omni-pilot-ingest`, one run at a time, fills the Raw Archive and the Health Index (design: `docs/specs/2026-12-22-watch-workout-ingest-design.md`, BAR-146). `omni-pilot-server`, up to 10 at a time, is the remote MCP server that answers questions from them (design: `docs/specs/2026-12-23-workout-mcp-server-design.md`, BAR-147). The package may import `omni_pilot`, never the reverse (`tests/test_cloud_boundary.py`): the app has to run in a-Shell, without `boto3`. `make sync-iphone` leaves it out. Its dependency groups are `ingest` and `server` (each packed into its function; `boto3` comes with Lambda) and `cloud` (both plus `boto3` and `moto`, for the tests and the commands on the Mac).
+
+The ingest function:
 
 - **`handler.py`** — Lambda's entry. `run` picks the job from the event: a new object under `workouts/` or `manual/` → `archive`, under `archive/workouts/` → `index`, `{"command": "rebuild"}` → `rebuild`, anything else fails. It does every file of an event before it fails the run for any of them (Lambda then tries again), ignores folder markers and `.check`, and logs one JSON line per file or command.
 - **`archiver.py`** — Upload Inbox → Raw Archive: copies the exact object version of the event unchanged to `archive/workouts/<workout.id>.json`, with `exportedAt` as metadata. A file without a usable `workout.id` or `exportedAt` goes to `archive/unreadable/<SHA-256>.json`, which is no failed run.
 - **`workout_file.py`** — Reads a Watch Workout file into rows, no I/O. Only `workout.id`, `exportedAt` and `workout.start` are required; anything else missing is `None`. A wrong type raises `FieldError` naming the field. Humidity above 100 is divided by 100 (a bug of the watch app, BAR-139), zones are numbered from 1.
 - **`health_index.py`** — The SQLite tables (`index_meta`, `indexed_sources`, `watch_workouts`, `watch_workout_zones`, `watch_workout_steps`) and the one transaction that replaces a workout's rows.
 - **`indexer.py`** — Raw Archive → `index/health.sqlite`. `index_file` adds one archived file; a missing, damaged or outdated index is rebuilt instead. When the archived file can't be indexed, the rows of an older export are removed before the run fails, because that export is no longer in the archive. `rebuild` adds every archived file to an empty index with the same code; a file that can't be indexed is left out and reported, an S3 error stops it and keeps the old index.
-- **`store.py`**, **`errors.py`** — The S3 calls for one bucket, and the errors whose text is safe to log. **`commands.py`** — `make rebuild-index`: starts the rebuild once, waits up to 15 minutes, never starts a second one by itself.
+
+Shared by both functions, like `workout_file.py` and `health_index.py` above:
+
+- **`store.py`**, **`errors.py`**, **`logs.py`**: the S3 calls for one bucket, the errors whose text is safe to log, and what may be logged of any error (`describe`: our own text, an AWS error code, else only the kind, with the place in our code).
+
+The commands on the Mac:
+
+- **`commands.py`**, **`mcp_tokens.py`**: `make rebuild-index` starts the rebuild once, waits up to 15 minutes, never starts a second one by itself. `make mcp-token` stores only the SHA-256 fingerprint of a new token in SSM, under the client's name (`TOKEN_PATH`), and refuses a name that exists, because overwriting it would cut off a connected client.
+
+The server function, in `server/` (tools `get_workout`, `list_workouts` and `get_workout_series`):
+
+- **`handler.py`**, **`app.py`**: Lambda's entry, and everything around the MCP library. `start` runs once per instance. Its handler checks the token before the library sees the request (401, or 503 when SSM can't be read), writes the log line, and answers with a 500 of our own when something fails outside of a tool.
+- **`login.py`**: which client a token belongs to. It keeps the list of fingerprints for 5 minutes and looks again for an unknown token, at most every 10 seconds. It imports nothing else of `server/`, because `mcp_tokens.py` uses it on the Mac.
+- **`tools.py`**: the tools as a client sees them (names, parameters, descriptions, the server's instructions), and what a failed call answers. A new tool is a function under `@server.offer` in `build_server` that opens the index and calls a module of its own.
+- **`index_copy.py`**: the copy of the Health Index in `/tmp`. Each tool call asks S3 for it "only if changed" and gets a read-only connection of its own, and there is no answer from an old copy when S3 can't be reached.
+- **`answer.py`**, **`formats.py`**, **`periods.py`**: what all answers share: tables, size limit, last line and `ReadableError`; numbers, times and type names; days and default periods in Berlin time.
+- **`workouts.py`**: the queries that find workouts, with the figures lists show (`Summary`) and what `type` means (`Kind`; both strength types are one).
+- **`get_workout.py`**, **`list_workouts.py`**, **`get_workout_series.py`**: one tool each. Only the series reads the archived file; its calculations are in **`curves.py`**, no I/O.
 
 ### Infrastructure
 
-`infra/` holds two AWS CDK stacks that refer to each other only by the bucket's name, so each can be deployed on its own. AWS changes only with the user's go-ahead: show `make infra-diff` and wait before `make infra-deploy`.
+`infra/` holds three AWS CDK stacks that refer to each other only by the bucket's name, so each can be deployed on its own. AWS changes only with the user's go-ahead: show `make infra-diff` and wait before `make infra-deploy`.
 
 - **`OmniPilotData`** (`data_stack.py`): the private versioned `omni-pilot-data` bucket and the `omni-pilot-app` IAM user. The user may list the bucket and read and write only what the app uses (`APP_FILES`: the three data files and `exports/`), and never delete, so a new file the app keeps in S3 needs a line there. The stack creates no access key, which the user makes in the AWS console so the secret stays out of CloudFormation. Old object versions expire 30 days after they are replaced, which is the undo for a bad push (3 days under `index/`); files under `workouts/` and `manual/` expire after 30 days.
 - **`OmniPilotIngest`** (`ingest_stack.py`): the ingest function with its triggers, a role that can delete nothing, a log kept 30 days, and a $5 monthly budget for the whole account with email alerts. CDK adds a helper function of its own for the triggers.
+- **`OmniPilotServer`** (`server_stack.py`): the server function behind an HTTP API on the user's own hostname (only `/mcp`, 2 requests per second with bursts of 20), a wildcard certificate and the DNS record in the user's Route 53 hosted zone, and two logs kept 30 days, the function's and API Gateway's. The role may read `index/*`, `archive/workouts/*` and the token fingerprints, nothing else, so a tool that reads another file needs a line in `READABLE`.
 
-`infra/build.sh` builds the function's package for Linux ARM without Docker, from the locked versions of the `ingest` group; two builds give identical files, so an unchanged function shows no diff. Private values (the alert email) are in the gitignored `infra/deploy.env` (template: `infra/deploy.env.example`); a missing one stops every CDK command and is named. This repo is public: never put a real address, domain, account ID or workout into code, tests or docs. CDK is a separate `infra` dependency group, so it stays out of `requirements.txt` and the iPhone copy (`make sync-iphone` excludes `infra/`).
+`infra/build.sh` builds one package per function for Linux ARM without Docker, from the locked versions of the function's dependency group and a list of our modules at the end of the script; two builds give identical files, so an unchanged function shows no diff. With all modules in both packages, every change to a tool would show up as a change to `ingest`. `test_holds_exactly_the_modules_the_function_imports` compares the lists with the imports. `test_holds_every_package_the_function_imports` fails for any other import that is neither in the function's package nor in the standard library nor `boto3` or `botocore`, which Lambda brings. A relative import fails both tests. Neither package holds `omni_pilot`, so the first cloud module that imports the app's code needs `build.sh` and `test_build.py` changed too. Private values (the alert email, the server's hostname, the ID of its hosted zone) are in the gitignored `infra/deploy.env` (template: `infra/deploy.env.example`). `cdk` always builds all stacks, so a value that is missing or can't be right stops every CDK command, whatever `STACK` says, and is named without being repeated. This repo is public: never put a real address, domain, zone ID, account ID or workout into code, tests or docs. CDK is a separate `infra` dependency group, so it stays out of `requirements.txt` and the iPhone copy (`make sync-iphone` excludes `infra/`).
 
 ### Data flow
 
@@ -120,6 +144,12 @@ changed data files → sync.push → S3
 In the cloud, for every new object:
 workouts/, manual/ → archiver.archive_upload → archive/workouts/<workout.id>.json
 archive/workouts/ → indexer.index_file (workout_file.read_workout, health_index.add_workout) → index/health.sqlite
+
+For every question:
+MCP client → API Gateway (/mcp) → app.start's handler → login.Tokens (SSM) → MCP library → tools._Server.call_tool → the tool
+index/health.sqlite → index_copy.IndexCopy (/tmp) → workouts → get_workout, list_workouts, get_workout_series
+archive/workouts/<workout.id>.json → index_copy.read_object → workout_file.read_workout, curves → get_workout_series
+the tool → answer.write → text → MCP client
 ```
 
 ### Key invariants
@@ -144,5 +174,15 @@ archive/workouts/ → indexer.index_file (workout_file.read_workout, health_inde
 - The `usda_foods` table (custom-food ingredients) is keyed by `fdc_id` and never invalidated — an FDC ID always names the same food; the one change an entry can see is a missing value being filled in (retinol, see `fill_retinol`), never the food it names. A failed ingredient fetch caches nothing and makes every food of that recipe `lookup_failed` for the run.
 - The Raw Archive is written before anything else happens with an upload, holds the exact bytes, and nothing deletes from it. The newest `exportedAt` wins, compared as points in time, whatever the order of arrival.
 - Every write to the archive and the index is conditional on what was read before (`If-Match`, `If-None-Match: *`). After a conflict the job starts again from the new state, at most 4 times, and then fails. `index_file` reads the index before the archived file, so an older copy can never replace a newer one (`test_an_older_copy_never_replaces_a_newer_one`).
-- The Health Index holds nothing that isn't in the Raw Archive, and there is one code path for adding a file, so a rebuild and file-by-file indexing give the same rows. That is also why no column says when a row was written. There are no migrations: change the tables or how a file is read, raise `SCHEMA_VERSION`, deploy, and run `make rebuild-index`.
-- The cloud function's logs and errors never hold a value from a file, nor a file name from the phone (it has the activity and the distance): only the folder, a content hash, the workout ID, archive keys (their hash when the name is no UUID, because someone may have copied a phone file straight into the archive), our own error texts, or the kind of a foreign error and its place in our code. Errors are raised outside of `except` blocks, because Lambda logs the original error along with them (`test_logs_and_errors_hold_no_health_data`).
+- The Health Index holds nothing that isn't in the Raw Archive, and there is one code path for adding a file, so a rebuild and file-by-file indexing give the same rows. That is also why no column says when a row was written. There are no migrations: change the tables or how a file is read, raise `SCHEMA_VERSION`, deploy both functions, and run `make rebuild-index`; until the rebuild the server only answers that it is needed.
+- The ingest function's logs and errors never hold a value from a file, nor a file name from the phone (it has the activity and the distance): only the folder, a content hash, the workout ID, archive keys (their hash when the name is no UUID, because someone may have copied a phone file straight into the archive), our own error texts, or the kind of a foreign error and its place in our code. Errors are raised outside of `except` blocks, because Lambda logs the original error along with them (`test_logs_and_errors_hold_no_health_data`).
+- Every answer of the MCP server is text put together by `answer.write` and sent once (`structured_output=False`, or the library adds a second, structured copy). Its last line, and that of every "nothing found" error (`ReadableError(data_until=…)`), is the day of the newest workout, because an empty period can also mean that files haven't arrived. A missing figure is `not recorded`, or `–` in a table, never zero (`test_gaps_are_named`, `test_a_real_zero_stays_zero`). A Zone 3+ Time in a list of workouts goes through `workouts.zone3_cell`, with `zone3_notes` under the table: a `*` marks one that may be too low, because heart rate zones cover less than 90% of the active time (`Summary.zones_cover_little`). An answer has at most 40,000 characters and a list 50 workouts, and what is left out is counted, with the way to get it (`test_whole_workouts_go_first`, `test_pages_have_every_workout_once`). `write` cuts whole workouts and the ends of tables, never a text, so a tool keeps its own texts short.
+- An answer never holds coordinates, calories, verdicts or JSON from the index as it is. The index's JSON columns have calories and the archived files coordinates, so a tool picks single fields, numbers with `workouts.number` (`test_never_shows_coordinates_calories_or_raw_json`).
+- Wrong input gets an error that says what to change, from the tool as a `ReadableError`. A parameter the tool doesn't have is refused by name, because the library ignores it and the answer would be for a period nobody asked about (`test_unknown_parameters_are_refused_by_name`).
+- The server writes one log line per request: client, tool or protocol method, outcome, reason, status, size and duration, and for a crash what `logs.describe` allows of the error. An error that a library logs after that line, or outside of a request, gets a line of its own (`test_an_error_outside_of_a_request_has_its_own_line`). A line never holds a token, a fingerprint, a parameter, an answer, or the text of a `ReadableError` or of a library's error (`test_log_lines`, `test_logs_hold_nothing_private`). A `ReadableError`'s `reason` is logged, so it has to be a fixed word. A client can send any text as a name, so a tool's name is logged only when the tool exists, and a method's only when it looks like one.
+- No error leaves `_Server.call_tool`: it turns every failed call into an answer, because the MCP library would log the error's full text. What the libraries log themselves goes to `_LibraryLog`, which keeps only what `logs.describe` allows of an error (our own texts, AWS error codes, else only the kind, and the place in our code) and drops the rest (`test_an_error_inside_the_mcp_library_is_a_500`); a new library needs its logger in `_LIBRARIES`. The MCP library's tracing is taken out, because it reads trace data a client sends, and logs what it can't parse or fails (`test_trace_data_of_a_client_is_not_read`). Its class comes from a private module of `mcp`, so an update can break the import.
+- The object that `start` keeps in `handle.running` has to stay referenced: when Python cleans it up, every request fails (`test_many_requests_to_one_instance`).
+- `login.Tokens` measures the age of its list with the wall clock. Lambda freezes the process between requests, and a monotonic clock may stop with it, which would keep a removed token alive (`test_the_default_clock_is_the_wall_clock`).
+- Distance and steps are amounts over a stretch of time, and `curves.amounts` spreads them over its active time only. Spread over a pause too, they would give the rows next to it a wrong pace (`test_an_amount_is_spread_over_its_active_time_only`).
+- The server's role may not list the bucket, so S3 answers 403 for a file that doesn't exist. `index_copy.read_object` treats it like a missing file, so tools read S3 only through it (`test_read_object_for_a_forbidden_object_is_none_and_other_errors_are_readable`).
+- The MCP library runs with `subscriptions=False`, because Claude Code and Antigravity otherwise hold a request open in every session until the function's 30 seconds are over (`test_a_subscription_is_refused_at_once`), and stateless, because the next request may reach another instance. Both protocol versions have to work, since the Apple Watch speaks the older one (`2025-11-25`): tests over HTTP take the fixture `version`.

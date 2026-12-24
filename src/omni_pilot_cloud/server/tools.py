@@ -1,0 +1,145 @@
+"""The MCP server: the tools with the texts an AI client reads, and what a failed call answers.
+
+A parameter of a tool function is a parameter clients see. Each tool opens its own connection to the index, because
+the SDK runs it in a worker thread.
+"""
+from __future__ import annotations
+
+import inspect
+from collections.abc import Callable
+from contextvars import ContextVar
+from datetime import datetime
+from typing import Any
+
+from mcp.server import MCPServer
+from mcp.server._otel import OpenTelemetryMiddleware
+from mcp.server.mcpserver import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from pydantic import ValidationError
+
+from omni_pilot_cloud.logs import describe
+from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
+from omni_pilot_cloud.server.get_workout_series import Metric
+from omni_pilot_cloud.server.get_workout_series import get_workout_series as series_answer
+from omni_pilot_cloud.server.index_copy import IndexCopy
+from omni_pilot_cloud.server.list_workouts import list_workouts as list_answer
+from omni_pilot_cloud.server.periods import today_in_berlin
+from omni_pilot_cloud.store import Store
+
+CRASHED = "Something went wrong on the server."
+INSTRUCTIONS = """\
+The user's workouts recorded by Apple Watch: heart rate, heart rate zones, pace, power, splits and interval steps. \
+Read-only.
+Answers hold figures without a verdict on them.
+Heart rate zones are numbered 1 to 5, as in the Fitness app. Zone 3+ Time is the time in zone 3 and above.
+Durations are min:s or h:min:s. Dates and times of day are the workout's own local time.
+"not recorded" and "–" mean that a figure is missing, not that it is zero.
+The last line of an answer gives the day of the newest workout. Mention it only when it matters: the data ends before \
+the period the user asked about, or the user asks about today."""
+
+_READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+_LONGEST_NAME = 50  # of an unknown parameter, repeated in the error
+
+# What the log line says about the request that is being answered. `app.py` sets a new dict for each request, and a tool
+# call fills in tool, outcome, reason, error and at. The SDK's own tasks copy the context, but share the dict.
+seen: ContextVar[dict[str, object]] = ContextVar("seen")
+
+
+class _Server(MCPServer):
+    """Turns every failed call into an answer itself: the SDK would log the full text of the error."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self._parameters: dict[str, tuple[str, ...]] = {}
+        # Nobody uses the tracing, and it would read trace data that a client sends, and fail when it's malformed.
+        self.middleware[:] = [step for step in self.middleware if not isinstance(step, OpenTelemetryMiddleware)]
+
+    def offer(self, tool: Callable[..., str]) -> None:
+        """Register a tool under the function's name, with its docstring as the description."""
+        self._parameters[tool.__name__] = tuple(inspect.signature(tool).parameters)
+        self.add_tool(tool, annotations=_READ_ONLY, structured_output=False)  # structured: the text would be sent twice
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None,
+                        **options: Any) -> CallToolResult:
+        line = seen.get()
+        line.update(tool="unknown", outcome="error")
+        parameters = self._parameters.get(name)
+        if parameters is None:
+            return _error("Unknown tool.")
+        line["tool"] = name
+        given = {key: value for key, value in arguments.items() if value is not None and value != ""}
+        unknown = next((key for key in given if key not in parameters), None)
+        if unknown is not None:  # the SDK would ignore it, and answer something nobody asked for
+            return _error(f"{name} has no parameter {unknown[:_LONGEST_NAME]!r}. It has: {', '.join(parameters)}.")
+        try:
+            result = await super().call_tool(name, given, context, **options)
+        except Exception as error:  # noqa: BLE001 - see the class
+            cause = (error.__cause__ if isinstance(error, ToolError) else None) or error
+        else:
+            line["outcome"] = "answered"
+            return result
+        if isinstance(cause, ReadableError):
+            line["reason"] = cause.reason
+            return _error(str(cause))
+        if isinstance(cause, ValidationError):  # without the value: only where the problem is, and what would be right
+            return _error("\n".join(f"{'.'.join(map(str, problem['loc']))}: {problem['msg']}"
+                                    for problem in cause.errors(include_input=False)))
+        line.update(outcome="crashed", **describe(cause))
+        return _error(CRASHED)
+
+
+def _error(text: str) -> CallToolResult:
+    return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+
+def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) -> MCPServer:
+    server = _Server(name="omni-pilot", instructions=INSTRUCTIONS, subscriptions=False, log_level=None)
+
+    @server.offer
+    def get_workout(workout_id: str | None = None, date: str | None = None, type: str | None = None) -> str:
+        """All figures of one workout, or of every workout of a day: average heart rate, Zone 3+ Time, duration,
+        effort, distance, heart rate zones, splits, interval steps, and the last 5 workouts of the same type before it.
+
+        Without parameters: the workout that started last. Only type: the last one of that type. date: every workout of
+        that day, with type only those of that type. workout_id: that workout, without date or type.
+
+        workout_id: an ID from another answer.
+        date: a day in the form 2026-01-05.
+        type: a name such as running or climbing; strength for all strength training. Case and spaces don't matter."""
+        with index.open() as connection:
+            return workout_answer(connection, workout_id, date, type)
+
+    @server.offer
+    def list_workouts(start_date: str | None = None, end_date: str | None = None, type: str | None = None,
+                      cursor: str | None = None) -> str:
+        """The workouts of a period as a table, newest first, 50 per page: date, start, type, duration, average heart
+        rate, Zone 3+ Time, effort, distance and ID.
+
+        Without parameters: the last 4 weeks, today included. Only start_date: from that day to today. Only end_date:
+        the 4 weeks up to that day. Both days belong to the period.
+
+        start_date, end_date: days in the form 2026-01-05.
+        type: a name such as running or climbing; strength for all strength training. Case and spaces don't matter.
+        cursor: only for the next page. The end of an answer with more pages says how to call again."""
+        with index.open() as connection:
+            return list_answer(connection, today_in_berlin(now()), start_date, end_date, type, cursor)
+
+    @server.offer
+    def get_workout_series(workout_id: str, metrics: list[Metric] | None = None, start_minute: float | None = None,
+                           end_minute: float | None = None) -> str:
+        """How heart rate, pace, power and cadence changed during one workout: a table of averages, one row per stretch
+        of time. For questions about a part of a workout. Totals, splits and interval steps are in get_workout.
+
+        Only workout_id: the whole workout, with every metric it has. A shorter part gives shorter stretches, so more
+        detail.
+
+        workout_id: required, an ID from another answer.
+        metrics: a list of heart_rate, pace, power and cadence.
+        start_minute, end_minute: the part to show, in minutes since the start of the workout, pauses included. That is
+        what get_workout shows as the Start of an interval step: 13:47 is 13.78."""
+        with index.open() as connection:
+            return series_answer(connection, store, workout_id, metrics, start_minute, end_minute)
+
+    return server
