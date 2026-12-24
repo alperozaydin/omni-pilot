@@ -54,7 +54,7 @@ def test_indexes_a_complete_file(store):
     assert rows["indexed_sources"] == [{
         "source_key": key("TEST-1"), "etag": store.head(key("TEST-1")).etag, "exported_at": "2026-01-05T08:30:00Z",
     }]
-    assert rows["index_meta"] == [{"key": "schema_version", "value": "1"}]
+    assert rows["index_meta"] == [{"key": "schema_version", "value": "2"}]
 
 
 def test_the_archived_file_keeps_its_humidity(store):
