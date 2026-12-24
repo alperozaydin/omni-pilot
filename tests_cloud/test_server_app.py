@@ -167,6 +167,18 @@ def test_list_meals_answers(app, store, tmp_path, version):
     assert is_error and text.startswith("Thu 1 Jan 2026: no food logged\n")
 
 
+def test_get_fitness_trend_answers(app, store, tmp_path, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(athlete={"vo2Max": 41.2}), sample_week()))
+    is_error, text = ask(app, "get_fitness_trend", {}, version)
+    assert not is_error and text.startswith("Fitness trend from Mon 29 Dec 2025 to Wed 7 Jan 2026, averages by week\n")
+    is_error, text = ask(app, "get_fitness_trend", {"metrics": ["vo2max"], "group_by": "month"}, version)
+    assert not is_error and "Jan 2026 (so far) | 41.2" in text
+    for wrong in ({"metrics": ["SECRET"]}, {"group_by": "day"}):
+        is_error, text = ask(app, "get_fitness_trend", wrong, version)
+        assert is_error and text.startswith(next(iter(wrong))) and "SECRET" not in text
+        assert all(name in text for name in (("vo2max", "trend_weight") if "metrics" in wrong else ("week", "month")))
+
+
 def test_lists_three_read_only_tools(app, version):
     answer = send(app, version=version)
     assert answer["statusCode"] == 200
@@ -177,10 +189,11 @@ def test_lists_three_read_only_tools(app, version):
         "get_workout_series": ["workout_id", "metrics", "start_minute", "end_minute"],
         "get_nutrition": ["start_date", "end_date", "group_by"],
         "list_meals": ["start_date", "end_date"],
+        "get_fitness_trend": ["metrics", "start_date", "end_date", "group_by"],
     }
     assert {name: tool["inputSchema"].get("required", []) for name, tool in tools.items()} == {
         "get_workout": [], "list_workouts": [], "get_workout_series": ["workout_id"], "get_nutrition": [],
-        "list_meals": [],
+        "list_meals": [], "get_fitness_trend": [],
     }
     for tool in tools.values():
         assert tool["annotations"] == {

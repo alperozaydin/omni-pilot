@@ -4,6 +4,7 @@ import pytest
 from omni_pilot_cloud.server.formats import (
     clock,
     day,
+    decimal,
     effort,
     kg,
     km,
@@ -27,6 +28,7 @@ from omni_pilot_cloud.server.formats import (
     (time_of_day("2026-01-05T07:05:59.9+01:00"), "07:05"),
     (effort(7), "7"), (effort(5.5), "5.5"), (effort(6.96), "7"), (effort(6, is_estimate=True), "6 (est.)"),
     (effort(0), "0"), (effort(None), None),
+    (decimal(42), "42.0"), (decimal(41.25), "41.3"), (decimal(None), None),
     (kg(80.4), "80.4 kg"), (kg(80), "80.0 kg"), (kg(80.25), "80.3 kg"), (kg(None), None),
     (month("2026-01-05"), "Jan 2026"),
     (with_target(2049.5, 2200.4), "2050 (2200)"), (with_target(2050, None), "2050"), (with_target(0, 2200), "0 (2200)"),

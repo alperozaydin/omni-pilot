@@ -37,8 +37,13 @@ def km(meters: float | None) -> str | None:
     return None if meters is None else f"{meters / 1000:.2f} km"
 
 
+def decimal(value: float | None) -> str | None:
+    """With one decimal: `42.0`."""
+    return None if value is None else f"{_round(value * 10) / 10:.1f}"
+
+
 def kg(value: float | None) -> str | None:
-    return None if value is None else f"{_round(value * 10) / 10:.1f} kg"
+    return None if value is None else f"{decimal(value)} kg"
 
 
 def with_target(value: float | None, target: float | None) -> str | None:

@@ -8,6 +8,8 @@ from __future__ import annotations
 import math
 import sqlite3
 from dataclasses import dataclass
+from datetime import date
+from typing import Literal
 
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.data_age import DataAge, data_age
@@ -168,6 +170,15 @@ def nearest_days(connection: sqlite3.Connection, day: str, kind: Kind | None) ->
         "SELECT MAX(date) FILTER (WHERE date < ?), MIN(date) FILTER (WHERE date > ?) "
         f"FROM watch_workouts WHERE {condition}", (day, day, *values)).fetchone()
     return earlier, later
+
+
+def athlete_values(connection: sqlite3.Connection, column: Literal["athlete_vo2max", "athlete_resting_heart_rate"],
+                   first: date, last: date) -> dict[date, float]:
+    """By local day, the value of the workout that started last and has one."""
+    rows = connection.execute(
+        f"SELECT date, {column} AS value FROM watch_workouts WHERE {column} IS NOT NULL AND date BETWEEN ? AND ? "
+        "ORDER BY start_utc, workout_id", (first.isoformat(), last.isoformat()))
+    return {date.fromisoformat(row["date"]): row["value"] for row in rows}
 
 
 def _of_kind(kind: Kind | None) -> tuple[str, tuple[str | None, ...]]:

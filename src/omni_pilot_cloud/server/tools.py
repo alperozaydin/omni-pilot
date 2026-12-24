@@ -9,7 +9,7 @@ import inspect
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server._otel import OpenTelemetryMiddleware
@@ -20,6 +20,8 @@ from pydantic import ValidationError
 
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.server.answer import ReadableError
+from omni_pilot_cloud.server.get_fitness_trend import TrendMetric
+from omni_pilot_cloud.server.get_fitness_trend import get_fitness_trend as trend_answer
 from omni_pilot_cloud.server.get_nutrition import get_nutrition as nutrition_answer
 from omni_pilot_cloud.server.get_workout import get_workout as workout_answer
 from omni_pilot_cloud.server.get_workout_series import Metric
@@ -169,5 +171,20 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         start_date, end_date: days in the form 2026-01-05."""
         with index.open() as connection:
             return meals_answer(connection, start_date, end_date)
+
+    @server.offer
+    def get_fitness_trend(metrics: list[TrendMetric] | None = None, start_date: str | None = None,
+                          end_date: str | None = None, group_by: Literal["week", "month"] = "week") -> str:
+        """How VO₂max, resting heart rate and trend weight develop over months: a table of averages, one row per week or
+        month, from the oldest to the newest. For the body weight of single days, use get_nutrition.
+
+        Without parameters: all three by week, for the last 26 weeks. Only start_date: from that day to today. Only
+        end_date: the same length up to that day.
+
+        metrics: a list of vo2max, resting_heart_rate and trend_weight.
+        start_date, end_date: days in the form 2026-01-05. The period is widened to whole weeks or months.
+        group_by: week (default, Monday to Sunday) or month, which without dates shows the last 6 months."""
+        with index.open() as connection:
+            return trend_answer(connection, today_in_berlin(now()), metrics, start_date, end_date, group_by)
 
     return server
