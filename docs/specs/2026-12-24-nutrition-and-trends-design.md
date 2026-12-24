@@ -250,6 +250,14 @@ Only after the user has approved the diff and the deploy:
 4. Ask about the last days, one day's meals and a trend in Claude. Compare the days with MacroFactor.
 5. Read the logs of both functions for anything that shouldn't be there.
 
+**Results (2026-12-24):**
+
+- **Rebuild:** right after the deploy, every workout and export was indexed. It took 22.9 s and at most 117 of 512 MB, so `ingest` stays at 512 MB.
+- **A new export:** copied to `macrofactor/macrofactor.xlsx`, it was in `exports/` with the same bytes and in the index within a few seconds.
+- **The merge:** the daily rows and the number of entries per day in the live index equal those of a separately written merge of all real exports.
+- **Logs:** one line per job, with the export's key and nothing else from the file. The server's lines hold no figure or date.
+- **The new tools:** run on a copy of the live index, they name days without food and leave them out of the averages. Asking through Claude, and the comparison with MacroFactor, are still open.
+
 ## 11. Documentation
 
 - **README:** the new questions, and what happens to an export from the phone.
