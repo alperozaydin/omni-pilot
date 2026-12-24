@@ -292,6 +292,7 @@ Until BAR-151, "last workout" means the newest file someone copied. The last lin
 - **Clients:** questions were answered in the Claude app, on the Watch (which speaks `2025-11-25`) and in Claude Code, where the connector appeared by itself. Antigravity connects and lists all three tools.
 - **Figures:** an easy run and an interval run matched the Fitness app.
 - **Real files:** all ten were indexed, each in under a second.
+- **Removed token:** an instance that had accepted a token refused it after 6 minutes without a request, without a restart in between.
 - **Logs:** no token, health data or parameter in either log.
 - **Found and fixed:** the watch often records a pause right before the end, which the curve named as a pause without a length.
 
