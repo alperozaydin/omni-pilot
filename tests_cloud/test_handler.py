@@ -71,7 +71,7 @@ def test_the_command_rebuilds(store, log):
     assert summary == {"job": "rebuild", "outcome": "rebuilt", "workouts": 1, "exports": 0, "failed": 1}
 
 
-@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/", "exports/"])
+@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/", "exports/", "macrofactor/", "macrofactor/.check"])
 def test_ignores_what_is_no_workout(store, log, key):
     version = upload(store, key, b"")
     assert run(s3_event((key, version)), store) == {"processed": 0}
@@ -220,6 +220,17 @@ def test_logs_and_errors_hold_nothing_from_an_export(store, capsys, key, body, o
     assert json.loads(output.out.splitlines()[0])["outcome"] == outcome
     for private in ("SECRET-VALUE", "7777"):
         assert private not in output.out + output.err + str(raised)
+
+
+def test_an_export_from_the_phone_is_archived(store, log):
+    body = export_file([quick_day("2026-01-03", 2000)])
+    key = "macrofactor/macrofactor.xlsx"
+    assert run(s3_event((key, upload(store, key, body))), store) == {"processed": 1}
+    [archived] = store.list_keys("exports/")
+    [line] = log()
+    assert len(line.pop("content")) == 8
+    assert without_duration(line) == {
+        "job": "archive", "outcome": "archived", "folder": "macrofactor", "export": archived}
 
 
 def test_an_export_is_indexed(store, log):

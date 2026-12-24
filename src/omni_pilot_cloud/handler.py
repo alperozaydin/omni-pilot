@@ -70,7 +70,7 @@ def _run_file(store: Store, key: str, version_id: str | None) -> str:
         elif job == "archive":
             archived = archive_upload(store, key, version_id)
             outcome = archived.outcome
-            known |= {"content": archived.content, "workout_id": archived.workout_id}
+            known |= {"content": archived.content, "workout_id": archived.workout_id, "export": archived.export_key}
         else:
             indexed = index_file(store, key)
             outcome = indexed.outcome

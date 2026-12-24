@@ -8,7 +8,8 @@ FUNCTION_NAME = "omni-pilot-ingest"
 SERVER_FUNCTION_NAME = "omni-pilot-server"
 TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
 
-INBOX_PREFIXES = ("workouts/", "manual/")  # the Upload Inbox, as far as Watch Workouts go
+EXPORT_INBOX_PREFIX = "macrofactor/"
+INBOX_PREFIXES = ("workouts/", "manual/", EXPORT_INBOX_PREFIX)  # the Upload Inbox
 ARCHIVE_PREFIX = "archive/workouts/"
 EXPORTS_PREFIX = "exports/"  # MacroFactor exports: the app writes and reads them here too
 UNREADABLE_PREFIX = "archive/unreadable/"

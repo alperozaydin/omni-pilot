@@ -1,4 +1,4 @@
-"""Upload Inbox to Raw Archive: keep every Watch Workout unchanged, the newest export of each."""
+"""Upload Inbox to Raw Archive: keep every file unchanged, of a Watch Workout only the newest export."""
 from __future__ import annotations
 
 import hashlib
@@ -7,8 +7,9 @@ from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import quote
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, UNREADABLE_PREFIX
+from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORT_INBOX_PREFIX, UNREADABLE_PREFIX
 from omni_pilot_cloud.errors import IngestError, UnreadableFile, WriteConflict
+from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.store import Store
 from omni_pilot_cloud.workout_file import read_identity
 
@@ -20,22 +21,26 @@ _LONG_AGO = datetime.min.replace(tzinfo=UTC)
 
 @dataclass(frozen=True)
 class Archived:
-    outcome: Literal["archived", "not_newer", "unreadable"]
+    outcome: Literal["archived", "not_newer", "already_archived", "unreadable"]
     content: str  # the start of the file's SHA-256, to name it in the log
     workout_id: str | None
+    export_key: str | None = None
 
 
 def archive_upload(store: Store, key: str, version_id: str | None = None) -> Archived:
-    """Copy one uploaded file to the Raw Archive unless a copy as new or newer is there."""
+    """Copy one uploaded file to the Raw Archive, unless the same or a newer copy is there."""
     uploaded = store.get(key, version_id)
     if uploaded is None:
         raise IngestError("the uploaded file no longer exists")
     body = uploaded.body
     digest = hashlib.sha256(body).hexdigest()
+    is_export = key.startswith(EXPORT_INBOX_PREFIX)
     try:
+        if is_export:
+            return _archive_export(store, read_export_file(body).key, body, digest)
         identity = read_identity(body)
     except UnreadableFile:
-        _keep_unreadable(store, key, body, digest)
+        _keep_unreadable(store, key, body, f"{digest}.{'xlsx' if is_export else 'json'}")
         return Archived("unreadable", digest[:8], None)
 
     archive_key = f"{ARCHIVE_PREFIX}{identity.workout_id}.json"
@@ -52,6 +57,15 @@ def archive_upload(store: Store, key: str, version_id: str | None = None) -> Arc
         else:
             break
     return Archived("archived", digest[:8], identity.workout_id)
+
+
+def _archive_export(store: Store, export_key: str, body: bytes, digest: str) -> Archived:
+    """Keep the export under the app's name for it, which holds a hash: under the same name is the same file."""
+    try:
+        store.put(export_key, body, if_absent=True)
+    except WriteConflict:
+        return Archived("already_archived", digest[:8], None, export_key)
+    return Archived("archived", digest[:8], None, export_key)
 
 
 def _look(store: Store, archive_key: str) -> tuple[str | None, datetime]:
@@ -72,10 +86,8 @@ def _look(store: Store, archive_key: str) -> tuple[str | None, datetime]:
         return archived.etag, _LONG_AGO
 
 
-def _keep_unreadable(store: Store, key: str, body: bytes, digest: str) -> None:
+def _keep_unreadable(store: Store, key: str, body: bytes, name: str) -> None:
     try:
-        store.put(
-            f"{UNREADABLE_PREFIX}{digest}.json", body, if_absent=True, metadata={"source-key": quote(key, safe="/")}
-        )
+        store.put(f"{UNREADABLE_PREFIX}{name}", body, if_absent=True, metadata={"source-key": quote(key, safe="/")})
     except WriteConflict:
         pass  # the same file is already there

@@ -1,4 +1,6 @@
 """The whole chain: files land in the bucket, and the function runs for every event S3 would send."""
+import itertools
+
 from omni_pilot_cloud import TOKEN_PATH
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.server.app import start
@@ -6,9 +8,13 @@ from omni_pilot_cloud.server.login import Tokens, fingerprint
 from tests_cloud.helpers import (
     call,
     deliver,
+    export_file,
+    food,
     index_rows,
+    quick_day,
     sample_run,
     simple_document,
+    strength_set,
     upload,
     versions,
     watch_document,
@@ -76,6 +82,61 @@ def test_an_unreadable_file_is_kept_and_the_others_are_indexed(store):
     [unreadable] = store.list_keys("archive/unreadable/")
     assert store.get(unreadable).body == b"broken"
     assert len(index_rows(store)["watch_workouts"]) == 3
+
+
+def share(store, *exports: bytes) -> None:
+    """Share exports from the phone, one after the other. The phone always uses the same name."""
+    for body in exports:
+        upload(store, "macrofactor/macrofactor.xlsx", body)
+        deliver(store)
+
+
+def calories(store) -> dict[str, float]:
+    return {row["date"]: row["calories_kcal"] for row in index_rows(store)["daily_nutrition_logs"]}
+
+
+OLDER_EXPORT = export_file([quick_day("2026-01-02", 1800), quick_day("2026-01-03", 2000)],
+                           [food("2026-01-02", kcal=1800), food("2026-01-03", kcal=2000)], made="2026-01-03T23:00:00")
+NEWER_EXPORT = export_file([quick_day("2026-01-03"), quick_day("2026-01-04", 1900)], [food("2026-01-04", kcal=1900)],
+                           made="2026-01-04T23:00:00")
+STRENGTH_ONLY = export_file(sessions=[strength_set("2026-01-05")])
+
+
+def test_two_quick_shares_both_count(store):
+    for body in (OLDER_EXPORT, NEWER_EXPORT):
+        upload(store, "macrofactor/macrofactor.xlsx", body)
+    deliver(store)
+    assert calories(store) == {"2026-01-02": 1800, "2026-01-03": 2000, "2026-01-04": 1900}
+
+
+def test_a_newer_export_with_empty_cells_keeps_the_older_values(store):
+    share(store, OLDER_EXPORT)
+    assert calories(store) == {"2026-01-02": 1800, "2026-01-03": 2000}
+    share(store, NEWER_EXPORT)
+    assert calories(store) == {"2026-01-02": 1800, "2026-01-03": 2000, "2026-01-04": 1900}
+
+
+def test_a_strength_only_export_leaves_nutrition_alone(store):
+    share(store, OLDER_EXPORT)
+    before = index_rows(store)
+    share(store, STRENGTH_ONLY)
+    after = index_rows(store)
+    assert len(store.list_keys("exports/")) == len(after["indexed_sources"]) == 2
+    assert {name for name in before if before[name] != after[name]} == {"indexed_sources", "macrofactor_exports"}
+
+
+def test_exports_in_any_order_equal_a_rebuild(store):
+    found = []
+    for order in itertools.permutations((OLDER_EXPORT, NEWER_EXPORT, STRENGTH_ONLY)):
+        for prefix in ("exports/", "index/"):
+            for key in store.list_keys(prefix):
+                store._client.delete_object(Bucket="omni-pilot-data", Key=key)
+        share(store, *order)
+        rows = index_rows(store)
+        assert run({"command": "rebuild"}, store) == {"workouts": 0, "exports": 3, "failed": {}}
+        assert index_rows(store) == rows
+        found.append(rows["daily_nutrition_logs"] + rows["food_log_entries"])
+    assert all(rows == found[0] for rows in found)
 
 
 def test_from_an_upload_to_the_answer(store, ssm, tmp_path, keep_running):
