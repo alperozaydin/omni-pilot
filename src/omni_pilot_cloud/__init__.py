@@ -12,6 +12,8 @@ EXPORT_INBOX_PREFIX = "macrofactor/"
 INBOX_PREFIXES = ("workouts/", "manual/", EXPORT_INBOX_PREFIX)  # the Upload Inbox
 ARCHIVE_PREFIX = "archive/workouts/"
 EXPORTS_PREFIX = "exports/"  # MacroFactor exports: the app writes and reads them here too
+ALIASES_KEY = "exercise_aliases.yaml"  # old names of exercises, written and uploaded by the user
 UNREADABLE_PREFIX = "archive/unreadable/"
 INDEX_KEY = "index/health.sqlite"
-TRIGGER_PREFIXES = (*INBOX_PREFIXES, ARCHIVE_PREFIX, EXPORTS_PREFIX)  # never index/, or the function would start itself
+# Never index/, or the function would start itself.
+TRIGGER_PREFIXES = (*INBOX_PREFIXES, ARCHIVE_PREFIX, EXPORTS_PREFIX, ALIASES_KEY)

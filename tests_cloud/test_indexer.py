@@ -479,3 +479,58 @@ def test_a_workout_that_cannot_be_indexed_any_more_loses_its_link(store):
     assert file_by_file["unlinked_workouts"] == []
     rebuild(store)
     assert index_rows(store) == file_by_file
+
+
+ALIASES = "exercise_aliases.yaml"
+
+
+def aliases(store) -> dict[str, str]:
+    return {row["old_name"]: row["name"] for row in index_rows(store)["exercise_aliases"]}
+
+
+def test_aliases_are_replaced(store):
+    rebuild(store)
+    store.put(ALIASES, b"Test Row: [Old Test Row]\nTest Dip: [Old Test Dip]\n")
+    assert index_file(store, ALIASES) == Indexed("indexed")
+    assert aliases(store) == {"old test row": "Test Row", "old test dip": "Test Dip"}
+    assert index_file(store, ALIASES) == Indexed("unchanged")
+    store.put(ALIASES, b"Test Dip: [Older Test Dip]\n")
+    assert index_file(store, ALIASES) == Indexed("indexed")
+    assert aliases(store) == {"older test dip": "Test Dip"}
+    assert index_rows(store)["indexed_sources"] == [
+        {"source_key": ALIASES, "etag": store.head(ALIASES).etag, "exported_at": None}]
+
+
+def test_a_broken_alias_file_joins_nothing_and_stops_nothing(store):
+    store.put(ALIASES, b"Test Row: [Old Test Row]\n")
+    rebuild(store)
+    store.put(ALIASES, b"Test Row: Old Test Row\n")
+    error = "the alias file has to be a list of names, each with its old names"
+    with pytest.raises(FieldError, match=f"^{error}$"):
+        index_file(store, ALIASES)
+    assert aliases(store) == {}
+    written = versions(store, INDEX)
+    with pytest.raises(FieldError):  # Lambda tries again
+        index_file(store, ALIASES)
+    assert versions(store, INDEX) == written
+
+    [export] = store_exports(store, STRENGTH_EXPORT)
+    assert index_file(store, export) == Indexed("indexed")
+    file_by_file = index_rows(store)
+    assert rebuild(store) == RebuildResult(workouts=0, exports=1, failed={ALIASES: error})
+    assert index_rows(store) == file_by_file
+
+
+def test_a_rebuild_reads_the_aliases(store):
+    store_exports(store, STRENGTH_EXPORT)
+    store.put(ALIASES, b"Test Row: [Old Test Row]\n")
+    store.put(f"{ALIASES}.bak", b"broken: [")
+    assert rebuild(store) == RebuildResult(workouts=0, exports=1, failed={})
+    assert aliases(store) == {"old test row": "Test Row"}
+
+
+def test_the_alias_file_builds_a_missing_index(store):
+    store_exports(store, STRENGTH_EXPORT)
+    store.put(ALIASES, b"Test Row: [Old Test Row]\n")
+    assert index_file(store, ALIASES) == Indexed("rebuilt", RebuildResult(workouts=0, exports=1, failed={}))
+    assert aliases(store) == {"old test row": "Test Row"}

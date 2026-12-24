@@ -1,0 +1,18 @@
+# Old names of exercises, so that Claude shows one history for an exercise
+# that MacroFactor calls something else today.
+#
+# Copy this file to config/exercise_aliases.yaml (it stays out of git), fill it
+# in, and upload it with your own AWS login:
+#
+#   aws s3 cp config/exercise_aliases.yaml s3://omni-pilot-data/exercise_aliases.yaml
+#
+# Each entry is an exercise's current name with a list of its old names. Upper
+# and lower case, extra spaces and a superset ending such as "∈ SS1" make no
+# difference. A name may appear only once in the whole file. If something in the
+# file is wrong, no names are joined until it is fixed.
+#
+# Put a name in quotes when it has a colon in it.
+
+Test Row (Cable):
+  - Test Row
+  - Old Test Row

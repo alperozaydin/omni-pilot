@@ -101,4 +101,5 @@ sync-iphone:
 		--exclude='config/food_mappings.yaml' \
 		--exclude='config/supplements.yaml' \
 		--exclude='config/custom_foods.yaml' \
+		--exclude='config/exercise_aliases.yaml' \
 		./ "$(ICLOUD_DEST)/"

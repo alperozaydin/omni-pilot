@@ -258,6 +258,36 @@ def test_a_changed_export_is_logged_by_our_names_only(store, log):
     }]
 
 
+def test_the_alias_file_is_indexed(store, log):
+    run({"command": "rebuild"}, store)
+    store.put("exercise_aliases.yaml", b"Test Row: [Old Test Row]")
+    log()
+    event = s3_event(("exercise_aliases.yaml", None))
+    assert run(event, store) == {"processed": 1}
+    assert [without_duration(line) for line in log()] == [
+        {"job": "index", "outcome": "indexed", "key": "exercise_aliases.yaml"}]
+
+
+def test_a_broken_alias_file_is_logged_without_its_names(store, capsys):
+    run({"command": "rebuild"}, store)
+    store.put("exercise_aliases.yaml", b"SECRET-VALUE: [secret-value]")
+    with pytest.raises(IngestError) as raised:
+        run(s3_event(("exercise_aliases.yaml", None)), store)
+    assert run({"command": "rebuild"}, store)["failed"] == {
+        "exercise_aliases.yaml": "the alias file uses a current name as an old one"}
+    output = capsys.readouterr()
+    assert output.out.count('"the alias file uses a current name as an old one"') == 2
+    assert "secret-value" not in (output.out + output.err + str(raised.value)).casefold()
+
+
+def test_a_similar_key_is_ignored(store, log):
+    store.put("exercise_aliases.yaml.bak", b"SECRET-VALUE: [a]")
+    assert run(s3_event(("exercise_aliases.yaml.bak", None)), store) == {"processed": 0}
+    assert store.head("index/health.sqlite") is None
+    [line] = log()
+    assert (line["job"], line["outcome"], len(line["key_hash"])) == ("index", "ignored", 8)
+
+
 def test_an_export_with_another_name_is_logged_as_a_hash(store, log):
     run({"command": "rebuild"}, store)
     store.put("exports/SECRET-VALUE.xlsx", export_file([quick_day("2026-01-03", 2000)]))

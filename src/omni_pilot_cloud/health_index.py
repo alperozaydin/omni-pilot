@@ -91,6 +91,8 @@ CREATE TABLE active_program (source_key TEXT PRIMARY KEY, program_json TEXT NOT 
 CREATE TABLE workout_links (workout_id TEXT, session_key TEXT, PRIMARY KEY (workout_id, session_key));
 -- Strength workouts without a link, on days that have a session without one too.
 CREATE TABLE unlinked_workouts (workout_id TEXT PRIMARY KEY, reason TEXT NOT NULL);
+-- The old name is as plain_name() gives it, the current one as the user wrote it. Applied when reading.
+CREATE TABLE exercise_aliases (old_name TEXT PRIMARY KEY, name TEXT NOT NULL);
 """
 
 
@@ -171,6 +173,11 @@ def _delete(connection: sqlite3.Connection, archive_key: str) -> bool:
         )
     connection.execute("DELETE FROM watch_workouts WHERE archive_key = ?", (archive_key,))
     return connection.execute("DELETE FROM indexed_sources WHERE source_key = ?", (archive_key,)).rowcount > 0
+
+
+def plain_name(name: str) -> str:
+    """An exercise's name as it is compared: without regard to upper and lower case or extra spaces."""
+    return " ".join(name.split()).casefold()
 
 
 def insert(connection: sqlite3.Connection, table: str, row: dict[str, object]) -> None:
