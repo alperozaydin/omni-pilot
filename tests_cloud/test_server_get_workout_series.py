@@ -264,6 +264,17 @@ def test_pauses_are_named_inside_and_before_the_part(store, tmp_path, start, end
     assert re.fullmatch(r"\S+ to \S+ of 16:47, averages per \d+ s\.(.*)", text.split("\n")[1])[1] == pauses
 
 
+@pytest.mark.parametrize(("events", "pauses"), [
+    ([{"type": "pause", "t": 2459.9999}], ""),  # paused right before the end, as the watch often records it
+    ([{"type": "pause", "t": 1200}, {"type": "resume", "t": 1200.9}], ""),
+    ([{"type": "pause", "t": 1200}, {"type": "resume", "t": 1201}], " Paused: 20:00 to 20:01."),
+    ([*PAUSE, {"type": "pause", "t": 2459.9999}], " Paused: 20:00 to 21:00."),
+])
+def test_a_pause_of_a_fraction_of_a_second_is_not_named(store, tmp_path, events, pauses):
+    text = answer(store, tmp_path, {**heart_rate_until(2460), "events": events})
+    assert text.split("\n")[1] == f"0:00 to 41:00 of 41:00, averages per 30 s.{pauses}"
+
+
 def heart_rate_until(seconds, **changes):
     """The sample run with a heart rate every 5 s up to and including `seconds`, and `changes` in its `workout`."""
     data = [[5 * n, 140] for n in range(int(seconds) // 5 + 1)]

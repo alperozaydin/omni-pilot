@@ -183,9 +183,11 @@ def _part_line(start: float, end: float, workout_end: float, length: int, paused
     before = clock(start - curves.active_seconds((0.0, start), paused))
     if before != clock(0):  # the times of the steps in get_workout don't add up to this part's start
         line += f" Paused before this part: {before}."
-    inside = [(max(begin, start), min(finish, end)) for begin, finish in paused if begin < end and finish > start]
-    if inside:
-        line += " Paused: " + ", ".join(f"{clock(begin)} to {clock(finish)}" for begin, finish in inside) + "."
+    inside = [(max(begin, start), min(finish, end)) for begin, finish in paused]
+    # The watch often records a pause right before the end, which would read "41:00 to 41:00".
+    named = [f"{clock(begin)} to {clock(finish)}" for begin, finish in inside if finish - begin >= 1]
+    if named:
+        line += " Paused: " + ", ".join(named) + "."
     return line
 
 
