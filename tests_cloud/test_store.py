@@ -1,4 +1,6 @@
 """S3 access of the cloud code, against moto's fake bucket."""
+from datetime import UTC, datetime
+
 import pytest
 from botocore.exceptions import ClientError
 
@@ -18,6 +20,14 @@ def test_reads_an_overwritten_version(store):
     store.put("k", b"new")
     assert store.get("k", old).body == b"old"
     assert store.get("k").body == b"new"
+
+
+def test_an_object_has_the_time_of_its_upload(store):
+    before = datetime.now(UTC).replace(microsecond=0)
+    store.put("k", b"1")
+    uploaded_at = store.get("k").uploaded_at
+    assert before <= uploaded_at <= datetime.now(UTC)
+    assert store.head("k").uploaded_at == uploaded_at
 
 
 def test_conditional_writes(store):

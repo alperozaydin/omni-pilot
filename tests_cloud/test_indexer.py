@@ -3,18 +3,24 @@ import copy
 import itertools
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud.errors import FieldError, IngestError, WriteConflict
-from omni_pilot_cloud.indexer import index_file, rebuild
+from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
+from omni_pilot_cloud.indexer import Indexed, RebuildResult, index_file, rebuild
 from omni_pilot_cloud.workout_file import read_workout
 from tests_cloud.helpers import (
     archive,
     before_put,
+    export_file,
+    food,
     index_rows,
+    quick_day,
     simple_document,
+    store_exports,
     versions,
     watch_document,
     watch_file,
@@ -43,8 +49,7 @@ BAD = simple_document("BAD", durationSeconds="SECRET")
 
 def test_indexes_a_complete_file(store):
     archive(store, watch_document())
-    outcome, _ = index_file(store, key("TEST-1"))
-    assert outcome == "rebuilt"  # there was no index yet
+    assert index_file(store, key("TEST-1")).outcome == "rebuilt"  # there was no index yet
 
     rows = index_rows(store)
     expected = read_workout(watch_file())
@@ -119,7 +124,7 @@ def test_a_newer_file_that_cannot_be_indexed_removes_the_older_rows(store):
 def test_the_same_file_again_writes_nothing(store):
     archive(store, full("A"))
     index_file(store, key("A"))
-    assert index_file(store, key("A")) == ("unchanged", None)
+    assert index_file(store, key("A")) == Indexed("unchanged")
     assert versions(store, INDEX) == 1
 
 
@@ -167,7 +172,7 @@ def test_a_rebuild_includes_a_file_that_came_in_between(store, monkeypatch):
         index_file(store, key("B"))
 
     before_put(store, monkeypatch, another_file)
-    assert rebuild(store).indexed == 2
+    assert rebuild(store).workouts == 2
     assert sorted(workout_ids(store)) == ["A", "B"]
 
 
@@ -200,8 +205,8 @@ def test_missing_broken_or_outdated_index_is_rebuilt(store, stored):
     if stored is not None:
         store.put(INDEX, stored)
     archive(store, full("A"), full("B"))
-    outcome, result = index_file(store, key("B"))
-    assert (outcome, result.indexed, result.failed) == ("rebuilt", 2, {})
+    outcome, result, *_ = index_file(store, key("B"))
+    assert (outcome, result.workouts, result.failed) == ("rebuilt", 2, {})
     assert sorted(workout_ids(store)) == ["A", "B"]
 
 
@@ -221,7 +226,7 @@ def test_a_damaged_index_is_rebuilt(store, damage):
 def test_one_bad_file_does_not_stop_a_rebuild(store):
     archive(store, full("A"), BAD, full("C"))
     result = rebuild(store)
-    assert result.indexed == 2
+    assert result.workouts == 2
     assert list(result.failed) == [key("BAD")]
     assert "workout.durationSeconds" in result.failed[key("BAD")]
     assert "SECRET" not in result.failed[key("BAD")]
@@ -235,7 +240,7 @@ def test_an_extreme_file_does_not_stop_a_rebuild(store):
     store.put(key("DEEP"), deep.replace(b'"@@"', b"[" * 5000 + b"]" * 5000))
     store.put(key("HUGE"), huge.replace(b'"@@"', b"1" + b"0" * 400))
     result = rebuild(store)
-    assert (result.indexed, sorted(result.failed)) == (1, [key("DEEP"), key("HUGE")])
+    assert (result.workouts, sorted(result.failed)) == (1, [key("DEEP"), key("HUGE")])
 
 
 def test_a_file_that_sqlite_refuses_is_a_failed_file_too(store):
@@ -250,7 +255,7 @@ def test_a_file_that_sqlite_refuses_is_a_failed_file_too(store):
     )
     store.put(key("TEXT"), store.get(key("TEXT")).body.replace(b"@@", b"\\ud800"))
     result = rebuild(store)
-    assert (result.indexed, sorted(result.failed)) == (1, [key("DOUBLED"), key("HUGE"), key("TEXT")])
+    assert (result.workouts, sorted(result.failed)) == (1, [key("DOUBLED"), key("HUGE"), key("TEXT")])
     rows = index_rows(store)
     assert {row["workout_id"] for table in ("watch_workouts", "watch_workout_zones") for row in rows[table]} == {"A"}
 
@@ -258,8 +263,8 @@ def test_a_file_that_sqlite_refuses_is_a_failed_file_too(store):
 @pytest.mark.parametrize("started_by", ["A", "BAD"])
 def test_a_rebuild_started_by_a_file_reports_all_bad_files(store, started_by):
     archive(store, full("A"), BAD, full("C"))
-    outcome, result = index_file(store, key(started_by))
-    assert (outcome, result.indexed, list(result.failed)) == ("rebuilt", 2, [key("BAD")])
+    outcome, result, *_ = index_file(store, key(started_by))
+    assert (outcome, result.workouts, list(result.failed)) == ("rebuilt", 2, [key("BAD")])
     assert sorted(workout_ids(store)) == ["A", "C"]
     with pytest.raises(FieldError):
         index_file(store, key("BAD"))
@@ -269,7 +274,7 @@ def test_an_id_that_does_not_match_its_key_is_a_failed_file(store):
     archive(store, full("A"))
     store.put(key("COPY"), watch_file(full("A")))
     result = rebuild(store)
-    assert (result.indexed, list(result.failed)) == (1, [key("COPY")])
+    assert (result.workouts, list(result.failed)) == (1, [key("COPY")])
 
 
 def test_an_s3_error_in_a_rebuild_keeps_the_old_index(store, monkeypatch):
@@ -295,7 +300,7 @@ def test_a_file_missing_from_the_archive_fails(store):
 
 
 def test_an_empty_archive_gives_an_empty_index(store):
-    assert rebuild(store).indexed == 0
+    assert rebuild(store).workouts == 0
     assert index_rows(store)["watch_workouts"] == []
 
 
@@ -303,4 +308,104 @@ def test_a_folder_made_in_the_console_is_no_file(store):
     archive(store, full("A"))
     store.put("archive/workouts/", b"")
     result = rebuild(store)
-    assert (result.indexed, result.failed) == (1, {})
+    assert (result.workouts, result.failed) == (1, {})
+
+
+OLDER_EXPORT = export_file([quick_day("2026-01-03", 2000)], [food("2026-01-03", kcal=2000)], made="2026-01-03T23:00:00")
+NEWER_EXPORT = export_file([quick_day("2026-01-03"), quick_day("2026-01-04", 1900)], made="2026-01-04T23:00:00")
+
+
+def calories(store) -> dict[str, float]:
+    return {row["date"]: row["calories_kcal"] for row in index_rows(store)["daily_nutrition_logs"]}
+
+
+def test_indexes_an_export(store):
+    [first, second] = store_exports(store, OLDER_EXPORT, NEWER_EXPORT)
+    outcome, result, missing, unknown = index_file(store, first)
+    assert (outcome, result, missing, unknown) == ("rebuilt", RebuildResult(workouts=0, exports=2, failed={}), (), 0)
+    assert index_file(store, second) == Indexed("unchanged")
+    [third] = store_exports(store, export_file([quick_day("2026-01-05", 1800)], made="2026-01-05T23:00:00"))
+    assert index_file(store, third) == Indexed("indexed")
+    assert calories(store) == {"2026-01-03": 2000, "2026-01-04": 1900, "2026-01-05": 1800}
+    sources = {row["source_key"]: row for row in index_rows(store)["indexed_sources"]}
+    assert sources[first] == {
+        "source_key": first, "etag": store.head(first).etag, "exported_at": "2026-01-03T23:00:00.000000"}
+
+
+def test_the_upload_time_decides_between_exports_that_do_not_say_when_they_were_made(store, monkeypatch):
+    bodies = [export_file([quick_day("2026-01-03", kcal)], made=None) for kcal in (1000, 2000)]
+    keys = store_exports(store, *bodies)
+    real_get = store.get
+
+    def get(name, *arguments):
+        found = real_get(name, *arguments)
+        if name in keys:  # the first one was uploaded last
+            found = replace(found, uploaded_at=datetime(2026, 1, 10 - keys.index(name), tzinfo=UTC))
+        return found
+
+    monkeypatch.setattr(store, "get", get)
+    rebuild(store)
+    assert calories(store) == {"2026-01-03": 1000}
+
+
+def test_a_changed_export_says_what_it_lacks(store):
+    rebuild(store)
+    renamed = export_file([quick_day("2026-01-03", 2000)], [food("2026-01-03")], rename={"Protein (g)": "Renamed"},
+                          sheets={"New Sheet": [["x"]]})
+    [changed] = store_exports(store, renamed)
+    assert index_file(store, changed) == Indexed(
+        "indexed", missing=("Food Log: Protein (g)", "Quick Export: Protein (g)"), unknown=3)
+
+
+def test_workouts_and_exports_in_any_order_equal_a_rebuild(store):
+    rebuild(store)
+    empty = store.get(INDEX).body
+    archive(store, full("A"), simple_document("B"))
+    keys = [key("A"), key("B"), *store_exports(store, OLDER_EXPORT, NEWER_EXPORT)]
+    found = []
+    for order in itertools.permutations(keys):
+        store.put(INDEX, empty)
+        assert [index_file(store, name).outcome for name in order] == ["indexed"] * 4
+        found.append(index_rows(store))
+    assert rebuild(store) == RebuildResult(workouts=2, exports=2, failed={})
+    assert all(rows == index_rows(store) for rows in found)
+    assert calories(store) == {"2026-01-03": 2000, "2026-01-04": 1900}
+
+
+def test_a_write_conflict_loses_no_export(store, monkeypatch):
+    rebuild(store)
+    [first] = store_exports(store, OLDER_EXPORT)
+
+    def another_export():
+        [second] = store_exports(store, NEWER_EXPORT)
+        index_file(store, second)
+
+    before_put(store, monkeypatch, another_export)
+    index_file(store, first)
+    assert calories(store) == {"2026-01-03": 2000, "2026-01-04": 1900}
+
+
+def test_an_export_with_other_content_under_the_same_key_rebuilds(store):
+    [first, second] = store_exports(store, OLDER_EXPORT, NEWER_EXPORT)
+    rebuild(store)
+    store.put(first, export_file([quick_day("2026-01-02", 1700)], made="2026-01-02T23:00:00"))
+    assert index_file(store, first) == Indexed("rebuilt", RebuildResult(workouts=0, exports=2, failed={}))
+    assert calories(store) == {"2026-01-02": 1700, "2026-01-03": None, "2026-01-04": 1900}
+
+    store.put(first, b"broken")
+    assert index_file(store, first).rebuilt.failed == {first: "the file can't be opened"}
+    assert calories(store) == {"2026-01-03": None, "2026-01-04": 1900}
+
+
+def test_an_unreadable_export_fails_and_is_left_out_of_a_rebuild(store):
+    archive(store, full("A"))
+    [good] = store_exports(store, OLDER_EXPORT)
+    rebuild(store)
+    before, written = index_rows(store), versions(store, INDEX)
+    store.put("exports/broken.xlsx", b"broken")
+    with pytest.raises(UnreadableFile, match="the file can't be opened"):
+        index_file(store, "exports/broken.xlsx")
+    assert versions(store, INDEX) == written
+    assert rebuild(store) == RebuildResult(
+        workouts=1, exports=1, failed={"exports/broken.xlsx": "the file can't be opened"})
+    assert index_rows(store) == before

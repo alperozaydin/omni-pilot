@@ -14,7 +14,7 @@ class NotChanged(IngestError):
 
 
 class UnreadableFile(IngestError):
-    """An uploaded file has no usable workout.id or exportedAt."""
+    """A Watch Workout has no usable workout.id or exportedAt, or a MacroFactor export can't be read."""
 
 
 class FieldError(IngestError):

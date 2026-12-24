@@ -15,6 +15,7 @@ import openpyxl
 from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
+from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.workout_file import read_workout
 from tests.helpers import FOOD_LOG_HEADERS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
@@ -363,6 +364,14 @@ def archive(store, *documents: dict) -> None:
     """Put files into the Raw Archive directly, as the Archiver would."""
     for document in documents:
         store.put(f"archive/workouts/{document['workout']['id']}.json", watch_file(document))
+
+
+def store_exports(store, *bodies: bytes) -> list[str]:
+    """Put exports into the Raw Archive directly, as the Archiver or the app would. Returns their keys."""
+    keys = [read_export_file(body).key for body in bodies]
+    for key, body in zip(keys, bodies):
+        store.put(key, body)
+    return keys
 
 
 def index_rows(store) -> dict[str, list[dict]]:

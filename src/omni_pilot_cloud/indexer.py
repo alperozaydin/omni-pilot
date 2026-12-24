@@ -11,28 +11,36 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, INDEX_KEY, health_index
+from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, INDEX_KEY, health_index, nutrition_index
 from omni_pilot_cloud.archiver import MAX_ATTEMPTS
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
+from omni_pilot_cloud.export_file import Export, read_export_file
 from omni_pilot_cloud.store import Store, StoredObject
 from omni_pilot_cloud.workout_file import read_workout
 
 
 @dataclass(frozen=True)
 class RebuildResult:
-    indexed: int
+    workouts: int
+    exports: int
     failed: dict[str, str]  # archive key -> reason, safe to log
 
 
-def index_file(
-    store: Store, archive_key: str
-) -> tuple[Literal["indexed", "unchanged", "rebuilt"], RebuildResult | None]:
+class Indexed(NamedTuple):
+    outcome: Literal["indexed", "unchanged", "rebuilt"]
+    rebuilt: RebuildResult | None = None
+    missing: tuple[str, ...] = ()  # known columns this export lacks, as "Food Log: Protein (g)"
+    unknown: int = 0  # unknown columns and sheets of this export
+
+
+def index_file(store: Store, archive_key: str) -> Indexed:
     """Bring one archived file into the index. Without a usable index, build it from all files.
 
-    When the file can't be indexed, rows of an older export are removed before the error is raised:
-    the index answers only from what is archived now, as after a rebuild.
+    When a Watch Workout can't be indexed, rows of an older export of it are removed before the error is
+    raised: the index answers only from what is archived now, as after a rebuild. A MacroFactor export can't be
+    taken out of the merged tables, so one that comes back with other content rebuilds the index.
     """
 
     def change(stored: StoredObject | None, path: Path):
@@ -41,20 +49,21 @@ def index_file(
             raise IngestError("the file is not in the archive")
         connection = _open(stored, path)
         if connection is None:
-            return True, ("rebuilt", _build(store, path), None)
+            return True, Indexed("rebuilt", _build(store, path))
         with closing(connection):
             if health_index.holds(connection, archive_key, archived.etag):
-                return False, ("unchanged", None, None)
-            try:
-                _add(connection, archive_key, archived)
-            except (FieldError, UnreadableFile) as error:
-                return health_index.remove_file(connection, archive_key), ("failed", None, error)
-        return True, ("indexed", None, None)
+                return False, Indexed("unchanged")
+            if not nutrition_index.knows(connection, archive_key):
+                try:
+                    return True, _add(connection, archive_key, archived)
+                except (FieldError, UnreadableFile) as error:
+                    return health_index.remove_file(connection, archive_key), error
+        return True, Indexed("rebuilt", _build(store, path))
 
-    outcome, result, error = _update(store, change)
-    if error is not None:
-        raise error
-    return outcome, result
+    answer = _update(store, change)
+    if isinstance(answer, IngestError):
+        raise answer
+    return answer
 
 
 def rebuild(store: Store) -> RebuildResult:
@@ -90,25 +99,36 @@ def _open(stored: StoredObject | None, path: Path) -> sqlite3.Connection | None:
 
 
 def _build(store: Store, path: Path) -> RebuildResult:
-    indexed = 0
+    added = dict.fromkeys((ARCHIVE_PREFIX, EXPORTS_PREFIX), 0)
     failed = {}
     with closing(health_index.create(path)) as connection:
-        for archive_key in store.list_keys(ARCHIVE_PREFIX):
-            if archive_key.endswith("/"):
-                continue  # a folder made in the console
-            archived = store.get(archive_key)
-            if archived is None:
-                continue  # deleted since the listing
-            try:
-                _add(connection, archive_key, archived)
-                indexed += 1
-            except (FieldError, UnreadableFile) as error:
-                failed[archive_key] = str(error)
-    return RebuildResult(indexed, failed)
+        for prefix in added:
+            for archive_key in store.list_keys(prefix):
+                if archive_key.endswith("/"):
+                    continue  # a folder made in the console
+                archived = store.get(archive_key)
+                if archived is None:
+                    continue  # deleted since the listing
+                try:
+                    _add(connection, archive_key, archived)
+                    added[prefix] += 1
+                except (FieldError, UnreadableFile) as error:
+                    failed[archive_key] = str(error)
+    return RebuildResult(workouts=added[ARCHIVE_PREFIX], exports=added[EXPORTS_PREFIX], failed=failed)
 
 
-def _add(connection: sqlite3.Connection, archive_key: str, archived: StoredObject) -> None:
+def _add(connection: sqlite3.Connection, archive_key: str, archived: StoredObject) -> Indexed:
+    if archive_key.startswith(EXPORTS_PREFIX):
+        export = read_export_file(archived.body)
+        nutrition_index.add_export(connection, export, archive_key, archived.etag, archived.uploaded_at)
+        return _indexed(export)
     workout = read_workout(archived.body)
     if archive_key != f"{ARCHIVE_PREFIX}{workout.workout_id}.json":
         raise FieldError("workout.id doesn't match the file's name in the archive")
     health_index.add_workout(connection, workout, archive_key, archived.etag)
+    return Indexed("indexed")
+
+
+def _indexed(export: Export) -> Indexed:
+    missing = tuple(f"{found.sheet}: {found.name}" for found in export.findings if found.kind == "missing_column")
+    return Indexed("indexed", missing=missing, unknown=len(export.findings) - len(missing))

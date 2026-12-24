@@ -8,7 +8,18 @@ from botocore.exceptions import ClientError
 from omni_pilot_cloud import handler as handler_module
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.handler import handler, run
-from tests_cloud.helpers import archive, index_rows, s3_event, simple_document, upload, watch_file
+from tests_cloud.helpers import (
+    archive,
+    export_file,
+    food,
+    index_rows,
+    quick_day,
+    s3_event,
+    simple_document,
+    store_exports,
+    upload,
+    watch_file,
+)
 
 GOOD_ID = "00000000-0000-4000-8000-00000000000A"
 BAD_ID = "00000000-0000-4000-8000-00000000000B"
@@ -53,14 +64,14 @@ def test_an_archived_file_is_indexed(store, log):
 def test_the_command_rebuilds(store, log):
     archive(store, GOOD, BAD)
     result = run({"command": "rebuild"}, store)
-    assert result["indexed"] == 1
+    assert (result["workouts"], result["exports"]) == (1, 0)
     assert list(result["failed"]) == [BAD_KEY]
     bad, summary = [without_duration(line) for line in log()]
     assert bad == {"job": "rebuild", "outcome": "failed", "key": BAD_KEY, "error": result["failed"][BAD_KEY]}
-    assert summary == {"job": "rebuild", "outcome": "rebuilt", "indexed": 1, "failed": 1}
+    assert summary == {"job": "rebuild", "outcome": "rebuilt", "workouts": 1, "exports": 0, "failed": 1}
 
 
-@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/"])
+@pytest.mark.parametrize("key", ["workouts/.check", "workouts/", "manual/2026-01-05/", "archive/workouts/", "exports/"])
 def test_ignores_what_is_no_workout(store, log, key):
     version = upload(store, key, b"")
     assert run(s3_event((key, version)), store) == {"processed": 0}
@@ -112,7 +123,7 @@ def test_a_rebuild_started_by_a_file_fails_only_for_that_file(store, log):
     {"command": "other"},
     {"Records": []},
     {"Records": [{"Sns": {"Message": "hello"}}]},
-    s3_event(("exports/x.xlsx", None)),
+    s3_event(("other/x.xlsx", None)),
 ])
 def test_an_unknown_event_fails(store, event):
     with pytest.raises(IngestError, match="^unknown event$"):
@@ -180,6 +191,70 @@ def test_logs_and_errors_hold_no_health_data(store, capsys, monkeypatch, body, p
         assert private not in text
 
 
+def _secret_export(kcal: object = 7777) -> bytes:
+    day = quick_day("2026-01-03", kcal)
+    return export_file([day], [food("2026-01-03", "SECRET-VALUE", 7777)], rename={"Steps": "SECRET-VALUE"},
+                       sheets={"SECRET-VALUE": [["SECRET-VALUE"]]})
+
+
+@pytest.mark.parametrize(("key", "body", "outcome"), [
+    (None, _secret_export(), "indexed"),
+    ("exports/SECRET-VALUE.xlsx", _secret_export("SECRET-VALUE"), "failed"),
+])
+def test_logs_and_errors_hold_nothing_from_an_export(store, capsys, key, body, outcome):
+    run({"command": "rebuild"}, store)
+    if key is None:
+        [key] = store_exports(store, body)
+    else:
+        store.put(key, body)
+    capsys.readouterr()
+    raised = None
+    try:
+        run(s3_event((key, None)), store)
+    except IngestError as error:
+        raised = error
+    assert (raised is not None) == (outcome == "failed")
+    assert raised is None or (raised.__cause__ is None and raised.__context__ is None)
+    run({"command": "rebuild"}, store)
+    output = capsys.readouterr()
+    assert json.loads(output.out.splitlines()[0])["outcome"] == outcome
+    for private in ("SECRET-VALUE", "7777"):
+        assert private not in output.out + output.err + str(raised)
+
+
+def test_an_export_is_indexed(store, log):
+    run({"command": "rebuild"}, store)
+    [key] = store_exports(store, export_file([quick_day("2026-01-03", 2000)], [food("2026-01-03")]))
+    log()
+    assert run(s3_event((key, None)), store) == {"processed": 1}
+    assert [without_duration(line) for line in log()] == [{"job": "index", "outcome": "indexed", "key": key}]
+    assert [row["calories_kcal"] for row in index_rows(store)["daily_nutrition_logs"]] == [2000]
+    assert run({"command": "rebuild"}, store) == {"workouts": 0, "exports": 1, "failed": {}}
+    assert without_duration(log()[-1]) == {
+        "job": "rebuild", "outcome": "rebuilt", "workouts": 0, "exports": 1, "failed": 0}
+
+
+def test_a_changed_export_is_logged_by_our_names_only(store, log):
+    run({"command": "rebuild"}, store)
+    [key] = store_exports(store, export_file(
+        [quick_day("2026-01-03", 2000)], [food("2026-01-03")], rename={"Protein (g)": "SECRET-VALUE"}))
+    log()
+    run(s3_event((key, None)), store)
+    assert [without_duration(line) for line in log()] == [{
+        "job": "index", "outcome": "indexed", "key": key, "unknown_columns": 2,
+        "missing_columns": ["Food Log: Protein (g)", "Quick Export: Protein (g)"],
+    }]
+
+
+def test_an_export_with_another_name_is_logged_as_a_hash(store, log):
+    run({"command": "rebuild"}, store)
+    store.put("exports/SECRET-VALUE.xlsx", export_file([quick_day("2026-01-03", 2000)]))
+    log()
+    run(s3_event(("exports/SECRET-VALUE.xlsx", None)), store)
+    [line] = log()
+    assert (line["outcome"], len(line["key_hash"]), "key" in line) == ("indexed", 8, False)
+
+
 @pytest.mark.parametrize("with_index", [True, False])
 @pytest.mark.parametrize("body", [watch_file(GOOD), b"broken"])
 def test_a_phone_file_name_in_the_archive_is_not_logged(store, capsys, with_index, body):
@@ -203,5 +278,5 @@ def test_the_entry_point_uses_the_bucket_from_its_settings(store, monkeypatch):
     monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
     handler_module._store.cache_clear()
     archive(store, GOOD)
-    assert handler({"command": "rebuild"}, None) == {"indexed": 1, "failed": {}}
+    assert handler({"command": "rebuild"}, None) == {"workouts": 1, "exports": 0, "failed": {}}
     handler_module._store.cache_clear()

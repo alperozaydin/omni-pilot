@@ -1,7 +1,8 @@
 """Entry point of the Lambda function: picks the job from the event, logs it, and decides if the run failed.
 
 Every file and command gives one JSON line. File names from the phone hold the activity and the
-distance, and error texts of libraries can hold values from a file, so neither is ever logged.
+distance, and error texts of libraries can hold values from a file, so neither is ever logged. Nor are
+the names of columns and sheets that only a file has.
 Errors are raised outside of `except` blocks: Lambda logs what a run raises, with any error it came from.
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ from urllib.parse import unquote_plus
 
 import boto3
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, INBOX_PREFIXES, TRIGGER_PREFIXES
+from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, INBOX_PREFIXES, TRIGGER_PREFIXES
 from omni_pilot_cloud.archiver import archive_upload
 from omni_pilot_cloud.errors import FieldError, IngestError
 from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild
@@ -23,6 +24,7 @@ from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.store import Store
 
 _ID_KEY = re.compile(re.escape(ARCHIVE_PREFIX) + r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.json")
+_EXPORT_KEY = re.compile(re.escape(EXPORTS_PREFIX) + r"\d{4}-\d\d-\d\d_\d{4}-\d\d-\d\d_[0-9a-f]{8}\.xlsx", re.ASCII)
 
 
 def handler(event: dict, context: object) -> dict:
@@ -70,11 +72,14 @@ def _run_file(store: Store, key: str, version_id: str | None) -> str:
             outcome = archived.outcome
             known |= {"content": archived.content, "workout_id": archived.workout_id}
         else:
-            outcome, result = index_file(store, key)
-            if result is not None:
-                _log_rebuild(result, started)
-                if key in result.failed:
-                    raise FieldError(result.failed[key])
+            indexed = index_file(store, key)
+            outcome = indexed.outcome
+            # Missing columns have our names. Unknown ones have the file's, so they are only counted.
+            known |= {"missing_columns": indexed.missing or None, "unknown_columns": indexed.unknown or None}
+            if indexed.rebuilt is not None:
+                _log_rebuild(indexed.rebuilt, started)
+                if key in indexed.rebuilt.failed:
+                    raise FieldError(indexed.rebuilt.failed[key])
     except Exception as error:  # noqa: BLE001 - the other files of the event still have to be processed
         outcome = "failed"
         known |= describe(error)
@@ -93,22 +98,23 @@ def _run_rebuild(store: Store) -> dict:
         _log("rebuild", "failed", started, **failure)
         raise IngestError(f"the rebuild failed: {failure['error']}")
     _log_rebuild(result, started)
-    return {"indexed": result.indexed, "failed": result.failed}
+    return {"workouts": result.workouts, "exports": result.exports, "failed": result.failed}
 
 
 def _log_rebuild(result: RebuildResult, started: float) -> None:
     for archive_key, reason in result.failed.items():
         _log("rebuild", "failed", started, **_loggable(archive_key), error=reason)
-    _log("rebuild", "rebuilt", started, indexed=result.indexed, failed=len(result.failed))
+    _log("rebuild", "rebuilt", started, workouts=result.workouts, exports=result.exports, failed=len(result.failed))
 
 
 def _loggable(archive_key: str) -> dict[str, str]:
-    """Name an archived file in the log: by its key when that is a workout ID, else by the key's hash.
+    """Name an archived file in the log: by its key when that is a workout ID or has the form of an export's name,
+    else by the key's hash.
 
     A file that someone copied straight into the archive can still have its name from the phone.
     `make rebuild-index` prints the real key.
     """
-    if _ID_KEY.fullmatch(archive_key):
+    if _ID_KEY.fullmatch(archive_key) or _EXPORT_KEY.fullmatch(archive_key):
         return {"key": archive_key}
     return {"key_hash": hashlib.sha256(archive_key.encode()).hexdigest()[:8]}
 

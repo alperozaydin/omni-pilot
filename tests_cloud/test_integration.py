@@ -51,7 +51,7 @@ def test_the_order_of_arrival_and_a_rebuild_make_no_difference(store):
             store._client.delete_object(Bucket="omni-pilot-data", Key=key)
     arrive(store, *reversed(UPLOADS))
     assert index_rows(store) == forwards
-    assert run({"command": "rebuild"}, store) == {"indexed": 3, "failed": {}}
+    assert run({"command": "rebuild"}, store) == {"workouts": 3, "exports": 0, "failed": {}}
     assert index_rows(store) == forwards
 
 
