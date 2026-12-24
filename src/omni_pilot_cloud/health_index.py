@@ -1,6 +1,6 @@
 """The Health Index: a SQLite file that answers questions about the archived files. No S3.
 
-Here are all of its tables and how a Watch Workout gets into them; nutrition_index.py adds the MacroFactor exports.
+Here are all of its tables and how a Watch Workout gets into them; export_index.py adds the MacroFactor exports.
 
 It holds nothing that isn't in the Raw Archive, so a changed table needs no migration: raise
 SCHEMA_VERSION, and the next run builds the index again. No column says when a row was written,
@@ -14,7 +14,7 @@ from pathlib import Path
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.workout_file import Workout
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _TABLES = """
 CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -46,7 +46,8 @@ CREATE TABLE watch_workout_steps (
 );
 CREATE TABLE macrofactor_exports (
     source_key TEXT PRIMARY KEY, rank TEXT NOT NULL, made_on TEXT, last_day TEXT, partial_day TEXT,
-    food_log_complete INTEGER NOT NULL
+    food_log_complete INTEGER NOT NULL, first_date TEXT NOT NULL, latest_date TEXT NOT NULL, last_session_day TEXT,
+    workout_log_complete INTEGER NOT NULL
 );
 CREATE TABLE export_findings (
     source_key TEXT, kind TEXT, sheet TEXT, name TEXT, PRIMARY KEY (source_key, kind, sheet, name)
@@ -68,6 +69,23 @@ CREATE TABLE daily_nutrition_logs (
     target_carbs_g REAL, steps REAL, macros_source TEXT, partly_logged INTEGER NOT NULL,
     steps_unfinished INTEGER NOT NULL
 );
+-- One row per Strength Session, whatever it was called in each export. `source_key` is where its sets, program and
+-- name come from, `position_source_key` where its place among the sessions of the day does.
+CREATE TABLE strength_sessions (
+    session_key TEXT PRIMARY KEY, date TEXT NOT NULL, duration_s REAL, position INTEGER NOT NULL, program TEXT,
+    name TEXT, source_key TEXT NOT NULL, position_source_key TEXT NOT NULL
+);
+CREATE INDEX strength_sessions_by_date ON strength_sessions (date);
+CREATE TABLE strength_sets (
+    session_key TEXT, position INTEGER, exercise TEXT NOT NULL, superset TEXT, set_type TEXT, weight_kg REAL, reps REAL,
+    rir REAL, base_weight_kg REAL, duration TEXT, distance_short_m REAL, distance_long_km REAL,
+    PRIMARY KEY (session_key, position)
+);
+CREATE TABLE muscle_group_days (date TEXT PRIMARY KEY, total_sets REAL NOT NULL, source_key TEXT NOT NULL);
+CREATE TABLE muscle_group_daily (
+    date TEXT, muscle_group TEXT, sets REAL, volume_kg REAL, PRIMARY KEY (date, muscle_group)
+);
+CREATE TABLE active_program (source_key TEXT PRIMARY KEY, program_json TEXT NOT NULL);  -- at most one row
 """
 
 

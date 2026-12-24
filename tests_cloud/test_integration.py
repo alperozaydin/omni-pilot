@@ -122,7 +122,8 @@ def test_a_strength_only_export_leaves_nutrition_alone(store):
     share(store, STRENGTH_ONLY)
     after = index_rows(store)
     assert len(store.list_keys("exports/")) == len(after["indexed_sources"]) == 2
-    assert {name for name in before if before[name] != after[name]} == {"indexed_sources", "macrofactor_exports"}
+    assert {name for name in before if before[name] != after[name]} == {
+        "indexed_sources", "macrofactor_exports", "strength_sessions", "strength_sets"}
 
 
 def test_exports_in_any_order_equal_a_rebuild(store):

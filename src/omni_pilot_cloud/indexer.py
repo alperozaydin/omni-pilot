@@ -13,7 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, INDEX_KEY, health_index, nutrition_index
+from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, INDEX_KEY, export_index, health_index
 from omni_pilot_cloud.archiver import MAX_ATTEMPTS
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
 from omni_pilot_cloud.export_file import Export, read_export_file
@@ -53,7 +53,7 @@ def index_file(store: Store, archive_key: str) -> Indexed:
         with closing(connection):
             if health_index.holds(connection, archive_key, archived.etag):
                 return False, Indexed("unchanged")
-            if not nutrition_index.knows(connection, archive_key):
+            if not export_index.knows(connection, archive_key):
                 try:
                     return True, _add(connection, archive_key, archived)
                 except (FieldError, UnreadableFile) as error:
@@ -120,7 +120,7 @@ def _build(store: Store, path: Path) -> RebuildResult:
 def _add(connection: sqlite3.Connection, archive_key: str, archived: StoredObject) -> Indexed:
     if archive_key.startswith(EXPORTS_PREFIX):
         export = read_export_file(archived.body)
-        nutrition_index.add_export(connection, export, archive_key, archived.etag, archived.uploaded_at)
+        export_index.add_export(connection, export, archive_key, archived.etag, archived.uploaded_at)
         return _indexed(export)
     workout = read_workout(archived.body)
     if archive_key != f"{ARCHIVE_PREFIX}{workout.workout_id}.json":

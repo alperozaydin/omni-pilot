@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import itertools
-import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -10,31 +9,12 @@ import pytest
 
 from omni_pilot_cloud import health_index
 from omni_pilot_cloud.export_file import read_export_file
-from omni_pilot_cloud.nutrition_index import add_export, knows
+from omni_pilot_cloud.export_index import add_export, knows
 from tests_cloud.helpers import export_file, food, quick_day, strength_set
 
 UPLOADED = datetime(2026, 1, 10, tzinfo=UTC)
 JAN_3, JAN_4, JAN_5 = "2026-01-03", "2026-01-04", "2026-01-05"
 MACROS = {"protein": 100, "fat": 50, "carbs": 200}
-
-
-@pytest.fixture
-def tables(tmp_path):
-    """tables(export, …) → every table after merging the exports in this order. One is its bytes, or
-    (bytes, time of the upload)."""
-
-    def build(*exports) -> dict[str, list[dict]]:
-        with closing(health_index.create(tmp_path / "health.sqlite")) as connection:
-            connection.row_factory = sqlite3.Row
-            for given in exports:
-                body, uploaded_at = given if isinstance(given, tuple) else (given, UPLOADED)
-                export = read_export_file(body)
-                add_export(connection, export, export.key, '"e"', uploaded_at)
-            names = [row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-            return {name: sorted((dict(row) for row in connection.execute(f"SELECT * FROM {name}")), key=str)
-                    for name in names}
-
-    return build
 
 
 @pytest.fixture
@@ -239,12 +219,12 @@ def test_steps_are_marked_by_the_export_they_come_from(merge):
     assert merge(without_steps)[JAN_5]["steps_unfinished"] == 0  # there are none
 
 
-def test_a_strength_only_export_changes_only_the_list_of_files(tables):
+def test_a_strength_only_export_leaves_nutrition_alone(tables):
     body = export_file([quick_day(JAN_3, 2000)], [food(JAN_3)], made=made(JAN_3))
     strength = export_file(sessions=[strength_set(JAN_5)])
     before, after = tables(body), tables(body, strength)
     changed = {name for name in before if before[name] != after[name]}
-    assert changed == {"indexed_sources", "macrofactor_exports"}
+    assert changed == {"indexed_sources", "macrofactor_exports", "strength_sessions", "strength_sets"}
 
 
 def test_the_list_of_files(tables):
@@ -254,7 +234,8 @@ def test_the_list_of_files(tables):
         "source_key": key, "etag": '"e"', "exported_at": "2026-01-05T12:00:00.000000"}]
     assert merged["macrofactor_exports"] == [{
         "source_key": key, "rank": f"{JAN_4} 2026-01-05T12:00:00.000000 2026-01-10T00:00:00Z {key}", "made_on": JAN_5,
-        "last_day": JAN_4, "partial_day": JAN_3, "food_log_complete": 1}]
+        "last_day": JAN_4, "partial_day": JAN_3, "food_log_complete": 1, "first_date": JAN_3, "latest_date": JAN_4,
+        "last_session_day": None, "workout_log_complete": 1}]
 
 
 def test_knows_an_export(tmp_path):

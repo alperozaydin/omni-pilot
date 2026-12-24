@@ -16,7 +16,7 @@ from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.export_file import read_export_file
-from omni_pilot_cloud.nutrition_index import add_export
+from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.workout_file import read_workout
 from tests.helpers import FOOD_LOG_HEADERS, MUSCLE_GROUPS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
