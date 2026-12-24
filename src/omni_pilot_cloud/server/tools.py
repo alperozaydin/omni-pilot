@@ -38,18 +38,26 @@ from omni_pilot_cloud.store import Store
 CRASHED = "Something went wrong on the server."
 INSTRUCTIONS = """\
 The user's workouts recorded by Apple Watch (heart rate, heart rate zones, pace, power, splits, interval steps, \
-VO₂max) and nutrition logged in MacroFactor (calories, protein, fat, carbs, targets, expenditure, body weight, \
-steps, meals). Read-only.
+VO₂max), and strength training (sets, load, reps, RIR) and nutrition logged in MacroFactor (calories, protein, fat, \
+carbs, targets, expenditure, body weight, steps, meals). Read-only.
 Answers hold figures without a verdict on them.
 Heart rate zones are numbered 1 to 5, as in the Fitness app. Zone 3+ Time is the time in zone 3 and above.
 Durations are min:s or h:min:s. Dates and times of day are the workout's own local time.
 "not recorded" and "–" mean that a figure is missing, not that it is zero.
 "no food logged" means that MacroFactor has the day without food. "no data" means that no export has arrived for the \
 day.
+Sets are written as kg × reps @ RIR, and without kg when an exercise has no load. Working Sets are all sets except \
+warm-ups. e1RM is the estimated one-rep max.
+The Watch Workout is the source of truth: sets come from MacroFactor and are linked to it. When an answer says that \
+the sets of a strength workout are missing because an export is missing or doesn't reach the day ("Share a new \
+export"), tell the user in one sentence, and still answer with everything the watch recorded.
+Names of sessions and programs change. Compare workouts by their exercises, and when the user wants them grouped (such \
+as lower or upper body), group them by their exercises too.
+When you say how an exercise changed, give load and reps.
 Averages of calories, macros and targets leave out days without food and a partly logged day. The answer names them.
 When you make a table from an answer, keep every row that has a figure, and say so when you leave out rows without one.
-The last line of an answer says up to which day workouts and nutrition have arrived. Mention it only when it matters: \
-the data ends before the period the user asked about, or the user asks about today."""
+The last line of an answer says up to which day workouts, nutrition and strength sessions have arrived. Mention it \
+only when it matters: the data ends before the period the user asked about, or the user asks about today."""
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 _LONGEST_NAME = 50  # of an unknown parameter, repeated in the error
@@ -113,6 +121,8 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
     def get_workout(workout_id: str | None = None, date: str | None = None, type: str | None = None) -> str:
         """All figures of one workout, or of every workout of a day: average heart rate, Zone 3+ Time, duration,
         effort, distance, heart rate zones, splits, interval steps, and the last 5 workouts of the same type before it.
+        A strength workout has every set with load, reps and RIR, each exercise compared with the last time it was done,
+        and the last 5 workouts with much the same exercises.
 
         Without parameters: the workout that started last. Only type: the last one of that type. date: every workout of
         that day, with type only those of that type. workout_id: that workout, without date or type.
@@ -127,7 +137,8 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
     def list_workouts(start_date: str | None = None, end_date: str | None = None, type: str | None = None,
                       cursor: str | None = None) -> str:
         """The workouts of a period as a table, newest first, 50 per page: date, start, type, duration, average heart
-        rate, Zone 3+ Time, effort, distance and ID.
+        rate, Zone 3+ Time, effort, distance and ID. A strength workout has the names of its sessions, or a note why its
+        sets are missing.
 
         Without parameters: the last 4 weeks, today included. Only start_date: from that day to today. Only end_date:
         the 4 weeks up to that day. Both days belong to the period.
