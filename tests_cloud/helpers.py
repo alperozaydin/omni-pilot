@@ -1,16 +1,22 @@
-"""Made-up Watch Workout files and other builders for the cloud tests."""
+"""Made-up Watch Workout files, MacroFactor exports and other builders for the cloud tests."""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing
+from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote_plus
+from zipfile import ZipFile, ZipInfo
 
+import openpyxl
 from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.workout_file import read_workout
+from tests.helpers import FOOD_LOG_HEADERS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
 
 def _statistics(n: float) -> dict:
@@ -257,6 +263,69 @@ def sample_past(count: int) -> list[dict]:
 
 def watch_file(document: dict | None = None) -> bytes:
     return json.dumps(watch_document() if document is None else document, ensure_ascii=False).encode()
+
+
+_QUICK_CELLS = {
+    "expenditure": "Expenditure", "trend": "Trend Weight (kg)", "weight": "Weight (kg)", "protein": "Protein (g)",
+    "fat": "Fat (g)", "carbs": "Carbs (g)", "target_kcal": "Target Calories (kcal)",
+    "target_protein": "Target Protein (g)", "target_fat": "Target Fat (g)", "target_carbs": "Target Carbs (g)",
+    "steps": "Steps",
+}
+_FOOD_CELLS = {"protein": "Protein (g)", "fat": "Fat (g)", "carbs": "Carbs (g)", "fiber": "Fiber (g)"}
+
+
+def quick_day(day: str, kcal: object = None, **cells: object) -> dict:
+    """A row of "Quick Export", with its cells by short name (see `_QUICK_CELLS`) or by MacroFactor's own."""
+    named = {_QUICK_CELLS.get(name, name): value for name, value in cells.items()}
+    return {"Date": datetime.fromisoformat(day), "Calories (kcal)": kcal, **named}
+
+
+def food(day: str | None, name: str | None = "Test Porridge", kcal: object = 300, *, time: str = "08:00",
+         grams: float | None = 250, **cells: object) -> dict:
+    """A row of "Food Log": one serving of `grams`. With 100 g and more macros than that, it is a photo meal."""
+    named = {_FOOD_CELLS.get(cell, cell): value for cell, value in cells.items()}
+    return {"Date": day, "Time": time, "Food Name": name, "Serving Size": "serving", "Serving Qty": 1,
+            "Serving Weight (g)": grams, "Calories (kcal)": kcal, **named}
+
+
+def strength_set(day: str) -> dict:
+    """A row of "Workout Log"."""
+    return {"Date": day, "Workout Duration": 3000, "Workout": "Test Workout", "Exercise": "Test Squat",
+            "Set Type": "Standard Set", "Weight (kg)": 50, "Reps": 8}
+
+
+def export_file(days=(), foods=(), sessions=(), *, made: str | None = "2026-01-05T12:00:00",
+                rename: dict[str, str] | None = None, sheets: dict[str, list[list]] | None = None) -> bytes:
+    """A MacroFactor export. The same arguments always give the same bytes.
+
+    A sheet without rows is left out. `rename` changes headers in every sheet, `sheets` adds further ones as
+    they are, and made=None gives a file that doesn't say when it was made.
+    """
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    tables = {
+        "Quick Export": (QUICK_EXPORT_HEADERS, days), "Food Log": (FOOD_LOG_HEADERS, foods),
+        "Workout Log": (WORKOUT_LOG_HEADERS, sessions),
+    }
+    content = {name: sheet(headers, *rows) for name, (headers, rows) in tables.items() if rows}
+    for rows in content.values():
+        rows[0] = [(rename or {}).get(header, header) for header in rows[0]]
+    for name, rows in {**content, **(sheets or {})}.items():
+        ws = wb.create_sheet(name)
+        for row in rows:
+            ws.append(row)
+    wb.properties.created = datetime.fromisoformat(made or "2026-01-05T12:00:00")
+    saved, file = BytesIO(), BytesIO()
+    wb.save(saved)
+    with ZipFile(saved) as old, ZipFile(file, "w") as new:
+        for name in old.namelist():
+            body = old.read(name)
+            if name == "docProps/core.xml":
+                if made is None:
+                    continue
+                body = re.sub(rb"<dcterms:modified.*?</dcterms:modified>", b"", body)  # the time of the test
+            new.writestr(ZipInfo(name), body)
+    return file.getvalue()
 
 
 def upload(store, key: str, body: bytes) -> str:
