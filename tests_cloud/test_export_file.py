@@ -11,7 +11,7 @@ from omni_pilot import macrofactor
 from omni_pilot_cloud.errors import UnreadableFile
 from omni_pilot_cloud.export_file import Finding, read_export_file
 from tests.helpers import MUSCLE_GROUPS
-from tests_cloud.helpers import export_file, food, quick_day, strength_set
+from tests_cloud.helpers import export_file, food, muscle_sheets, quick_day, strength_set
 
 
 def test_reads_days_and_foods_by_date():
@@ -98,6 +98,80 @@ def test_a_strength_only_export_has_no_days():
     export = read_export_file(export_file(sessions=[strength_set(DAY)]))
     assert (export.days, export.foods, export.last_day, export.partial_day) == ([], {}, None, None)
     assert (export.latest_date, export.findings) == (DAY, [])
+
+
+def test_reads_sessions_in_the_files_order():
+    body = export_file(sessions=[
+        strength_set(DAY, "Test Squat ∈ SS1", 50, 8, 2), strength_set(DAY, "Test Row ∈ SS1", None, 12, None),
+        strength_set(DAY, None),
+        strength_set(DAY, "Test Curl", 10, 10, 1, workout="Test Program (Upper A)", duration=1800),
+        strength_set(NEXT, "Test Squat", 20, 5, None, kind="Warm-Up Set"), strength_set(None),
+        strength_set(NEXT, None, workout="Nothing done"),
+    ])
+    sessions = read_export_file(body).sessions
+    assert [(one.date, one.duration_s, one.name, one.position, one.ordinal, one.key) for one in sessions] == [
+        (DAY, 3000, "Lower A", 1, 1, "2026-01-03 3000 1"), (DAY, 1800, "Upper A", 2, 1, "2026-01-03 1800 1"),
+        (NEXT, 3000, "Lower A", 1, 1, "2026-01-04 3000 1")]
+    first, _, last = sessions
+    assert [(row["exercise"], row["superset"], row["weight_kg"], row["reps"], row["rir"]) for row in first.sets] == [
+        ("Test Squat", "SS1", 50, 8, 2), ("Test Row", "SS1", None, 12, None)]
+    assert last.sets[0]["set_type"] == "Warm-Up Set"
+
+
+def test_two_sessions_with_the_same_duration_are_told_apart():
+    body = export_file(sessions=[strength_set(DAY), strength_set(DAY, workout="Test Program (Upper A)")])
+    assert [(one.name, one.ordinal, one.position) for one in read_export_file(body).sessions] == [
+        ("Lower A", 1, 1), ("Upper A", 2, 2)]
+
+
+@pytest.mark.parametrize(("text", "program", "name"), [
+    ("Test Program (Lower A)", "Test Program", "Lower A"),
+    ("Test (Old) Program (Upper B)", "Test (Old) Program", "Upper B"),
+    ("Test Program (Lower (heavy))", "Test Program", "Lower (heavy)"), ("Test Workout", None, "Test Workout"),
+    ("(Lower A)", None, "(Lower A)"), ("Test Program ()", None, "Test Program ()"), (None, None, None)])
+def test_session_names(text, program, name):
+    [session] = read_export_file(export_file(sessions=[strength_set(DAY, workout=text)])).sessions
+    assert (session.program, session.name) == (program, name)
+
+
+@pytest.mark.parametrize("column", ["Date", "Workout Duration", "Exercise", "Set Type"])
+def test_a_workout_log_without_a_key_column_gives_no_sessions(column):
+    days = {"Quick Export": [["Date"], [DAY]]}  # an export needs a date somewhere
+    export = read_export_file(export_file(sessions=[strength_set(DAY)], rename={column: "Renamed"}, sheets=days))
+    assert (export.sessions, export.last_session_day) == ([], None)
+    assert Finding("missing_column", "Workout Log", column) in export.findings
+
+
+@pytest.mark.parametrize("column", ["Workout", "Weight (kg)", "Reps", "RIR"])
+def test_a_workout_log_without_a_figure_is_incomplete(column):
+    export = read_export_file(export_file(sessions=[strength_set(DAY)], rename={column: "Renamed"}))
+    assert (export.workout_log_complete, len(export.sessions)) == (False, 1)
+    assert read_export_file(export_file(sessions=[strength_set(DAY)])).workout_log_complete
+
+
+def test_the_days_an_export_covers():
+    days = [quick_day(f"2026-01-0{number}") for number in range(2, 6)]
+    export = read_export_file(export_file(days, sessions=[strength_set(DAY)]))
+    assert (export.first_date, export.latest_date, export.last_session_day) == ("2026-01-02", "2026-01-05", DAY)
+
+
+def test_muscle_groups_by_date():
+    body = export_file(sessions=[strength_set(DAY)], sheets=muscle_sheets((DAY, {"Quads": 3, "Abs": 1.5}), (NEXT, {})))
+    assert read_export_file(body).muscle_groups == {DAY: [
+        {"date": DAY, "muscle_group": "Quads", "sets": 3, "volume_kg": 300},
+        {"date": DAY, "muscle_group": "Abs", "sets": 1.5, "volume_kg": 150}]}
+
+
+def test_a_session_without_a_duration_is_kept():
+    [session] = read_export_file(export_file(sessions=[strength_set(DAY, duration=None)])).sessions
+    assert (session.duration_s, session.key) == (None, "2026-01-03 - 1")
+
+
+def test_the_active_program():
+    program = [["Program: Test Program", "Cycles: 4"], ["Block 1"], ["Cycle 1", "Exercise"], ["Lower A", "Test Squat"]]
+    export = read_export_file(export_file(sessions=[strength_set(DAY)], sheets={"Active Program": program}))
+    assert export.program["name"] == "Test Program"
+    assert read_export_file(export_file(sessions=[strength_set(DAY)])).program is None
 
 
 def _zip_without_a_workbook() -> bytes:
