@@ -1,8 +1,8 @@
 # Technical Specification: Ask Claude About Strength, with Workout Links
 
-**Document Version:** 1.1
+**Document Version:** 1.2
 **Date:** 2026-12-24
-**Status:** Draft
+**Status:** Approved
 **Implements:** BAR-149 (part of BAR-144, the remote health MCP server)
 **Related:** BAR-130 (real files), BAR-135 (Health Index), BAR-136 (tools), BAR-138 (Workout Links), BAR-147 (MCP server), BAR-148 (nutrition and trends)
 
@@ -23,7 +23,7 @@ The two halves come from different places. The watch records heart rate, MacroFa
 - One training is one Workout Entry and counts once. It always has a Watch Workout.
 - Every exercise is compared with the last time it was done, in load and in reps. Names of sessions and programs play no part in it, because they change.
 - A link is made only when it is clear. Otherwise the answer says why the sets aren't linked.
-- Missing sets are named with the real reason, never shown as zero.
+- Missing sets are named with the real reason, never shown as zero. They never hold back the rest: heart rate, zones, duration and effort are always shown.
 - No set gets lost because a newer export leaves out an exercise.
 - The same files give the same sessions and links, in any order and after a rebuild.
 
@@ -141,6 +141,7 @@ So that nothing goes missing without a word, the strength tools say in one line 
 - **Sets** are written as `kg × reps @ RIR`: `20 × 10 @2`, or `15 @2` without load. A table's title explains it. Load has up to two decimals, without zeros at the end.
 - **Warm-ups** are never in a figure. `get_workout` says how many there were.
 - The server's instructions also describe strength, sets, e1RM and the reasons of §6. They tell Claude to group sessions by their exercises (such as lower or upper body) when the user asks for that, and not by their names.
+- **Missing strength data is mentioned to the user** (decided by the user). The instructions tell Claude: when an answer says that a strength workout has no sets because an export is missing or doesn't reach the day, say so in one sentence, and still answer the question with what the watch recorded. This differs from the last line, which Claude mentions only when it matters.
 
 ## 8. Existing Tools
 
@@ -179,7 +180,7 @@ Data has arrived up to: …
 - **The last 5** share at least half of all exercises the two workouts have together. If there is none, one line says so. A strength workout without sets is compared with all strength workouts, as today.
 - **One Watch Workout for two sessions:** both sessions with their sets, and one line: `Heart rate, zones and effort cover both sessions.` The last 5 look at the exercises of both.
 - **Two Watch Workouts for one session** are one Workout Entry. The ID of either shows it, with the figures of each one after the other, never mixed.
-- **Without sets:** one line with the reason (§6). If the day has sessions that aren't linked, their sets are shown below it, without a comparison: `Not linked: the durations are too far apart. This day has: Lower A, 30:10.`
+- **Without sets:** everything the watch recorded is shown as usual, and directly below the first figures one line gives the reason (§6). When an export is missing or doesn't reach the day, the line also says what to do: `Sets, reps and load are missing: no MacroFactor export for this day yet. Share a new export to add them.` If the day has sessions that aren't linked, their sets are shown below it, without a comparison: `Not linked: the durations are too far apart. This day has: Lower A, 30:10.`
 
 ### 8.2 `list_workouts`
 
@@ -275,7 +276,7 @@ All data is made up. No test talks to AWS.
 - **Muscle groups and program:** highest total, then rank; an export without them.
 - **Aliases:** none, valid, each way of being broken, a change, a rebuild with a broken file.
 - **Links:** every rule at exactly 300 and 301 seconds; two and two with all, one and no way of pairing; both kinds of total; a total that fits twice; no duration; both strength types; other types ignored; links before and after the second file arrives; a workout that moves to another date.
-- **Reasons:** each row of the table in §6, also when only a later export changes the reason.
+- **Reasons:** each row of the table in §6, also when only a later export changes the reason. With each of them, heart rate, zones, duration and effort are still in the answer, also when the index has no export at all.
 - **Comparison:** last time in another session, a renamed session, a renamed exercise, first time, more and fewer sets, load up with reps down; exactly half of the exercises and just under.
 - **Sessions without a Watch Workout:** in no list, count or figure, named in the strength tools, and counted once the workout arrives.
 - **Calculations:** 12 and 13 reps including RIR, no load, `Weighted`, no RIR, warm-ups that would be the best set, ties.
