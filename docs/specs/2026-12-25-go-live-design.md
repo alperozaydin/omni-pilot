@@ -121,5 +121,7 @@ The user picked both approaches in §2. These are proposals:
 - **MacroFactor:** the four missing exports are loaded. MacroFactor offered only single months, so the new export came as two files, one right after the other. Both were archived and indexed within seconds, and Claude answered with the new days.
 - **History:** a full rebuild took 45 seconds and gave the same counts as before. The month counted in the Fitness app matches the index for every type. Every workout of the year's zip and every older export is in the archive and the index, Strength Sessions and food days reach the counts of BAR-130, and days without an export say "no data".
 - **The daily check** is switched on, and one run finished right after the deploy. The alarm is OK.
+- **The app's menu** shows the same number of workouts for the last 365 days as the index. It was compared as a total, not per type.
+- **Questions:** the user asked Claude on the different clients, and all of them answered.
 
-**Still open:** the first new workout from the phone (none was recorded since the last upload), the count in the app's menu, the first scheduled check, one run each of the food review and `analyze`, and the questions over all clients.
+**Still open:** the first new workout from the phone (none was recorded since the last upload), the first scheduled check, and one run each of the food review and `analyze`.
