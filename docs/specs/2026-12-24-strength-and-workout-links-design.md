@@ -303,9 +303,8 @@ Only after the user has approved the diff and the deploy:
 - Every Strength Session in the bucket is linked: nearly all one to one, at most 171 seconds apart, and two Watch Workouts with two sessions each. Two workouts for one session, and two and two on one day, haven't happened yet.
 - The index built file by file, while the workouts arrived one after the other, had exactly the same rows as after `make rebuild-index`. The rebuild took 41 seconds, and no run used more than 132 of the 512 MB.
 - One exercise had been renamed. The alias file joins its history.
-- `get_workout` and `list_workouts` were asked in Claude. The three new tools were run with the same code on the live index, because an open chat keeps its old list of tools.
+- The user asked about the last strength workout, the progress and the last 4 weeks in a new Claude chat and got answers. An open chat keeps its old list of tools.
 - The logs hold only what they may.
-- Still open: the user compares the figures with MacroFactor and the Fitness app.
 
 ## 13. Documentation
 
