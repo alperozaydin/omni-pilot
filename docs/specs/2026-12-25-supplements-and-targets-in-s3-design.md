@@ -38,7 +38,7 @@ One module without I/O, `src/omni_pilot_cloud/config_files.py`, used by the comm
 
 An error text names the line, the field and what is wrong. It never repeats a value or an unknown name from the file, because it ends up in logs, the status file and the email.
 
-**Both files:** valid YAML, one mapping, no entry twice (YAML silently keeps the last one), numbers that are finite and not negative. `true` is no number.
+**Both files:** valid YAML, one mapping, no entry twice (YAML silently keeps the last one), numbers that are finite and not negative. `true` is no number. A number that YAML reads differently than it looks (`010` is 8, `1:30` is 90) is refused.
 
 **`supplements.yaml`:** a known nutrient per line, with its daily amount. `{}` means "no supplements". An empty file is invalid, because it may be an accident.
 
@@ -49,11 +49,11 @@ An error text names the line, the field and what is wrong. It never repeats a va
 | `demographic` | `body_weight_kg` is required and above zero. `sex` and `age_group` are optional texts |
 | `nutrients` | Exactly the 35 known nutrients. The error names a missing one, which is our own name |
 | `name`, `unit`, `type` | Required. The unit has to be the one at the end of the nutrient's key |
-| `type` | `rda` needs `rda`, `ai` needs `ai`, `who_per_kg` needs `safe_mg_per_kg` |
+| `type` | `rda` needs `rda`, `ai` needs `ai`, `who_per_kg` needs `safe_mg_per_kg` and may have `mg_per_kg`. One of another type is refused, because it would be ignored |
 | `ul` | Optional, a number or empty |
 | `ul_applies_to` | Optional: `supplements` or `retinol`. `retinol` only for vitamin A |
 | `averaging_period_days` | Optional: a whole number above zero. 7 when absent, and the checked content always has it |
-| `mg_per_kg`, `source`, `note` | Optional |
+| `source`, `note` | Optional texts |
 | Any other field | Refused, so that a typo in an optional field can't go unnoticed |
 
 **Known nutrients** are `NUTRIENT_CATEGORIES`. It moves unchanged from `reporter.py`, which loads Rich and Jinja2, to `analysis_inputs.py`, which loads the standard library only. `reporter.py` imports it back. The kinds of upper limit (`UL_APPLIES_TO`) move from `config.py` the same way.
