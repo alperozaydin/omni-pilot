@@ -16,12 +16,14 @@ from tinydb.table import Table
 from omni_pilot import matcher
 from omni_pilot.analysis_inputs import (
     RETINOL_KEY,
-    CustomFoodMatch,
     EnrichmentResult,
     LowConfidenceMatch,
-    RecipePart,
+    UsdaFood,
+    custom_food_match,
     recipe_macros,
 )
+from omni_pilot.analysis_inputs import CustomFoodMatch as CustomFoodMatch
+from omni_pilot.analysis_inputs import RecipePart as RecipePart
 from omni_pilot.custom_foods import CustomFoods, Recipe, no_custom_foods
 from omni_pilot.matcher import Candidate, LoggedMacros, LoggedTotals, UsdaMacros
 
@@ -49,14 +51,6 @@ class FoodMatch(TypedDict):
 # Why get_food_match has no match: USDA answered and has no such food
 # ("not_in_usda", cached), or USDA could not be asked ("lookup_failed", never cached).
 LookupMiss = Literal["not_in_usda", "lookup_failed"]
-
-
-class UsdaFood(TypedDict):
-    fdc_id: int
-    usda_name: str
-    usda_dataset: str
-    per_100g: dict[str, float | None]
-    usda_macros: UsdaMacros
 
 
 # Maps our internal nutrient keys to USDA nutrient numbers.
@@ -693,26 +687,6 @@ def _recipe_ingredients(
     return ingredients
 
 
-def _custom_food_match(
-    recipe_name: str, ingredients: list[tuple[float, UsdaFood]], logged: LoggedMacros | None,
-    totals: LoggedTotals | None = None,
-) -> CustomFoodMatch:
-    macros = recipe_macros([(share, food["usda_macros"]) for share, food in ingredients])
-    if totals is not None:
-        distance = matcher.fitted_distance(totals, macros)
-    else:
-        distance = matcher.macro_distance(logged, macros) if logged is not None else None
-    return CustomFoodMatch(
-        recipe=recipe_name,
-        parts=[
-            RecipePart(share=share, fdc_id=food["fdc_id"], usda_name=food["usda_name"], per_100g=food["per_100g"])
-            for share, food in ingredients
-        ],
-        macro_distance=distance,
-        weight_unknown=totals is not None,
-    )
-
-
 def enrich_all_foods(
     food_names: list[str],
     mappings: dict[str, str],
@@ -758,7 +732,7 @@ def enrich_all_foods(
                     food_name, recipe_name,
                 )
             else:
-                result["custom"][food_name] = _custom_food_match(
+                result["custom"][food_name] = custom_food_match(
                     recipe_name, ingredients, logged_macros.get(food_name), weight_unknown.get(food_name),
                 )
                 result["matched_macros"][food_name] = recipe_macros(

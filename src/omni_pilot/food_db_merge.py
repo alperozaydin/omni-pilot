@@ -145,7 +145,12 @@ def _with_mine(table: str, keys: set[str | int], own: _Database, s3: _Database) 
     return rows
 
 
+def read_entries(body: bytes) -> dict[str, dict[str | int, dict]]:
+    """Every table of a database by food name or FDC ID instead of row ID. A missing table is empty."""
+    return _read(body).entries
+
+
 def lookup_texts(body: bytes) -> dict[str, str]:
     """Every food's lookup text in a database, empty ones left out: what food_mappings.yaml holds."""
-    texts = {name: entry.get("english") for name, entry in _read(body).entries[TRANSLATIONS].items()}
+    texts = {name: entry.get("english") for name, entry in read_entries(body)[TRANSLATIONS].items()}
     return {name: str(text).strip() for name, text in texts.items() if text and str(text).strip()}
