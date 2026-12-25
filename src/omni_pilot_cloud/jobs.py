@@ -1,0 +1,114 @@
+"""Runs one file or a rebuild of the Health Index, and logs it: for an event of S3, a command and the Ingest Check.
+
+Every file and rebuild gives one JSON line. File names from the phone hold the activity and the
+distance, and error texts of libraries can hold values from a file, so neither is ever logged. Nor are
+the names of columns and sheets that only a file has.
+Errors are raised outside of `except` blocks: Lambda logs what a run raises, with any error it came from.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import time
+from dataclasses import dataclass, field
+
+from omni_pilot_cloud import ALIASES_KEY, ARCHIVE_PREFIX, EXPORTS_PREFIX, INBOX_PREFIXES
+from omni_pilot_cloud.archiver import archive_upload
+from omni_pilot_cloud.errors import FieldError, IngestError
+from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild
+from omni_pilot_cloud.logs import describe, write_line
+from omni_pilot_cloud.store import Store
+
+_ID_KEY = re.compile(re.escape(ARCHIVE_PREFIX) + r"[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\.json")
+_EXPORT_KEY = re.compile(re.escape(EXPORTS_PREFIX) + r"\d{4}-\d\d-\d\d_\d{4}-\d\d-\d\d_[0-9a-f]{8}\.xlsx", re.ASCII)
+
+
+@dataclass(frozen=True)
+class FileRun:
+    outcome: str
+    failed: dict[str, str] = field(default_factory=dict)
+    """Key -> reason that is safe to log. Also of other files, when the run rebuilt the index."""
+
+
+class RebuildFailed(IngestError):
+    def __init__(self, reason: str):
+        super().__init__(f"the rebuild failed: {reason}")
+        self.reason = reason
+
+
+def is_no_file(key: str) -> bool:
+    """Whether it is a folder made in the console, or the phone's connection check."""
+    return key.endswith(("/", "/.check"))
+
+
+def run_file(store: Store, key: str, version_id: str | None = None) -> FileRun:
+    """Archive or index one file. Logs and returns the outcome, and raises nothing."""
+    started = time.monotonic()
+    failed: dict[str, str] = {}
+    if key.startswith(INBOX_PREFIXES):
+        job, known = "archive", {"folder": key.rpartition("/")[0]}
+    else:
+        job, known = "index", safe_name(key)
+    try:
+        if is_no_file(key):
+            outcome = "ignored"
+        elif key.startswith(ALIASES_KEY) and key != ALIASES_KEY:  # S3 only knows how a key begins
+            outcome = "ignored"
+        elif job == "archive":
+            archived = archive_upload(store, key, version_id)
+            outcome = archived.outcome
+            known |= {"content": archived.content, "workout_id": archived.workout_id, "export": archived.export_key}
+        else:
+            indexed = index_file(store, key)
+            outcome = indexed.outcome
+            # Missing columns have our names. Unknown ones have the file's, so they are only counted.
+            known |= {"missing_columns": indexed.missing or None, "unknown_columns": indexed.unknown or None}
+            if indexed.rebuilt is not None:
+                _log_rebuild(indexed.rebuilt, started)
+                failed |= indexed.rebuilt.failed
+                if key in failed:
+                    raise FieldError(failed[key])
+    except Exception as error:  # noqa: BLE001 - the other files still have to be processed
+        outcome = "failed"
+        found = describe(error)
+        failed[key] = str(found["error"])
+        known |= found
+    log(job, outcome, started, **known)
+    return FileRun(outcome, failed)
+
+
+def run_rebuild(store: Store) -> RebuildResult:
+    """Build the index again from every archived file. Raises RebuildFailed."""
+    started = time.monotonic()
+    failure = None
+    try:
+        result = rebuild(store)
+    except Exception as error:  # noqa: BLE001 - its own text must not reach the log
+        failure = describe(error)
+    if failure:
+        log("rebuild", "failed", started, **failure)
+        raise RebuildFailed(str(failure["error"]))
+    _log_rebuild(result, started)
+    return result
+
+
+def _log_rebuild(result: RebuildResult, started: float) -> None:
+    for archive_key, reason in result.failed.items():
+        log("rebuild", "failed", started, **safe_name(archive_key), error=reason)
+    log("rebuild", "rebuilt", started, workouts=result.workouts, exports=result.exports, failed=len(result.failed))
+
+
+def safe_name(archive_key: str) -> dict[str, str]:
+    """Name an archived file in a log or an email: by its key when that is a workout ID, has the form of an export's
+    name or is the alias file's, else by the key's hash.
+
+    A file that someone copied straight into the archive can still have its name from the phone.
+    `make rebuild-index` prints the real key.
+    """
+    if archive_key == ALIASES_KEY or _ID_KEY.fullmatch(archive_key) or _EXPORT_KEY.fullmatch(archive_key):
+        return {"key": archive_key}
+    return {"key_hash": hashlib.sha256(archive_key.encode()).hexdigest()[:8]}
+
+
+def log(job: str, outcome: str, started: float, **known: object) -> None:
+    write_line(job=job, outcome=outcome, duration_ms=round((time.monotonic() - started) * 1000), **known)

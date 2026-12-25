@@ -5,7 +5,7 @@ import json
 import pytest
 
 from omni_pilot import macrofactor
-from omni_pilot_cloud.archiver import Archived, archive_upload
+from omni_pilot_cloud.archiver import Archived, archive_upload, retry_unreadable
 from omni_pilot_cloud.errors import IngestError, WriteConflict
 from tests_cloud.helpers import (
     before_put,
@@ -196,3 +196,31 @@ def test_an_unreadable_export_goes_unchanged_to_unreadable(store, body):
     assert versions(store, kept) == 1
     assert store.get(kept).body == body
     assert store.get(kept).metadata == {"source-key": EXPORT_KEY}
+
+
+@pytest.mark.parametrize(("body", "suffix", "archived_as", "again"), [
+    (OLDER, "json", ARCHIVED, "not_newer"), (EXPORT, "xlsx", app_key(EXPORT), "already_archived"),
+], ids=["workout", "export"])
+def test_an_unreadable_file_that_can_be_read_now_is_archived(store, body, suffix, archived_as, again):
+    """As after a fix of the code that reads it."""
+    key = f"archive/unreadable/{hashlib.sha256(body).hexdigest()}.{suffix}"
+    store.put(key, body)
+    assert retry_unreadable(store, key).outcome == "archived"
+    assert store.get(archived_as).body == body
+    assert store.get(key).body == body
+    assert retry_unreadable(store, key).outcome == again
+    assert versions(store, archived_as) == versions(store, key) == 1
+
+
+@pytest.mark.parametrize("suffix", ["json", "xlsx"])
+def test_a_file_that_is_still_unreadable_writes_nothing(store, suffix):
+    key = f"archive/unreadable/{hashlib.sha256(b'broken').hexdigest()}.{suffix}"
+    store.put(key, b"broken")
+    assert retry_unreadable(store, key).outcome == "unreadable"
+    assert store.list_keys("") == [key]
+    assert versions(store, key) == 1
+
+
+def test_an_unreadable_file_that_is_gone_fails(store):
+    with pytest.raises(IngestError):
+        retry_unreadable(store, "archive/unreadable/nope.json")

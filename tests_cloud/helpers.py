@@ -398,6 +398,34 @@ def versions(store, key: str) -> int:
     return len([version for version in listing.get("Versions", []) if version["Key"] == key])
 
 
+def uploaded(store, monkeypatch, times: dict[str, datetime]) -> None:
+    """Let `store` say that these files were uploaded at another time than now, which moto always uses."""
+    list_files, list_versions = store.list_files, store.list_versions
+
+    def moved(found):
+        if found.key not in times:
+            return found
+        shift = times[found.key] - found.uploaded_at
+        replaced_at = getattr(found, "replaced_at", None)
+        changes = {"replaced_at": replaced_at + shift} if replaced_at else {}
+        return found._replace(uploaded_at=times[found.key], **changes)
+
+    monkeypatch.setattr(store, "list_files", lambda prefix: [moved(found) for found in list_files(prefix)])
+    monkeypatch.setattr(store, "list_versions", lambda prefix: [moved(found) for found in list_versions(prefix)])
+
+
+def refuse_puts(store, monkeypatch, *prefixes: str, code: str = "SlowDown") -> None:
+    """Let every write below these prefixes fail."""
+    real_put = store.put
+
+    def put(key, body, **options):
+        if key.startswith(prefixes):
+            raise s3_error(code)
+        real_put(key, body, **options)
+
+    monkeypatch.setattr(store, "put", put)
+
+
 def before_put(store, monkeypatch, action, times: int = 1) -> list[str]:
     """Run `action()` right before each of the next `times` writes, as if something else wrote in between.
 
