@@ -98,9 +98,9 @@ No figures, but an error, when: `reference_ranges.yaml` is missing or invalid, t
 ```
 35 nutrients from food and supplements, per day, up to Mon 5 Jan 2026.
 Each is averaged over its own number of fully logged days.
-Nutrient  | Per day        | Target   | Share | Status           | Period       | Supplement
-Sodium    | 2900 mg        | 1500 mg  | 193%  | above limit      | 7 days       |
-Vitamin D | at least 6 mcg | 20 mcg   | 30%   | far below target | 5 of 28 days | 5 mcg
+Nutrient  | Per day        | Target   | Share | Status           | Period        | Supplement
+Sodium    | 2900 mg        | 1500 mg  | 193%  | above limit      | 7 days        |
+Vitamin D | at least 6 mcg | 20 mcg   | 30%   | far below target | 19 of 28 days | 5 mcg
 …
 
 Sodium: 2900 mg a day is above the limit of 2300 mg. Most from: bread 31%, feta 18%, olives 9%.
@@ -109,7 +109,7 @@ Sodium: 2900 mg a day is above the limit of 2300 mg. Most from: bread 31%, feta 
 7 days: Mon 29 Dec 2025 to Sun 4 Jan 2026.
 Left out: Mon 5 Jan 2026 (no data).
 
-28 days: only 5 fully logged days in the last 56 days: Wed 31 Dec 2025 to Sun 4 Jan 2026.
+28 days: only 19 fully logged days in the last 56 days: Wed 17 Dec 2025 to Sun 4 Jan 2026.
 Not counted: lentil salad (lookup failed), 1.2% of the food by weight.
 
 Data has arrived up to: …
