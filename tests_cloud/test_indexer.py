@@ -10,7 +10,15 @@ from datetime import UTC, datetime
 import pytest
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import CONFIG_KEYS, RANGES_KEY, SUPPLEMENTS_KEY
+from omni_pilot_cloud import (
+    CONFIG_KEYS,
+    FOOD_DB_KEY,
+    FOOD_FILES,
+    MAPPINGS_KEY,
+    RANGES_KEY,
+    RECIPES_KEY,
+    SUPPLEMENTS_KEY,
+)
 from omni_pilot_cloud.config_files import read_config
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
 from omni_pilot_cloud.indexer import Indexed, RebuildResult, index_file, rebuild
@@ -21,6 +29,7 @@ from tests_cloud.helpers import (
     before_put,
     export_file,
     food,
+    food_files,
     index_rows,
     lift,
     quick_day,
@@ -66,7 +75,7 @@ def test_indexes_a_complete_file(store):
     assert rows["indexed_sources"] == [{
         "source_key": key("TEST-1"), "etag": store.head(key("TEST-1")).etag, "exported_at": "2026-01-05T08:30:00Z",
     }]
-    assert rows["index_meta"] == [{"key": "schema_version", "value": "4"}]
+    assert rows["index_meta"] == [{"key": "schema_version", "value": "5"}]
 
 
 def test_the_archived_file_keeps_its_humidity(store):
@@ -637,3 +646,201 @@ def test_a_config_file_builds_a_missing_index(store):
     store_config(store)
     assert index_file(store, SUPPLEMENTS_KEY) == Indexed("rebuilt", RebuildResult(workouts=0, exports=1, failed={}))
     assert {row["state"] for row in configs(store).values()} == {"ok"}
+
+
+NO_FIT = "the food files have a text or number that doesn't fit the index"
+IRON = {"nutrients": {"iron_mg": 2.5}}
+FOODS = {"Test Porridge": {"text": "oats", **IRON}, "Water": {"text": "skip"}}
+RECIPES = {"salad": {"foods": ["Test Salad"], "ingredients": {11: 1}}}
+GOOD_FOOD = food_files(FOODS, RECIPES, {11: IRON})
+BROKEN_RECIPE = b"SECRET:\n  foods: [SECRET]\n"
+RECIPE_ERROR = "custom_foods.yaml: recipe 1 isn't valid"
+FOOD_EXPORT = export_file(foods=[food("2026-01-03", name) for name in ("Test Porridge", "Water", "Test Salad")])
+SOUP_EXPORT = export_file(foods=[food("2026-01-04", "Test Soup")], made="2026-01-06T12:00:00")
+CATALOG = {"Test Porridge": "usda", "Water": "skipped", "Test Salad": "recipe"}
+
+
+def put_all(store, files: dict[str, bytes]) -> None:
+    for key, body in files.items():
+        store.put(key, body)
+
+
+def catalog(store) -> dict[str, str]:
+    return {row["food_name"]: row["state"] for row in index_rows(store)["food_catalog"]}
+
+
+def food_states(store) -> dict[str, tuple[str, str | None]]:
+    return {row["source_key"]: (row["state"], row["reason"]) for row in index_rows(store)["food_files"]}
+
+
+def held_food_files(store) -> set[str]:
+    return {row["source_key"] for row in index_rows(store)["indexed_sources"]} & set(FOOD_FILES)
+
+
+def test_a_new_index_has_the_food_files_as_missing(store):
+    rebuild(store)
+    assert food_states(store) == dict.fromkeys(FOOD_FILES, ("missing", None))
+
+
+def test_the_food_files_are_read_in_order(store, monkeypatch):
+    """The database last, because every writer uploads it first. All of them after the index and the export."""
+    rebuild(store)
+    put_all(store, GOOD_FOOD)
+    [export] = store_exports(store, FOOD_EXPORT)
+    read, real_get = [], store.get
+
+    def get(name, *arguments, **options):
+        read.append(name)
+        return real_get(name, *arguments, **options)
+
+    monkeypatch.setattr(store, "get", get)
+    index_file(store, export)
+    assert read == [INDEX, export, RECIPES_KEY, MAPPINGS_KEY, FOOD_DB_KEY]
+
+
+def test_a_food_file_builds_a_missing_index(store):
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, GOOD_FOOD)
+    assert index_file(store, RECIPES_KEY) == Indexed("rebuilt", RebuildResult(workouts=0, exports=1, failed={}))
+    assert catalog(store) == CATALOG
+    assert held_food_files(store) == set(FOOD_FILES)
+    for name in FOOD_FILES:
+        assert index_file(store, name) == Indexed("unchanged")
+    assert versions(store, INDEX) == 1
+
+
+def test_a_workout_leaves_the_catalog_alone(store):
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, GOOD_FOOD)
+    rebuild(store)
+    store.put(RECIPES_KEY, BROKEN_RECIPE)
+    archive(store, full("A"))
+    assert index_file(store, key("A")) == Indexed("indexed")
+    assert (catalog(store), food_states(store)[RECIPES_KEY]) == (CATALOG, ("ok", None))
+
+
+def test_a_broken_recipe_file_keeps_the_catalog(store):
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, GOOD_FOOD)
+    rebuild(store)
+    before = index_rows(store)
+    tables = ("food_catalog", "recipe_ingredients")
+
+    store.put(RECIPES_KEY, BROKEN_RECIPE)
+    with pytest.raises(FieldError) as raised:
+        index_file(store, RECIPES_KEY)
+    assert str(raised.value) == RECIPE_ERROR
+    assert food_states(store)[RECIPES_KEY] == ("invalid", RECIPE_ERROR)
+    assert held_food_files(store) == {MAPPINGS_KEY, FOOD_DB_KEY}
+
+    changed = food_files({**FOODS, "Test Porridge": {"text": "skip"}, "Test Soup": IRON})
+    store.put(FOOD_DB_KEY, changed[FOOD_DB_KEY])
+    store.put(MAPPINGS_KEY, changed[MAPPINGS_KEY])
+    [export] = store_exports(store, SOUP_EXPORT)
+    assert index_file(store, export) == Indexed("indexed")
+    after = index_rows(store)
+    assert [after[table] for table in tables] == [before[table] for table in tables]
+    assert {row["food_name"] for row in after["food_log_entries"]} == {*CATALOG, "Test Soup"}
+
+    written = versions(store, INDEX)
+    for name in (*FOOD_FILES, *FOOD_FILES):  # Lambda and every check try again
+        with pytest.raises(FieldError, match=f"^{RECIPE_ERROR}$"):
+            index_file(store, name)
+    assert index_file(store, export) == Indexed("unchanged")
+    assert versions(store, INDEX) == written
+
+
+def test_a_rebuild_with_a_broken_recipe_file_has_no_catalog(store):
+    archive(store, full("A"))
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, {**GOOD_FOOD, RECIPES_KEY: BROKEN_RECIPE})
+    assert rebuild(store) == RebuildResult(workouts=1, exports=1, failed={RECIPES_KEY: RECIPE_ERROR})
+    rows = index_rows(store)
+    assert (rows["food_catalog"], rows["recipe_ingredients"]) == ([], [])
+    assert food_states(store) == {
+        RECIPES_KEY: ("invalid", RECIPE_ERROR), MAPPINGS_KEY: ("ok", None), FOOD_DB_KEY: ("ok", None)}
+    assert held_food_files(store) == set()
+    assert (workout_ids(store), len(rows["food_log_entries"])) == (["A"], 3)
+
+
+def test_a_fixed_file_brings_everything_up_to_date(store):
+    """What the other files and a new export brought while it was broken."""
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, GOOD_FOOD)
+    rebuild(store)
+    store.put(RECIPES_KEY, BROKEN_RECIPE)
+    with pytest.raises(FieldError):
+        index_file(store, RECIPES_KEY)
+    changed = food_files(
+        {**FOODS, "Water": {"text": "water", "not_found": True}, "Test Soup": IRON}, RECIPES, {11: IRON})
+    store.put(FOOD_DB_KEY, changed[FOOD_DB_KEY])
+    store.put(MAPPINGS_KEY, changed[MAPPINGS_KEY])
+    [export] = store_exports(store, SOUP_EXPORT)
+    index_file(store, export)
+
+    store.put(RECIPES_KEY, GOOD_FOOD[RECIPES_KEY])  # the same bytes as before
+    assert index_file(store, RECIPES_KEY) == Indexed("indexed")
+    assert catalog(store) == {**CATALOG, "Water": "not_in_usda", "Test Soup": "usda"}
+    assert food_states(store) == dict.fromkeys(FOOD_FILES, ("ok", None))
+    file_by_file = index_rows(store)
+    rebuild(store)
+    assert index_rows(store) == file_by_file
+
+
+def test_what_sqlite_refuses_in_a_food_file_is_a_broken_file(store):
+    """It can't tell which file it is, so every one that exists is."""
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, GOOD_FOOD)
+    rebuild(store)
+    store.put(RECIPES_KEY, GOOD_FOOD[RECIPES_KEY].replace(b"salad:", b'"\\ud800":'))
+    store._client.delete_object(Bucket="omni-pilot-data", Key=MAPPINGS_KEY)
+    states = {RECIPES_KEY: ("invalid", NO_FIT), MAPPINGS_KEY: ("missing", None), FOOD_DB_KEY: ("invalid", NO_FIT)}
+
+    [export] = store_exports(store, SOUP_EXPORT)
+    assert index_file(store, export) == Indexed("indexed")
+    assert (catalog(store), food_states(store)) == (CATALOG, states)
+    written = versions(store, INDEX)
+    for name in (RECIPES_KEY, FOOD_DB_KEY):
+        with pytest.raises(FieldError, match=f"^{NO_FIT}$"):
+            index_file(store, name)
+    assert versions(store, INDEX) == written
+
+    assert rebuild(store).failed == {RECIPES_KEY: NO_FIT, FOOD_DB_KEY: NO_FIT}
+    assert (catalog(store), food_states(store)) == ({}, states)
+
+    put_all(store, GOOD_FOOD)
+    assert index_file(store, RECIPES_KEY) == Indexed("indexed")
+    assert catalog(store) == {**CATALOG, "Test Soup": "untranslated"}
+
+
+def test_after_a_conflict_the_food_files_are_read_again(store, monkeypatch):
+    rebuild(store)
+    put_all(store, food_files({}))
+    [first] = store_exports(store, FOOD_EXPORT)
+
+    def meanwhile():
+        put_all(store, GOOD_FOOD)
+        [second] = store_exports(store, SOUP_EXPORT)
+        index_file(store, second)
+
+    before_put(store, monkeypatch, meanwhile)
+    index_file(store, first)
+    assert catalog(store) == {**CATALOG, "Test Soup": "untranslated"}
+
+
+def test_an_s3_error_while_reading_a_food_file_stores_nothing(store, monkeypatch):
+    """So the event is delivered again, and no export is indexed with an old catalog."""
+    rebuild(store)
+    put_all(store, GOOD_FOOD)
+    [export] = store_exports(store, FOOD_EXPORT)
+    real_get = store.get
+
+    def get(name, *arguments, **options):
+        if name == FOOD_DB_KEY:
+            raise ClientError({"Error": {"Code": "SlowDown"}}, "GetObject")
+        return real_get(name, *arguments, **options)
+
+    monkeypatch.setattr(store, "get", get)
+    with pytest.raises(ClientError):
+        index_file(store, export)
+    assert versions(store, INDEX) == 1

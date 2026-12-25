@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from omni_pilot_cloud import FOOD_FILES
 from omni_pilot_cloud.open_problems import Affected, Problem
 from omni_pilot_cloud.problems import FROM_INDEX, find
 from omni_pilot_cloud.repair import FailedFile, Repaired
@@ -381,6 +382,12 @@ def test_a_config_file_that_could_not_be_indexed(tmp_path, state):
     assert config_problems(tmp_path, "supplements.yaml", state, reason, failed) == [config_problem(
         "supplements", "supplements.yaml can't be used: ClientError SlowDown.",
         "supplements.yaml can't be used, so supplements aren't counted")]
+
+
+@pytest.mark.parametrize("name", FOOD_FILES)
+def test_a_food_file_is_no_problem_yet(tmp_path, name):
+    failed = replace(FINE, not_indexed=[FailedFile(name, "not valid", UPLOADED)])
+    assert found(tmp_path, nutrition(), run(0), repaired=failed) == []
 
 
 def test_without_an_index():

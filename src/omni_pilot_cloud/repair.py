@@ -13,9 +13,9 @@ from omni_pilot_cloud import (
     ARCHIVE_PREFIX,
     EXPORT_INBOX_PREFIX,
     EXPORTS_PREFIX,
+    IN_PLACE,
     INBOX_PREFIXES,
     UNREADABLE_PREFIX,
-    USER_FILES,
 )
 from omni_pilot_cloud.archiver import retry_unreadable
 from omni_pilot_cloud.days import today_in_berlin
@@ -45,7 +45,7 @@ class FailedFile:
 class Repaired:
     count: int  # files that are in the index now and were not before
     not_archived: list[FailedFile]
-    not_indexed: list[FailedFile]  # may have the user's own files
+    not_indexed: list[FailedFile]  # may have the user's own files and food files
     unreadable: list[StoredFile]
     index_error: str | None  # why the index couldn't be built
 
@@ -117,23 +117,25 @@ def _retry_unreadable(store: Store) -> list[StoredFile]:
 
 
 def _archived_files(store: Store) -> list[StoredFile]:
-    """The Raw Archive and the user's own files: everything the index has to hold."""
+    """The Raw Archive, the user's own files and the food files: everything the index has to hold."""
     files = [*store.list_files(ARCHIVE_PREFIX), *store.list_files(EXPORTS_PREFIX)]
-    own = [file for name in USER_FILES for file in store.list_files(name) if file.key == name]
+    own = [file for name in IN_PLACE for file in store.list_files(name) if file.key == name]
     return [file for file in files + own if not is_no_file(file.key)]
 
 
 def _held(store: Store) -> dict[str, str | None] | None:
     """The ETag of every file the index holds. None without a usable index.
 
-    A broken config file is there without an ETag: the index doesn't hold it, but has to notice when it is deleted.
+    A broken config file or food file is there without an ETag: the index doesn't hold it, but has to notice when it is
+    deleted.
     """
     with reading(store) as connection:
         if connection is None:
             return None
         return dict(connection.execute(
             "SELECT source_key, etag FROM indexed_sources UNION ALL "
-            "SELECT source_key, NULL FROM config_files WHERE state = 'invalid'"))
+            "SELECT source_key, NULL FROM config_files WHERE state = 'invalid' UNION ALL "
+            "SELECT source_key, NULL FROM food_files WHERE state = 'invalid'"))
 
 
 def _index_missing(

@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 
 from omni_pilot.macrofactor import FOOD_LOG_SHEET, QUICK_EXPORT_SHEET
-from omni_pilot_cloud import ALIASES_KEY, EXPORT_INBOX_PREFIX, EXPORTS_PREFIX, RANGES_KEY, SUPPLEMENTS_KEY, USER_FILES
+from omni_pilot_cloud import ALIASES_KEY, EXPORT_INBOX_PREFIX, EXPORTS_PREFIX, IN_PLACE, RANGES_KEY, SUPPLEMENTS_KEY
 from omni_pilot_cloud.days import day, day_ranges, ranges, today_in_berlin
 from omni_pilot_cloud.jobs import safe_name
 from omni_pilot_cloud.open_problems import Affected, Data, Problem
@@ -106,7 +106,7 @@ def _files(repaired: Repaired, arrived: set[str]) -> Iterable[Problem]:
             f"A {uploaded} can't be copied to the archive: {file.reason}.", advice, _not_processed(uploaded, affects),
             affects)
     for file in repaired.not_indexed:
-        if file.key not in USER_FILES:
+        if file.key not in IN_PLACE:  # the user's own files have their own texts, and food files are only logged
             _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)
             yield Problem(
                 f"not_indexed:{_hash(file.key)}", "not_indexed", True,

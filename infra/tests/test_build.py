@@ -56,7 +56,9 @@ def test_compiled_packages_are_for_lambda(builds, name):
 
 def test_only_the_ingest_function_has_code_of_the_app(builds):
     held = {name: sorted(path.name for path in (builds[0] / name / "omni_pilot").glob("*.py")) for name in NAMES}
-    assert held == {"ingest": ["__init__.py", "analysis_inputs.py", "macrofactor.py", "matcher.py"], "server": []}
+    ingest = ["__init__.py", "analysis_inputs.py", "custom_foods.py", "food_db_merge.py", "macrofactor.py",
+              "matcher.py"]
+    assert held == {"ingest": ingest, "server": []}
 
 
 @pytest.mark.parametrize(

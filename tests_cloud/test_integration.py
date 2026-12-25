@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from omni_pilot_cloud import TOKEN_PATH
+from omni_pilot_cloud import FOOD_FILES, TOKEN_PATH
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.ingest_check import Topic
@@ -18,6 +18,7 @@ from tests_cloud.helpers import (
     deliver,
     export_file,
     food,
+    food_files,
     index_rows,
     lift,
     muscle_sheets,
@@ -168,6 +169,54 @@ def test_config_files_in_any_order_equal_a_rebuild(store):
         found.append(rows)
     assert [row["state"] for row in found[0]["config_files"]] == ["ok", "ok"]
     assert all(rows == found[0] for rows in found)
+
+
+IRON = {"nutrients": {"iron_mg": 2.5}}
+FOOD = food_files({"Test Porridge": {"text": "oats", **IRON}},
+                  {"salad": {"foods": ["Test Salad"], "ingredients": {11: 1}}}, {11: IRON})
+FOOD_EXPORT = export_file(foods=[food("2026-01-03"), food("2026-01-03", "Test Salad")])
+
+
+def catalog(store) -> dict[str, str]:
+    return {row["food_name"]: row["state"] for row in index_rows(store)["food_catalog"]}
+
+
+def food_states(store) -> dict[str, str]:
+    return {row["source_key"]: row["state"] for row in index_rows(store)["food_files"]}
+
+
+def test_the_catalog_in_any_order_equals_a_rebuild(store, clock):
+    """The database has no event of its own: every writer uploads it right before the mappings."""
+    store_config(store)
+    found = []
+    for order in itertools.permutations(("macrofactor/a.xlsx", "custom_foods.yaml", "food_mappings.yaml")):
+        for prefix in ("macrofactor/", "exports/", "index/", *FOOD):
+            for name in store.list_keys(prefix):
+                store._client.delete_object(Bucket="omni-pilot-data", Key=name)
+        for name in order:
+            if name == "food_mappings.yaml":
+                upload(store, "food_db.json", FOOD["food_db.json"])
+            upload(store, name, {**FOOD, "macrofactor/a.xlsx": FOOD_EXPORT}[name])
+            deliver(store)
+        run({"command": "check"}, store, Topic(FakeSns(), "arn"), clock.now)
+        rows = index_rows(store)
+        assert run({"command": "rebuild"}, store) == {"workouts": 0, "exports": 1, "failed": {}}
+        assert index_rows(store) == rows
+        found.append([rows[name] for name in ("food_files", "food_catalog", "recipe_ingredients")])
+    assert catalog(store) == {"Test Porridge": "usda", "Test Salad": "recipe"}
+    assert set(food_states(store).values()) == {"ok"}
+    assert len(found) == 6 and all(rows == found[0] for rows in found)
+
+
+def test_no_food_file_is_written(store, clock):
+    share(store, FOOD_EXPORT)
+    for name in reversed(FOOD_FILES):
+        upload(store, name, FOOD[name])
+        deliver(store)
+    run({"command": "check"}, store, Topic(FakeSns(), "arn"), clock.now)
+    run({"command": "rebuild"}, store)
+    assert catalog(store) == {"Test Porridge": "usda", "Test Salad": "recipe"}
+    assert {name: versions(store, name) for name in FOOD_FILES} == dict.fromkeys(FOOD_FILES, 1)
 
 
 def test_from_an_upload_to_the_answer(store, ssm, tmp_path, keep_running):
@@ -428,3 +477,18 @@ def test_config_files_arrive_change_break_and_disappear(store, ask, check, clock
     assert "supplements.yaml is missing in S3.\n" in check()[-1]["Message"]
     assert len(check()) == 3
     assert config_states(store) == {"supplements.yaml": "missing", "reference_ranges.yaml": "ok"}
+
+
+@pytest.mark.parametrize("body", [b"SECRET: 1", b'"\\ud800": {foods: [A], ingredients: [{fdc_id: 1, amount: 1}]}'])
+def test_a_broken_food_file_is_no_problem_of_the_email_yet(store, clock, check, body):
+    share(store, TWO_MONTHS, FOOD_EXPORT)
+    arrive(store, ("workouts/a.json", sample_run()))
+    for name, content in {**FOOD, "custom_foods.yaml": body}.items():
+        upload(store, name, content)
+    with pytest.raises(IngestError):
+        deliver(store)
+    assert food_states(store)["custom_foods.yaml"] == "invalid"
+    for _ in range(2):
+        assert check() == []
+        assert json.loads(store.get("index/status.json").body)["problems"] == []
+        clock.now += timedelta(days=1)

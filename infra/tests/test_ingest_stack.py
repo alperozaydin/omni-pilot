@@ -72,11 +72,11 @@ def test_new_files_start_the_function(template):
     assert notifications["BucketName"] == BUCKET_NAME
     assert notifications["Managed"] is False  # other notifications of the bucket stay
     triggers = notifications["NotificationConfiguration"]["LambdaFunctionConfigurations"]
-    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 8
+    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 10
     rules = [trigger["Filter"]["Key"]["FilterRules"] for trigger in triggers]
     assert rules == [[{"Name": "prefix", "Value": prefix}] for prefix in (
         "workouts/", "manual/", "macrofactor/", "archive/workouts/", "exports/", "exercise_aliases.yaml",
-        "supplements.yaml", "reference_ranges.yaml")]
+        "supplements.yaml", "reference_ranges.yaml", "food_mappings.yaml", "custom_foods.yaml")]
 
 
 def test_role_reads_and_writes_only_what_it_needs(template):
@@ -93,7 +93,7 @@ def test_role_reads_and_writes_only_what_it_needs(template):
         **dict.fromkeys(["sns:Publish", "sns:GetTopicAttributes"], [{"Ref": only(template, "AWS::SNS::Topic")[0]}]),
         **dict.fromkeys(["s3:GetObject", "s3:GetObjectVersion"], [objects(name) for name in (
             "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", "exercise_aliases.yaml",
-            "supplements.yaml", "reference_ranges.yaml",
+            "supplements.yaml", "reference_ranges.yaml", "custom_foods.yaml", "food_mappings.yaml", "food_db.json",
         )]),
         "s3:PutObject": [objects(name) for name in ("archive/*", "exports/*", "index/*")],
     }

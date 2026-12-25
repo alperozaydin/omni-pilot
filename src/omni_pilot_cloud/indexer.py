@@ -1,4 +1,4 @@
-"""Raw Archive and the user's own files to Health Index: one file at a time, or all of them again.
+"""Raw Archive, the user's own files and the food files to Health Index: one file at a time, or all of them again.
 
 The index is one object in S3. It is read, changed in a temporary folder and written back only
 if nothing else has written it since. Otherwise the job starts again from the new index.
@@ -18,6 +18,7 @@ from omni_pilot_cloud import (
     ARCHIVE_PREFIX,
     CONFIG_KEYS,
     EXPORTS_PREFIX,
+    FOOD_FILES,
     INDEX_KEY,
     USER_FILES,
     export_index,
@@ -28,6 +29,7 @@ from omni_pilot_cloud.archiver import MAX_ATTEMPTS
 from omni_pilot_cloud.config_files import read_config, refuse_config, replace_config
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
 from omni_pilot_cloud.export_file import Export, read_export_file
+from omni_pilot_cloud.food_catalog import read_food_files, update_catalog
 from omni_pilot_cloud.store import Store, StoredObject
 from omni_pilot_cloud.workout_file import read_workout
 
@@ -53,6 +55,9 @@ def index_file(store: Store, archive_key: str) -> Indexed:
     raised: the index answers only from what is archived now, as after a rebuild. The same goes for the user's own
     files. A MacroFactor export can't be taken out of the merged tables, so one that comes back with other content
     rebuilds the index.
+
+    A food file and a new export bring the whole Food Catalog up to date. A broken food file fails only the run of a
+    food file, whichever of them is broken, and leaves the catalog as it was.
     """
 
     def change(stored: StoredObject | None, path: Path):
@@ -65,11 +70,17 @@ def index_file(store: Store, archive_key: str) -> Indexed:
         with closing(connection):
             if health_index.holds(connection, archive_key, archived.etag):
                 return False, Indexed("unchanged")
+            if archive_key in FOOD_FILES:
+                changed, reason = _refresh_foods(store, connection)
+                return changed, Indexed("indexed") if reason is None else FieldError(reason)
             if not export_index.knows(connection, archive_key):
                 try:
-                    return True, _add(connection, archive_key, archived)
+                    indexed = _add(connection, archive_key, archived)
                 except (FieldError, UnreadableFile) as error:
                     return _remove(connection, archive_key, str(error)), error
+                if archive_key.startswith(EXPORTS_PREFIX):
+                    _refresh_foods(store, connection)  # for its new foods; a broken food file doesn't stop an export
+                return True, indexed
         return True, Indexed("rebuilt", _build(store, path))
 
     answer = _update(store, change)
@@ -133,6 +144,22 @@ def _remove(connection: sqlite3.Connection, archive_key: str, reason: str) -> bo
     return removed
 
 
+def _refresh_foods(store: Store, connection: sqlite3.Connection) -> tuple[bool, str | None]:
+    """Work the Food Catalog out again from the three food files. Returns whether the index changed, and why the files
+    can't be used.
+
+    They are read after the index, like every other file, and in the order of FOOD_FILES.
+    """
+    found = {key: store.get(key) for key in FOOD_FILES}
+    files = read_food_files({key: stored and stored.body for key, stored in found.items()})
+    etags = {key: stored.etag for key, stored in found.items() if stored is not None}
+    try:
+        return update_catalog(connection, files, etags), files.error
+    except FieldError as error:  # what SQLite refuses is known only now, and not from which file it is
+        files = files.refused(str(error))
+    return update_catalog(connection, files, etags), files.error
+
+
 def _build(store: Store, path: Path) -> RebuildResult:
     added = dict.fromkeys((ARCHIVE_PREFIX, EXPORTS_PREFIX), 0)
     failed = {}
@@ -157,6 +184,8 @@ def _build(store: Store, path: Path) -> RebuildResult:
                     added[prefix] += add(connection, archive_key)
         for archive_key in USER_FILES:
             add(connection, archive_key)
+        _refresh_foods(store, connection)
+        failed |= dict(connection.execute("SELECT source_key, reason FROM food_files WHERE state = 'invalid'"))
     return RebuildResult(workouts=added[ARCHIVE_PREFIX], exports=added[EXPORTS_PREFIX], failed=failed)
 
 

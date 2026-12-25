@@ -93,10 +93,12 @@ def load_custom_foods(path: str) -> CustomFoods:
 def parse_custom_foods(content: bytes | str | TextIO) -> CustomFoods:
     """Read and validate the content of custom_foods.yaml.
 
-    Empty or comment-only content means no recipes. Anything invalid raises
+    Empty or comment-only content means no recipes. An invalid recipe raises
     CustomFoodsError rather than falling back to a USDA search, so a broken
-    recipe can never go unnoticed. An open file is taken too, because YAML's
-    errors name the file only then.
+    recipe can never go unnoticed. Some broken YAML raises another error: a
+    date like 2024-99-99 a ValueError, a list as a key a TypeError, thousands
+    of nested brackets a RecursionError. An open file is taken too, because
+    YAML's errors name the file only then.
     """
     try:
         data = yaml.load(content, Loader=_StrictKeyLoader)

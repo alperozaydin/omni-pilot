@@ -1,23 +1,23 @@
 """The Health Index: a SQLite file that answers questions about the archived files. No S3.
 
 Here are all of its tables and how a Watch Workout gets into them; export_index.py adds the MacroFactor exports,
-aliases.py and config_files.py the user's own files.
+aliases.py and config_files.py the user's own files, and food_catalog.py what the app's food files say.
 
-It holds nothing that isn't in the Raw Archive or in one of the user's files, so a changed table needs no migration:
-raise SCHEMA_VERSION, and the next run builds the index again. No column says when a row was written,
-so two indexes of the same files have the same rows.
+It holds nothing that isn't in the Raw Archive, in one of the user's files or in a food file, so a changed table needs
+no migration: raise SCHEMA_VERSION, and the next run builds the index again. No column says when a row was written, so
+two indexes of the same files have the same rows.
 """
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
-from omni_pilot_cloud import CONFIG_KEYS
+from omni_pilot_cloud import CONFIG_KEYS, FOOD_FILES
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.workout_file import Workout
 from omni_pilot_cloud.workout_links import link_day
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _TABLES = """
 CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -98,6 +98,19 @@ CREATE TABLE exercise_aliases (old_name TEXT PRIMARY KEY, name TEXT NOT NULL);
 -- Always one row per file of CONFIG_KEYS. `state` is ok, missing or invalid; only an invalid one has a reason, and only
 -- an ok one its checked content.
 CREATE TABLE config_files (source_key TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT, content_json TEXT);
+-- The Food Catalog. `food_files` always has one row per file of FOOD_FILES, with the states of config_files.
+CREATE TABLE food_files (source_key TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT);
+-- One row per logged food. `state` is recipe, usda, skipped, not_in_usda, lookup_failed or untranslated. A food that a
+-- recipe lists has its name, also when an ingredient is missing; only usda has the columns after it.
+CREATE TABLE food_catalog (
+    food_name TEXT PRIMARY KEY, state TEXT NOT NULL, recipe_name TEXT, usda_fdc_id INTEGER, usda_name TEXT,
+    confidence TEXT, macro_distance REAL, per_100g_json TEXT, macros_json TEXT
+);
+-- Of every recipe. The last three are empty when the food database doesn't have the ingredient.
+CREATE TABLE recipe_ingredients (
+    recipe_name TEXT, position INTEGER, fdc_id INTEGER NOT NULL, share REAL NOT NULL, usda_name TEXT,
+    per_100g_json TEXT, macros_json TEXT, PRIMARY KEY (recipe_name, position)
+);
 """
 
 
@@ -110,6 +123,8 @@ def create(path: Path) -> sqlite3.Connection:
         insert(connection, "index_meta", {"key": "schema_version", "value": str(SCHEMA_VERSION)})
         for key in CONFIG_KEYS:
             insert(connection, "config_files", {"source_key": key, "state": "missing"})
+        for key in FOOD_FILES:
+            insert(connection, "food_files", {"source_key": key, "state": "missing"})
     return connection
 
 

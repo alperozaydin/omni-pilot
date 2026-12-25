@@ -16,6 +16,7 @@ from tests_cloud.helpers import (
     archive,
     export_file,
     food,
+    food_files,
     index_rows,
     quick_day,
     s3_event,
@@ -314,7 +315,63 @@ def test_a_broken_config_file_is_logged_without_what_is_in_it(store, capsys, key
         assert private not in line + output.out + output.err + "".join(traceback.format_exception(raised.value))
 
 
-@pytest.mark.parametrize("name", ["exercise_aliases.yaml", "supplements.yaml", "reference_ranges.yaml"])
+SECRET_FOOD = food_files(
+    {"SECRET-VALUE": {"text": "SECRET-VALUE", "nutrients": {"iron_mg": 7777}}},
+    {"SECRET-VALUE": {"foods": ["SECRET-VALUE 2"], "ingredients": {7777: 1}}}, {7777: {}})
+BROKEN_RECIPE = b"SECRET-VALUE:\n  foods: [SECRET-VALUE]\n  ingredients: 7777\n"
+
+
+@pytest.mark.parametrize("key", ["food_mappings.yaml", "custom_foods.yaml"])
+def test_a_food_file_is_indexed(store, log, key):
+    run({"command": "rebuild"}, store)
+    store.put(key, SECRET_FOOD[key])
+    log()
+    assert run(s3_event((key, None)), store) == {"processed": 1}
+    assert [without_duration(line) for line in log()] == [{"job": "index", "outcome": "indexed", "key": key}]
+
+
+@pytest.mark.parametrize(("changes", "crash", "reason"), [
+    ({}, None, None),
+    ({"custom_foods.yaml": BROKEN_RECIPE}, None, "custom_foods.yaml: recipe 1 isn't valid"),
+    ({"custom_foods.yaml": b"SECRET-VALUE: ["}, None, "custom_foods.yaml: not valid"),
+    ({"food_mappings.yaml": b"SECRET-VALUE: ["}, None, "food_mappings.yaml: not valid"),
+    ({"food_db.json": b'{"SECRET-VALUE": 7777}'}, None, "food_db.json: the food database has an unknown table"),
+    ({"food_db.json": SECRET_FOOD["food_db.json"].replace(b"USDA SECRET", b"\\ud800 SECRET")}, None,
+     "the food files have a text or number that doesn't fit the index"),
+    ({}, ValueError("SECRET-VALUE 7777"), "ValueError"),
+], ids=["valid", "recipe", "recipes", "mappings", "database", "no fit", "crash"])
+def test_no_name_of_a_food_or_recipe_is_logged(store, capsys, monkeypatch, changes, crash, reason):
+    run({"command": "rebuild"}, store)
+    [export] = store_exports(store, export_file(foods=[
+        food("2026-01-03", "SECRET-VALUE"), food("2026-01-03", "SECRET-VALUE 2")]))
+    for key, body in {**SECRET_FOOD, **changes}.items():
+        store.put(key, body)
+    if crash:
+        monkeypatch.setattr("omni_pilot_cloud.food_catalog._write", _fail_with(crash))
+    capsys.readouterr()
+    raised, sns = [], FakeSns()
+    events = [s3_event((key, None)) for key in (export, "custom_foods.yaml", "food_mappings.yaml")]
+    for event in (*events, {"command": "rebuild"}, CHECK):
+        try:
+            answer = run(event, store, Topic(sns, "arn"), NOW)
+        except IngestError as error:
+            raised.append(error)
+        else:
+            assert "SECRET-VALUE" not in str(answer)
+    # A broken file fails the runs of the food files, a crash every run but the check.
+    assert len(raised) == (0 if reason is None else 4 if crash else 2)
+    assert all(error.__cause__ is None and error.__context__ is None for error in raised)
+    output = capsys.readouterr()
+    errors = {json.loads(line).get("error") for line in output.out.splitlines()} - {None}
+    assert errors == ({reason} if reason else set())
+    text = output.out + output.err + str(sns.sent) + store.get("index/status.json").body.decode()
+    text += "".join("".join(traceback.format_exception(error)) for error in raised)
+    for private in ("SECRET-VALUE", "7777"):
+        assert private not in text
+
+
+@pytest.mark.parametrize("name", ["exercise_aliases.yaml", "supplements.yaml", "reference_ranges.yaml",
+                                  "custom_foods.yaml", "food_mappings.yaml"])
 def test_a_similar_key_is_ignored(store, log, name):
     store.put(f"{name}.bak", b"SECRET-VALUE: [a]")
     assert run(s3_event((f"{name}.bak", None)), store) == {"processed": 0}
