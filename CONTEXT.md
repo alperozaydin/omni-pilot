@@ -61,7 +61,7 @@ The number of fully logged days over which a nutrient's intake is averaged befor
 _Avoid_: window, date range
 
 **Health Index**:
-The cloud query store built from raw S3 exports that the remote MCP server reads.
+The cloud query store that the remote MCP server reads, built from the Raw Archive and the user's own config files.
 _Avoid_: query DB, summary cache
 
 **Upload Inbox**:

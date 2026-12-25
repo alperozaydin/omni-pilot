@@ -253,7 +253,25 @@ aws s3 cp config/exercise_aliases.yaml s3://omni-pilot-data/exercise_aliases.yam
 
 A new upload replaces the old names within a minute. If something in the file is wrong, no names are joined until it is fixed, and the log says what is wrong without naming an exercise. After deleting the file from the bucket, run `make rebuild-index`, or let the check below notice it.
 
-The index can always be built again from the archive, with your AWS login:
+**Supplements and targets:** `supplements.yaml` (your daily supplements) and `reference_ranges.yaml` (the target and the upper limit of each nutrient) are in the bucket too. Edit them with your AWS login:
+
+```bash
+make edit-config NAME=supplements
+make edit-config NAME=reference_ranges
+# the first upload of a file you already have:
+make edit-config NAME=supplements FROM=config/supplements.yaml
+```
+
+It opens the file in your editor (`$VISUAL`, else `$EDITOR`, else `nano`), checks it, and saves it only when it is valid and nobody else changed it meanwhile. An editor with a window of its own has to wait until you close the file, such as `export EDITOR="code --wait"`. Without a file in the bucket and without `FROM`, it starts from the example in `config/`.
+
+- In `supplements.yaml`, `{}` means that you take no supplements. An empty file is refused, because it may be an accident.
+- In `reference_ranges.yaml`, `averaging_period_days` is the number of fully logged days over which a nutrient's intake is averaged before it is compared with its target. Without it, it is 7. The example has 28 for nutrients the body stores.
+
+A change reaches the index within seconds. When a file is missing or invalid (you can still upload one some other way), nothing of it is used, everything else keeps working, and the daily check tells you. The messages name the line and the field, never a value.
+
+Nothing uses the two files in the bucket yet. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
+
+The index can always be built again from the archive and your own files (`exercise_aliases.yaml` and the two above), with your AWS login:
 
 ```bash
 make rebuild-index
@@ -270,6 +288,7 @@ A file can get lost on the way: S3's event never arrives, a run fails, the phone
 | The email says | It comes |
 | :--- | :--- |
 | A file can't be copied to the archive or added to the index, `exercise_aliases.yaml` is broken, or the index can't be built | every 7 days until it is solved |
+| `supplements.yaml` or `reference_ranges.yaml` is missing or can't be used | every 7 days until it is solved |
 | MacroFactor's export lacks a column that the backend needs | every 7 days until it is solved |
 | No workout has arrived for 5 days or more. After a rest week, there is nothing to do | every 7 days until one arrives |
 | Nutrition is missing for days that are 30 to 60 days old, or the sets of a strength workout on such a day. It names the day your next export has to start from | every 7 days until an export brings them, or the days are too old to export |
