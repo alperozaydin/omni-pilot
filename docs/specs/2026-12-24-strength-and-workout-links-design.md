@@ -296,6 +296,17 @@ Only after the user has approved the diff and the deploy:
 5. Ask Claude about the last strength session, one exercise, the progress and the last weeks. The user compares them with MacroFactor and the Fitness app.
 6. Read the logs of both functions.
 
+**Results (25 Dec 2026):**
+
+- The merged sessions, sets, muscle groups and program were the same as in the separate merge, for three random orders of the exports.
+- Instead of only the last months, the user had the whole year of Watch Workouts copied into the Raw Archive, by the Archiver's own rule (`archive_upload`, reading from the zip).
+- Every Strength Session in the bucket is linked: nearly all one to one, at most 171 seconds apart, and two Watch Workouts with two sessions each. Two workouts for one session, and two and two on one day, haven't happened yet.
+- The index built file by file, while the workouts arrived one after the other, had exactly the same rows as after `make rebuild-index`. The rebuild took 41 seconds, and no run used more than 132 of the 512 MB.
+- One exercise had been renamed. The alias file joins its history.
+- `get_workout` and `list_workouts` were asked in Claude. The three new tools were run with the same code on the live index, because an open chat keeps its old list of tools.
+- The logs hold only what they may.
+- Still open: the user compares the figures with MacroFactor and the Fitness app.
+
 ## 13. Documentation
 
 - **README:** the new questions, the alias file and how to upload it.
