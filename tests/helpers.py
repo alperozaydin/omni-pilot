@@ -1,7 +1,8 @@
 """Shared builders for tests."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+import json
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 import openpyxl
@@ -152,12 +153,46 @@ def food_row(
     return row
 
 
+def food_db(
+    foods: dict[str, dict | None] | None = None,
+    texts: dict[str, str] | None = None,
+    ingredients: dict[int, dict] | None = None,
+) -> bytes:
+    """A database file: matches by food (None leaves one out), lookup texts by food, ingredients by FDC ID."""
+
+    def rows(entries: Iterable[dict]) -> dict[str, dict]:
+        return {str(i): entry for i, entry in enumerate(entries, start=1)}
+
+    matches = {food: match for food, match in (foods or {}).items() if match is not None}
+    return json.dumps({
+        "translations": rows({"german": food, "english": text} for food, text in (texts or {}).items()),
+        "_default": rows({"original_name": food, **match} for food, match in matches.items()),
+        "usda_foods": rows({"fdc_id": fdc_id, **entry} for fdc_id, entry in (ingredients or {}).items()),
+    }).encode()
+
+
+def entries_by_key(body: bytes, table: str, key: str) -> dict:
+    """A database table's entries by the value of `key`, without that field."""
+    entries = json.loads(body).get(table, {}).values()
+    return {entry[key]: {k: v for k, v in entry.items() if k != key} for entry in entries}
+
+
+def foods_of(body: bytes) -> dict[str, dict]:
+    return entries_by_key(body, "_default", "original_name")
+
+
+def texts_of(body: bytes) -> dict[str, str]:
+    return {food: entry["english"] for food, entry in entries_by_key(body, "translations", "german").items()}
+
+
 class FakeS3Client:
     """In-memory stand-in for `omni_pilot.s3.S3Client`, mirroring its interface.
 
     `objects` maps key -> (body, etag). Every call is recorded in `calls` as
     `(operation, key)`; puts also land in `puts` with their conditions. Set
-    `fail_get_on` to a key to make that `get` raise `S3Error("network")`.
+    `fail_get_on` to a key to make that `get` raise `S3Error("network")`, and
+    `on_put` to a function that gets the key of each `put` before its conditions
+    are checked, as if another device wrote to S3 just then.
     """
 
     def __init__(self, objects: dict[str, tuple[bytes, str]] | None = None, bucket: str = "test-bucket"):
@@ -168,6 +203,7 @@ class FakeS3Client:
         self.calls: list[tuple[str, str]] = []
         self.puts: list[dict] = []
         self.fail_get_on: str | None = None
+        self.on_put: Callable[[str], None] | None = None
         self._counter = 0
 
     def get(self, key: str) -> tuple[bytes, str] | None:
@@ -185,6 +221,8 @@ class FakeS3Client:
 
         self.calls.append(("put", key))
         self.puts.append({"key": key, "body": body, "if_match": if_match, "if_none_match": if_none_match})
+        if self.on_put is not None:
+            self.on_put(key)
         stored = self.objects.get(key)
         if if_none_match and stored is not None:
             raise S3Error("conflict", f"{key} exists")

@@ -221,7 +221,9 @@ def test_refused_push_says_to_run_the_script_again_not_make_pull(script, mocker,
     fake = fake_s3(mocker, original)
 
     def other_device_pushes(*args, **kwargs):
-        fake.objects["food_db.json"] = (b"{}", '"db-2"')
+        approved = json.loads(original)
+        approved["_default"]["1"]["reviewed_fdc_id"] = 100
+        fake.objects["food_db.json"] = (json.dumps(approved).encode(), '"db-2"')
         return hit()
 
     mocker.patch("omni_pilot.enricher.fetch_usda_food_or_miss", side_effect=other_device_pushes)

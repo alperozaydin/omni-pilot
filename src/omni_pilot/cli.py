@@ -44,6 +44,7 @@ from omni_pilot.s3 import S3Client, S3Error
 from omni_pilot.sync import (
     EXPORTS_DIR,
     DataFile,
+    StillChangingError,
     SyncError,
     data_files,
     pull,
@@ -138,6 +139,7 @@ def cmd_push(args: argparse.Namespace) -> None:
 
 
 PUSH_CONFLICT_HINT = "Run `make pull` (it replaces your local changes), redo them, then push again."
+PUSH_AGAIN_HINT = "Your local changes are kept. Run `make push` again."
 
 
 def _push_or_exit(
@@ -145,13 +147,15 @@ def _push_or_exit(
 ) -> list[str]:
     """Push the data files that changed; a failure ends the command with exit code 1.
 
-    `conflict_hint` is what a refused push (S3 changed meanwhile) tells the user to do.
+    `conflict_hint` is what a refused push (S3 changed meanwhile, and it can't be merged) tells the user to do.
     """
     try:
         return push(client, files, state_file)
     except (S3Error, SyncError) as e:
         if isinstance(e, S3Error) and e.kind == "conflict":
             print(f"Error: {e} {conflict_hint}")
+        elif isinstance(e, StillChangingError):
+            print(f"Error: {e} {PUSH_AGAIN_HINT}")
         else:
             print(f"Error: {e}")
         sys.exit(1)
