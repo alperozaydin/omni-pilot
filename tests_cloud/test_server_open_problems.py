@@ -35,7 +35,7 @@ from tests_cloud.helpers import (
 )
 
 TODAY = date(2026, 1, 7)  # a Wednesday
-KINDS: tuple[Data, ...] = ("workouts", "nutrition", "strength", "recordings")
+KINDS: tuple[Data, ...] = ("workouts", "nutrition", "strength", "recordings", "micronutrients")
 RUN = {
     **simple_document("RUN", start="2026-01-05T07:00:00+01:00", activityType="running", durationSeconds=1200,
                       elapsedSeconds=1200, statistics={"heartRate": {"average": 140}}),

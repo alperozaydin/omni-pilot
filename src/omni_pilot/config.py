@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from omni_pilot.analysis_inputs import UL_APPLIES_TO as UL_APPLIES_TO
 from omni_pilot.analysis_inputs import get_nutrient_target as get_nutrient_target
 
 
@@ -19,10 +20,6 @@ def load_settings(path: str) -> dict:
         raise FileNotFoundError(f"Settings file not found: {path}")
     with open(path) as f:
         return yaml.safe_load(f)
-
-
-# What a nutrient's `ul` is compared with, when not the whole daily average.
-UL_APPLIES_TO: frozenset[str] = frozenset({"supplements", "retinol"})
 
 
 class ReferenceRangesError(Exception):

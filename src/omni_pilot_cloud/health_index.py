@@ -1,21 +1,23 @@
 """The Health Index: a SQLite file that answers questions about the archived files. No S3.
 
-Here are all of its tables and how a Watch Workout gets into them; export_index.py adds the MacroFactor exports.
+Here are all of its tables and how a Watch Workout gets into them; export_index.py adds the MacroFactor exports,
+aliases.py and config_files.py the user's own files.
 
-It holds nothing that isn't in the Raw Archive, so a changed table needs no migration: raise
-SCHEMA_VERSION, and the next run builds the index again. No column says when a row was written,
-so two indexes of the same archive have the same rows.
+It holds nothing that isn't in the Raw Archive or in one of the user's files, so a changed table needs no migration:
+raise SCHEMA_VERSION, and the next run builds the index again. No column says when a row was written,
+so two indexes of the same files have the same rows.
 """
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
 
+from omni_pilot_cloud import CONFIG_KEYS
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.workout_file import Workout
 from omni_pilot_cloud.workout_links import link_day
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _TABLES = """
 CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -93,6 +95,9 @@ CREATE TABLE workout_links (workout_id TEXT, session_key TEXT, PRIMARY KEY (work
 CREATE TABLE unlinked_workouts (workout_id TEXT PRIMARY KEY, reason TEXT NOT NULL);
 -- The old name is as plain_name() gives it, the current one as the user wrote it. Applied when reading.
 CREATE TABLE exercise_aliases (old_name TEXT PRIMARY KEY, name TEXT NOT NULL);
+-- Always one row per file of CONFIG_KEYS. `state` is ok, missing or invalid; only an invalid one has a reason, and only
+-- an ok one its checked content.
+CREATE TABLE config_files (source_key TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT, content_json TEXT);
 """
 
 
@@ -103,6 +108,8 @@ def create(path: Path) -> sqlite3.Connection:
     connection.executescript(_TABLES)
     with connection:
         insert(connection, "index_meta", {"key": "schema_version", "value": str(SCHEMA_VERSION)})
+        for key in CONFIG_KEYS:
+            insert(connection, "config_files", {"source_key": key, "state": "missing"})
     return connection
 
 

@@ -9,6 +9,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from omni_pilot.analysis_inputs import NUTRIENT_CATEGORIES as NUTRIENT_CATEGORIES
 from omni_pilot.matcher import GOOD_DISTANCE, GOOD_FIT_DISTANCE
 from omni_pilot.parser import PARTIAL_DAY_SHARE
 
@@ -19,28 +20,6 @@ STATUS_DISPLAY = {
     "deficient": ("🔴", "Deficient", "red"),
     "high": ("🟠", "High", "dark_orange"),
     "unknown": ("⚪", "Unknown", "dim"),
-}
-
-# Nutrient category grouping by key
-NUTRIENT_CATEGORIES = {
-    "Vitamins": [
-        "vitamin_a_mcg", "vitamin_c_mg", "vitamin_d_mcg", "vitamin_e_mg",
-        "vitamin_k_mcg", "b1_thiamine_mg", "b2_riboflavin_mg", "b3_niacin_mg",
-        "b5_pantothenic_acid_mg", "b6_pyridoxine_mg", "b12_cobalamin_mcg",
-        "folate_mcg",
-    ],
-    "Minerals": [
-        "calcium_mg", "iron_mg", "zinc_mg", "magnesium_mg", "manganese_mg",
-        "phosphorus_mg", "potassium_mg", "selenium_mcg", "copper_mg", "sodium_mg",
-    ],
-    "Other": [
-        "fiber_g", "choline_mg", "omega3_ala_g", "omega3_epa_dha_mg",
-    ],
-    "Amino Acids": [
-        "histidine_g", "isoleucine_g", "leucine_g", "lysine_g",
-        "methionine_cysteine_g", "phenylalanine_tyrosine_g",
-        "threonine_g", "tryptophan_g", "valine_g",
-    ],
 }
 
 

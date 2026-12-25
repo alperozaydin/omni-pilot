@@ -2,7 +2,8 @@
 
 Standard library and matcher.py only: the MCP server runs the analysis too, and
 its package has none of the app's dependencies. The modules these names came
-from (enricher.py, parser.py, config.py, custom_foods.py) still offer them.
+from (enricher.py, parser.py, config.py, custom_foods.py, reporter.py) still
+offer them.
 """
 from __future__ import annotations
 
@@ -11,6 +12,31 @@ from typing import TypedDict
 from omni_pilot.matcher import UsdaMacros
 
 RETINOL_KEY = "retinol_mcg"
+
+# Nutrient category grouping by key
+NUTRIENT_CATEGORIES = {
+    "Vitamins": [
+        "vitamin_a_mcg", "vitamin_c_mg", "vitamin_d_mcg", "vitamin_e_mg",
+        "vitamin_k_mcg", "b1_thiamine_mg", "b2_riboflavin_mg", "b3_niacin_mg",
+        "b5_pantothenic_acid_mg", "b6_pyridoxine_mg", "b12_cobalamin_mcg",
+        "folate_mcg",
+    ],
+    "Minerals": [
+        "calcium_mg", "iron_mg", "zinc_mg", "magnesium_mg", "manganese_mg",
+        "phosphorus_mg", "potassium_mg", "selenium_mcg", "copper_mg", "sodium_mg",
+    ],
+    "Other": [
+        "fiber_g", "choline_mg", "omega3_ala_g", "omega3_epa_dha_mg",
+    ],
+    "Amino Acids": [
+        "histidine_g", "isoleucine_g", "leucine_g", "lysine_g",
+        "methionine_cysteine_g", "phenylalanine_tyrosine_g",
+        "threonine_g", "tryptophan_g", "valine_g",
+    ],
+}
+
+# What a nutrient's `ul` is compared with, when not the whole daily average.
+UL_APPLIES_TO: frozenset[str] = frozenset({"supplements", "retinol"})
 
 
 class LowConfidenceMatch(TypedDict):

@@ -3,9 +3,7 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
-from omni_pilot_cloud import INBOX_PREFIXES
-
-BUCKET_NAME = "omni-pilot-data"
+from omni_pilot_cloud import BUCKET_NAME, INBOX_PREFIXES
 
 # What the app reads and writes (src/omni_pilot/sync.py). Everything else belongs to the cloud backend.
 APP_FILES = ("food_db.json", "food_mappings.yaml", "custom_foods.yaml", "exports/*")

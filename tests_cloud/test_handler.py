@@ -11,6 +11,7 @@ from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.handler import handler, run
 from omni_pilot_cloud.ingest_check import Topic
 from tests_cloud.helpers import (
+    VALID_CONFIG,
     FakeSns,
     archive,
     export_file,
@@ -19,6 +20,7 @@ from tests_cloud.helpers import (
     quick_day,
     s3_event,
     simple_document,
+    store_config,
     store_exports,
     upload,
     watch_file,
@@ -283,9 +285,39 @@ def test_a_broken_alias_file_is_logged_without_its_names(store, capsys):
     assert "secret-value" not in (output.out + output.err + str(raised.value)).casefold()
 
 
-def test_a_similar_key_is_ignored(store, log):
-    store.put("exercise_aliases.yaml.bak", b"SECRET-VALUE: [a]")
-    assert run(s3_event(("exercise_aliases.yaml.bak", None)), store) == {"processed": 0}
+@pytest.mark.parametrize("key", ["supplements.yaml", "reference_ranges.yaml"])
+def test_a_config_file_is_indexed(store, log, key):
+    run({"command": "rebuild"}, store)
+    store.put(key, VALID_CONFIG[key])
+    log()
+    assert run(s3_event((key, None)), store) == {"processed": 1}
+    assert [without_duration(line) for line in log()] == [{"job": "index", "outcome": "indexed", "key": key}]
+
+
+@pytest.mark.parametrize(("key", "body", "reason"), [
+    ("supplements.yaml", b"iron_mg: 7777\nSECRET-VALUE: 1", "line 2: unknown nutrient"),
+    ("supplements.yaml", b"iron_mg: SECRET-VALUE: 7777", "line 1: not valid YAML"),
+    ("reference_ranges.yaml", b"SECRET-VALUE: 7777", "line 1: unknown entry"),
+])
+def test_a_broken_config_file_is_logged_without_what_is_in_it(store, capsys, key, body, reason):
+    run({"command": "rebuild"}, store)
+    store.put(key, body)
+    capsys.readouterr()
+    with pytest.raises(IngestError) as raised:
+        run(s3_event((key, None)), store)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    [line] = capsys.readouterr().out.splitlines()
+    assert {"job": "index", "outcome": "failed", "key": key, "error": reason}.items() <= json.loads(line).items()
+    assert run({"command": "rebuild"}, store)["failed"] == {key: reason}
+    output = capsys.readouterr()
+    for private in ("SECRET-VALUE", "7777"):
+        assert private not in line + output.out + output.err + "".join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.parametrize("name", ["exercise_aliases.yaml", "supplements.yaml", "reference_ranges.yaml"])
+def test_a_similar_key_is_ignored(store, log, name):
+    store.put(f"{name}.bak", b"SECRET-VALUE: [a]")
+    assert run(s3_event((f"{name}.bak", None)), store) == {"processed": 0}
     assert store.head("index/health.sqlite") is None
     [line] = log()
     assert (line["job"], line["outcome"], len(line["key_hash"])) == ("index", "ignored", 8)
@@ -337,6 +369,7 @@ def _two_months() -> bytes:
 
 
 def test_the_check(store, log):
+    store_config(store)
     store_exports(store, _two_months())
     run({"command": "rebuild"}, store)
     log()
@@ -352,6 +385,7 @@ def test_the_check(store, log):
 
 def test_the_last_line_of_a_check_says_that_it_finished(store, log):
     """The alarm counts these lines."""
+    store_config(store)
     archive(store, GOOD, BAD)
     run(CHECK, store, Topic(FakeSns(), "arn"), NOW)
     lines = log()
@@ -380,6 +414,8 @@ def test_a_check_logs_and_emails_nothing_from_a_file(store, capsys, error):
     store.put("archive/workouts/2026-01-05_0700_running_7.77km.json", b"SECRET-VALUE")
     store_exports(store, _secret_export())
     store.put("exercise_aliases.yaml", b"SECRET-VALUE: [SECRET-VALUE]")
+    store.put("supplements.yaml", b"SECRET-VALUE: 7777")
+    store.put("reference_ranges.yaml", b"SECRET-VALUE")
     sns = FakeSns()
     sns.error = error
     raised = None

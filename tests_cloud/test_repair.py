@@ -5,9 +5,10 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import indexer
+from omni_pilot_cloud import CONFIG_KEYS, indexer
 from omni_pilot_cloud.repair import FailedFile, repair
 from tests_cloud.helpers import (
+    VALID_CONFIG,
     archive,
     deliver,
     export_file,
@@ -18,6 +19,7 @@ from tests_cloud.helpers import (
     refuse_puts,
     s3_error,
     simple_document,
+    store_config,
     store_exports,
     upload,
     uploaded,
@@ -164,6 +166,49 @@ def test_a_deleted_alias_file_takes_effect(store):
     store._client.delete_object(Bucket="omni-pilot-data", Key="exercise_aliases.yaml")
     assert repair(store, TODAY).count == 0
     assert index_rows(store)["exercise_aliases"] == []
+
+
+def states(store) -> dict[str, str]:
+    return {row["source_key"]: row["state"] for row in index_rows(store)["config_files"]}
+
+
+def test_config_files_cause_no_rebuild_every_morning(store, rebuilds, capsys):
+    store_config(store)
+    for name in CONFIG_KEYS:
+        store.put(f"{name}.bak", b"broken: [")
+    assert repair(store, TODAY).count == 2
+    before = (len(rebuilds), versions(store, INDEX))
+    capsys.readouterr()
+    for _ in range(2):
+        assert repair(store, TODAY).count == 0
+    assert capsys.readouterr().out == ""  # nothing was tried, not even the similar names
+    assert (len(rebuilds), versions(store, INDEX)) == before
+
+    store.put("supplements.yaml", b"SECRET-VALUE: 1")
+    failed = [("supplements.yaml", "line 1: unknown nutrient")]
+    found = repair(store, TODAY)
+    assert (found.count, [(one.key, one.reason) for one in found.not_indexed]) == (0, failed)
+    assert states(store) == {"supplements.yaml": "invalid", "reference_ranges.yaml": "ok"}
+    before = (len(rebuilds), versions(store, INDEX))
+    for _ in range(2):
+        found = repair(store, TODAY)
+        assert (found.count, [(one.key, one.reason) for one in found.not_indexed]) == (0, failed)
+    assert (len(rebuilds), versions(store, INDEX)) == before
+
+
+@pytest.mark.parametrize("body", [VALID_CONFIG["supplements.yaml"], b"SECRET-VALUE: 1"])
+def test_a_deleted_config_file_takes_effect(store, rebuilds, body):
+    """Also one that was broken, although the index never held it."""
+    store_config(store)
+    store.put("supplements.yaml", body)
+    repair(store, TODAY)
+    before = len(rebuilds)
+    store._client.delete_object(Bucket="omni-pilot-data", Key="supplements.yaml")
+    for _ in range(2):
+        found = repair(store, TODAY)
+        assert (found.count, found.not_indexed) == (0, [])
+        assert states(store) == {"supplements.yaml": "missing", "reference_ranges.yaml": "ok"}
+        assert len(rebuilds) == before + 1
 
 
 @pytest.mark.parametrize(("missing", "expected"), [(20, 0), (21, 1)])

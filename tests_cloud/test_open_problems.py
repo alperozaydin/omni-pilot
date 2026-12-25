@@ -17,6 +17,8 @@ STATUS = Status(datetime(2026, 1, 12, 7, 0, 1, tzinfo=UTC), (PROBLEM, ONCE))
 
 def test_a_status_is_read_as_it_was_written():
     assert read_status(write_status(STATUS)) == STATUS
+    micronutrients = replace(STATUS, problems=(replace(PROBLEM, affects=(Affected("micronutrients"),)),))
+    assert read_status(write_status(micronutrients)) == micronutrients
     assert read_status(write_status(replace(STATUS, problems=()))) == replace(STATUS, problems=())
 
 

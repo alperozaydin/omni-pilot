@@ -1,4 +1,4 @@
-"""Raw Archive to Health Index: one file at a time, or all of them again.
+"""Raw Archive and the user's own files to Health Index: one file at a time, or all of them again.
 
 The index is one object in S3. It is read, changed in a temporary folder and written back only
 if nothing else has written it since. Otherwise the job starts again from the new index.
@@ -13,9 +13,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
-from omni_pilot_cloud import ALIASES_KEY, ARCHIVE_PREFIX, EXPORTS_PREFIX, INDEX_KEY, export_index, health_index
+from omni_pilot_cloud import (
+    ALIASES_KEY,
+    ARCHIVE_PREFIX,
+    CONFIG_KEYS,
+    EXPORTS_PREFIX,
+    INDEX_KEY,
+    USER_FILES,
+    export_index,
+    health_index,
+)
 from omni_pilot_cloud.aliases import read_aliases, replace_aliases
 from omni_pilot_cloud.archiver import MAX_ATTEMPTS
+from omni_pilot_cloud.config_files import read_config, refuse_config, replace_config
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
 from omni_pilot_cloud.export_file import Export, read_export_file
 from omni_pilot_cloud.store import Store, StoredObject
@@ -40,8 +50,8 @@ def index_file(store: Store, archive_key: str) -> Indexed:
     """Bring one archived file into the index. Without a usable index, build it from all files.
 
     When a Watch Workout can't be indexed, rows of an older export of it are removed before the error is
-    raised: the index answers only from what is archived now, as after a rebuild. The same goes for the alias file.
-    A MacroFactor export can't be taken out of the merged tables, so one that comes back with other content
+    raised: the index answers only from what is archived now, as after a rebuild. The same goes for the user's own
+    files. A MacroFactor export can't be taken out of the merged tables, so one that comes back with other content
     rebuilds the index.
     """
 
@@ -59,7 +69,7 @@ def index_file(store: Store, archive_key: str) -> Indexed:
                 try:
                     return True, _add(connection, archive_key, archived)
                 except (FieldError, UnreadableFile) as error:
-                    return _remove(connection, archive_key), error
+                    return _remove(connection, archive_key, str(error)), error
         return True, Indexed("rebuilt", _build(store, path))
 
     answer = _update(store, change)
@@ -69,7 +79,7 @@ def index_file(store: Store, archive_key: str) -> Indexed:
 
 
 def rebuild(store: Store) -> RebuildResult:
-    """Build the index again from every archived file. The old index stays until the new one is complete."""
+    """Build the index again from every file. The old index stays until the new one is complete."""
     return _update(store, lambda stored, path: (True, _build(store, path)))
 
 
@@ -113,8 +123,10 @@ def _open(stored: StoredObject | None, path: Path) -> sqlite3.Connection | None:
     return health_index.open_current(path)
 
 
-def _remove(connection: sqlite3.Connection, archive_key: str) -> bool:
-    """Take out what an older version of the file left. Returns whether there was one."""
+def _remove(connection: sqlite3.Connection, archive_key: str, reason: str) -> bool:
+    """Take out what an older version of the file left. Returns whether the index changed."""
+    if archive_key in CONFIG_KEYS:
+        return refuse_config(connection, archive_key, reason)
     removed = health_index.remove_file(connection, archive_key)
     if archive_key == ALIASES_KEY:
         replace_aliases(connection, {}, None)
@@ -128,11 +140,13 @@ def _build(store: Store, path: Path) -> RebuildResult:
     def add(connection: sqlite3.Connection, archive_key: str) -> bool:
         archived = store.get(archive_key)
         if archived is None:
-            return False  # deleted since the listing, or there is no alias file
+            return False  # deleted since the listing, or a file the user hasn't uploaded
         try:
             _add(connection, archive_key, archived)
         except (FieldError, UnreadableFile) as error:
             failed[archive_key] = str(error)
+            if archive_key in CONFIG_KEYS:
+                refuse_config(connection, archive_key, str(error))
             return False
         return True
 
@@ -141,13 +155,17 @@ def _build(store: Store, path: Path) -> RebuildResult:
             for archive_key in store.list_keys(prefix):
                 if not archive_key.endswith("/"):  # a folder made in the console
                     added[prefix] += add(connection, archive_key)
-        add(connection, ALIASES_KEY)
+        for archive_key in USER_FILES:
+            add(connection, archive_key)
     return RebuildResult(workouts=added[ARCHIVE_PREFIX], exports=added[EXPORTS_PREFIX], failed=failed)
 
 
 def _add(connection: sqlite3.Connection, archive_key: str, archived: StoredObject) -> Indexed:
     if archive_key == ALIASES_KEY:
         replace_aliases(connection, read_aliases(archived.body), archived.etag)
+        return Indexed("indexed")
+    if archive_key in CONFIG_KEYS:
+        replace_config(connection, archive_key, read_config(archive_key, archived.body), archived.etag)
         return Indexed("indexed")
     if archive_key.startswith(EXPORTS_PREFIX):
         export = read_export_file(archived.body)

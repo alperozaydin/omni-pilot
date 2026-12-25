@@ -10,12 +10,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from omni_pilot_cloud import (
-    ALIASES_KEY,
     ARCHIVE_PREFIX,
     EXPORT_INBOX_PREFIX,
     EXPORTS_PREFIX,
     INBOX_PREFIXES,
     UNREADABLE_PREFIX,
+    USER_FILES,
 )
 from omni_pilot_cloud.archiver import retry_unreadable
 from omni_pilot_cloud.days import today_in_berlin
@@ -45,7 +45,7 @@ class FailedFile:
 class Repaired:
     count: int  # files that are in the index now and were not before
     not_archived: list[FailedFile]
-    not_indexed: list[FailedFile]  # may have the alias file
+    not_indexed: list[FailedFile]  # may have the user's own files
     unreadable: list[StoredFile]
     index_error: str | None  # why the index couldn't be built
 
@@ -60,7 +60,7 @@ def repair(store: Store, today: date) -> Repaired:
     failed, index_error = _index_missing(store, archived, held)
     now_held = _held(store) or {}
     return Repaired(
-        count=len(now_held.items() - (held or {}).items()),
+        count=sum(etag is not None and (held or {}).get(key) != etag for key, etag in now_held.items()),
         not_archived=not_archived,
         not_indexed=[FailedFile(key, failed[key], file.uploaded_at) for key, file in archived.items()
                      if key in failed and now_held.get(key) != file.etag],
@@ -117,22 +117,27 @@ def _retry_unreadable(store: Store) -> list[StoredFile]:
 
 
 def _archived_files(store: Store) -> list[StoredFile]:
-    """The Raw Archive and the alias file: everything the index has to hold."""
+    """The Raw Archive and the user's own files: everything the index has to hold."""
     files = [*store.list_files(ARCHIVE_PREFIX), *store.list_files(EXPORTS_PREFIX)]
-    aliases = [file for file in store.list_files(ALIASES_KEY) if file.key == ALIASES_KEY]
-    return [file for file in files + aliases if not is_no_file(file.key)]
+    own = [file for name in USER_FILES for file in store.list_files(name) if file.key == name]
+    return [file for file in files + own if not is_no_file(file.key)]
 
 
-def _held(store: Store) -> dict[str, str] | None:
-    """The ETag of every file the index holds. None without a usable index."""
+def _held(store: Store) -> dict[str, str | None] | None:
+    """The ETag of every file the index holds. None without a usable index.
+
+    A broken config file is there without an ETag: the index doesn't hold it, but has to notice when it is deleted.
+    """
     with reading(store) as connection:
         if connection is None:
             return None
-        return dict(connection.execute("SELECT source_key, etag FROM indexed_sources"))
+        return dict(connection.execute(
+            "SELECT source_key, etag FROM indexed_sources UNION ALL "
+            "SELECT source_key, NULL FROM config_files WHERE state = 'invalid'"))
 
 
 def _index_missing(
-    store: Store, archived: dict[str, StoredFile], held: dict[str, str] | None
+    store: Store, archived: dict[str, StoredFile], held: dict[str, str | None] | None
 ) -> tuple[dict[str, str], str | None]:
     """Returns the reasons by key, and why the index couldn't be built."""
     failed: dict[str, str] = {}
