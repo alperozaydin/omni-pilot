@@ -17,6 +17,9 @@ from omni_pilot_cloud import REGION  # noqa: E402
 # away, or the alarm goes off before the first morning.
 CHECK_SWITCHED_ON = True
 
+# The tool get_micronutrients of the MCP server.
+MICRONUTRIENTS_SWITCHED_ON = False
+
 try:
     values = load_deploy_values(INFRA / "deploy.env")
 except DeployValueError as error:
@@ -42,6 +45,7 @@ OmniPilotServerStack(
     hostname=values.mcp_hostname,
     parent_domain=values.parent_domain,
     hosted_zone_id=values.hosted_zone_id,
+    micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON,
     env=env,
 )
 app.synth()

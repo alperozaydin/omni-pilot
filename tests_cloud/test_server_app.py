@@ -15,7 +15,7 @@ import pytest
 from mcp.server import MCPServer
 from mcp.types import METHOD_NOT_FOUND
 
-from omni_pilot_cloud import INDEX_KEY, TOKEN_PATH
+from omni_pilot_cloud import INDEX_KEY, MICRONUTRIENTS_SETTING, TOKEN_PATH
 from omni_pilot_cloud.server import get_workout as get_workout_module
 from omni_pilot_cloud.server import tools
 from omni_pilot_cloud.server.app import _token, start
@@ -25,6 +25,7 @@ from tests_cloud.helpers import (
     call,
     export_file,
     food,
+    food_files,
     gateway_event,
     index_file_of,
     lift,
@@ -56,8 +57,9 @@ def add_token(ssm, name, token):
     ssm.put_parameter(Name=f"{TOKEN_PATH}/{name}", Value=fingerprint(token), Type="SecureString")
 
 
-def start_server(store, ssm, folder):
-    return start(store, Tokens(ssm), HOST, folder=folder, now=lambda: datetime(2026, 1, 6, 23, 30, tzinfo=UTC))
+def start_server(store, ssm, folder, **options):
+    return start(store, Tokens(ssm), HOST, folder=folder, now=lambda: datetime(2026, 1, 6, 23, 30, tzinfo=UTC),
+                 **options)
 
 
 @pytest.fixture
@@ -66,6 +68,15 @@ def app(store, ssm, tmp_path, keep_running):
     add_token(ssm, "claude", "GOOD")
     store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), *sample_past(3)))
     return keep_running(start_server(store, ssm, tmp_path / "server"))
+
+
+@pytest.fixture
+def switched_on(app, store, ssm, tmp_path, keep_running):
+    """The same server with get_micronutrients, and a day of food in the index."""
+    export = export_file(foods=[food("2026-01-05", "PRIVATE-FOOD", grams=100), food("2026-01-05", "PRIVATE-CAKE")])
+    files = food_files({"PRIVATE-FOOD": {"nutrients": {"vitamin_c_mg": 55}}})
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), *sample_past(3), export, food=files))
+    return keep_running(start_server(store, ssm, tmp_path / "switched-on", micronutrients=True))
 
 
 @pytest.fixture
@@ -230,6 +241,75 @@ def test_lists_nine_read_only_tools(app, version):
         assert "outputSchema" not in tool
         for parameter in tool["inputSchema"]["properties"]:
             assert parameter in tool["description"]
+
+
+def tools_of(app, version="2025-11-25") -> dict[str, dict]:
+    return {tool["name"]: tool for tool in json.loads(send(app, version=version)["body"])["result"]["tools"]}
+
+
+def instructions_of(app) -> str:
+    params = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
+    answer = send(app, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params})
+    return json.loads(answer["body"])["result"]["instructions"]
+
+
+def test_the_switch_adds_one_tool_and_changes_no_other(app, switched_on, version):
+    before, after = tools_of(app, version), tools_of(switched_on, version)
+    assert "get_micronutrients" not in before
+    added = after.pop("get_micronutrients")
+    assert (len(before), after) == (9, before)
+    assert added["inputSchema"]["properties"] == {} and "outputSchema" not in added
+    assert added["annotations"] == before["get_nutrition"]["annotations"]
+    description = " ".join(added["description"].split())
+    for part in ("show every row", "Do I get enough", '"today"', "shows no deficiency", "supplements", "No parameters"):
+        assert part in description
+
+
+def test_the_instructions_change_only_with_the_switch(app, switched_on):
+    before, after = instructions_of(app), instructions_of(switched_on)
+    assert before == tools.INSTRUCTIONS
+    assert "micronutrients" not in before and "vitamins" not in before
+    changed = [(old, new) for old, new in zip(before.splitlines(), after.splitlines(), strict=True) if old != new]
+    [(_, first), (verdict, exception)] = changed
+    assert after.splitlines()[0] == first
+    for part in ("vitamins", "minerals", "omega-3 fats", "fiber", "amino acids", "Read-only."):
+        assert part in first
+    assert verdict == "Answers hold figures without a verdict on them."
+    assert exception == (
+        "Answers hold figures without a verdict on them. Only get_micronutrients compares them with the user's own "
+        'targets and limits. Its status is about intake: "below target" shows no deficiency.')
+
+
+def test_get_micronutrients_answers_only_when_switched_on(app, switched_on, version):
+    assert ask(app, "get_micronutrients", {}, version) == (True, "Unknown tool.")
+    is_error, text = ask(switched_on, "get_micronutrients", {}, version)
+    assert not is_error  # up to today, which has begun in Berlin
+    assert text.startswith("35 nutrients from food and supplements, per day, up to Wed 7 Jan 2026.\n")
+    assert "PRIVATE-CAKE (not translated)" in text
+
+
+def test_a_tool_without_parameters_says_so(switched_on, version):
+    assert ask(switched_on, "get_micronutrients", {"x": 1}, version) == (
+        True, "get_micronutrients has no parameter 'x'. It has none.")
+    assert not ask(switched_on, "get_micronutrients", {"x": ""}, version)[0]
+
+
+def test_get_micronutrients_logs_no_food(switched_on, log_of_everything, version):
+    assert not ask(switched_on, "get_micronutrients", {}, version)[0]
+    assert ask(switched_on, "get_micronutrients", {"PRIVATE": "PRIVATE"}, version)[0]
+    answered, refused = log_of_everything()  # which looks for PRIVATE
+    assert (answered["tool"], answered["outcome"]) == ("get_micronutrients", "answered")
+    assert (refused["tool"], refused["outcome"]) == ("get_micronutrients", "error")
+
+
+def test_get_micronutrients_without_figures_or_a_current_index(switched_on, store, tmp_path, log, version):
+    store.put(INDEX_KEY, index_file_of(tmp_path, sample_run()))
+    is_error, text = ask(switched_on, "get_micronutrients", {}, version)
+    assert is_error and text.startswith("There is no nutrition data in the Health Index yet.\nData has arrived up to: ")
+    store.put(INDEX_KEY, b"made for other tables")
+    is_error, text = ask(switched_on, "get_micronutrients", {}, version)
+    assert is_error and "make rebuild-index" in text
+    assert [line["reason"] for line in log()] == ["no_data", "outdated"]
 
 
 def test_says_that_start_minute_is_the_start_of_a_step(app):
@@ -568,6 +648,18 @@ def test_starting_leaves_the_log_setup_alone(store, ssm, tmp_path, keep_running,
     monkeypatch.setattr(logging.getLogger(), "handlers", [])  # with a handler there, the SDK would change nothing
     keep_running(start_server(store, ssm, tmp_path))
     assert logging.getLogger().handlers == []
+
+
+@pytest.mark.parametrize(("value", "switched_on"), [("on", True), ("off", False), ("ON", False), (None, False)])
+def test_the_switch_comes_from_the_environment(monkeypatch, store, ssm, keep_running, value, switched_on):
+    monkeypatch.setenv("BUCKET", "omni-pilot-data")
+    monkeypatch.setenv("MCP_HOSTNAME", HOST)
+    monkeypatch.delenv(MICRONUTRIENTS_SETTING, raising=False)
+    if value is not None:
+        monkeypatch.setenv(MICRONUTRIENTS_SETTING, value)
+    add_token(ssm, "claude", "GOOD")
+    handler = keep_running(runpy.run_module("omni_pilot_cloud.server.handler")["handler"])
+    assert ("get_micronutrients" in tools_of(handler)) is switched_on
 
 
 def test_the_entry_starts_from_the_environment(monkeypatch, store, keep_running):

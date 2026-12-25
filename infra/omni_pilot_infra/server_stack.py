@@ -12,7 +12,7 @@ from aws_cdk import aws_route53_targets as targets
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, INDEX_KEY, SERVER_FUNCTION_NAME, TOKEN_PATH
+from omni_pilot_cloud import ARCHIVE_PREFIX, INDEX_KEY, MICRONUTRIENTS_SETTING, SERVER_FUNCTION_NAME, TOKEN_PATH
 
 READABLE = (INDEX_KEY.split("/")[0] + "/*", ARCHIVE_PREFIX + "*")  # index/*, archive/workouts/*
 
@@ -42,6 +42,7 @@ class OmniPilotServerStack(Stack):
         hostname: str,
         parent_domain: str,
         hosted_zone_id: str,
+        micronutrients_switched_on: bool,
         **kwargs,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -65,7 +66,11 @@ class OmniPilotServerStack(Stack):
             timeout=Duration.seconds(30),
             memory_size=512,
             reserved_concurrent_executions=10,
-            environment={"BUCKET": bucket_name, "MCP_HOSTNAME": hostname},
+            environment={
+                "BUCKET": bucket_name,
+                "MCP_HOSTNAME": hostname,
+                MICRONUTRIENTS_SETTING: "on" if micronutrients_switched_on else "off",
+            },
             log_group=log_group,
         )
 

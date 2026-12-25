@@ -1,0 +1,171 @@
+"""The tool get_micronutrients: every nutrient against the user's target and limit, and what the figures lack.
+
+The figures and the statuses are the analysis's own (`micronutrients.py`). Here they only become text.
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from datetime import date, timedelta
+from math import floor
+
+from omni_pilot.analyzer import NutrientResult, determine_status
+from omni_pilot_cloud import SUPPLEMENTS_KEY
+from omni_pilot_cloud.days import day, day_ranges
+from omni_pilot_cloud.micronutrients import (
+    STATUS_WORDS,
+    Micronutrients,
+    NoFigures,
+    Nutrient,
+    Period,
+    analyze_periods,
+)
+from omni_pilot_cloud.server.answer import Notes, ReadableError, Section, Table, write
+from omni_pilot_cloud.server.data_age import DataAge, data_age
+from omni_pilot_cloud.server.formats import load, one_line, whole
+
+_NO_DATA = "no data"
+_ORDER = (*(STATUS_WORDS[status] for status in ("high", "deficient", "low", "ok")), _NO_DATA)
+_COLUMNS = ("Nutrient", "Per day", "Target", "Share", "Status", "Period", "Supplement")
+_MOST_SOURCES = 3  # of a figure above its limit
+_MOST_NAMED = 30  # foods per period that weren't counted
+_UNCOUNTED = (("lookup_failed", "lookup failed"), ("untranslated", "not translated"), ("not_in_usda", "not in USDA"))
+_AT_LEAST = ('"At least" means that USDA has no value for some of the foods eaten, so the true amount can only be '
+             "higher.")
+_NOTES = Notes(
+    sections=lambda names: f"The notes on the averages of {', '.join(names)} don't fit in this answer.",
+    rows=lambda count: f"{count} more nutrients don't fit in this answer.",  # never needed: all texts in it are short
+)
+
+
+def get_micronutrients(connection: sqlite3.Connection, today: date) -> str:
+    """`today` is the Berlin day of the call."""
+    try:
+        found = analyze_periods(connection, today)
+    except NoFigures as error:
+        raise ReadableError(str(error), age=_age(connection, error.first, today), reason=error.reason) from None
+    searched = found.periods[-1].days.searched  # the longest period
+    age = _age(connection, today - timedelta(days=searched - 1), today)
+    return write([_overview(found, today), *map(_period, found.periods)], age, _NOTES)
+
+
+def _age(connection: sqlite3.Connection, first: date | None, today: date) -> DataAge:
+    return data_age(connection, ("nutrition", "micronutrients"), first and first.isoformat(), today.isoformat())
+
+
+def _overview(found: Micronutrients, today: date) -> Section:
+    nutrients = sorted(found.nutrients, key=_place)  # keeps the order of the ranges for equal ones
+    supplements = found.config_states[SUPPLEMENTS_KEY]
+    title = (f"{len(nutrients)} nutrients from food{' and supplements' if supplements == 'ok' else ''}, per day, "
+             f"up to {day(today.isoformat())}.\nEach is averaged over its own number of fully logged days.")
+    without = "" if any(one.supplement is not None for one in nutrients) else None  # None in all: no column
+    table = Table(_COLUMNS, [_row(one, without) for one in nutrients], title, frozenset({"Supplement"}))
+
+    notes = [_limit(one.name, one.figures) for one in nutrients if one.figures and one.figures["status"] == "high"]
+    if any(one.figures and one.figures["is_floor"] for one in nutrients):
+        notes.append(_AT_LEAST)
+    if supplements != "ok":
+        what = "is missing in S3" if supplements == "missing" else "can't be used"
+        notes.append(f"{SUPPLEMENTS_KEY} {what}, so supplements aren't counted.")
+    return Section("nutrients", [table, "\n".join(notes)] if notes else [table])
+
+
+def _place(one: Nutrient) -> tuple[int, bool, int]:
+    share = _share(one)
+    return _ORDER.index(_status(one)), share is None, share or 0
+
+
+def _row(one: Nutrient, without_supplement: str | None) -> tuple[str | None, ...]:
+    share = _share(one)
+    amount = None
+    if one.figures is not None:
+        amount = f"{'at least ' if one.figures['is_floor'] else ''}{_amount(_eaten(one.figures))} {one.unit}"
+    supplement = without_supplement if one.supplement is None else f"{_amount(one.supplement)} {one.unit}"
+    counted, wanted = len(one.period.days.counted), one.period.days.wanted
+    return (one_line(one.name), amount, f"{load(one.target)} {one.unit}", None if share is None else f"{share}%",
+            _status(one), _days(wanted) if counted == wanted else f"{counted} of {_days(wanted)}", supplement)
+
+
+def _status(one: Nutrient) -> str:
+    return _NO_DATA if one.figures is None else STATUS_WORDS[one.figures["status"]]
+
+
+def _share(one: Nutrient) -> int | None:
+    """In percent of the target, from the amount as shown and rounded down: 99.6% isn't "100%, below target"."""
+    if one.figures is None or not one.target:
+        return None
+    return floor(100 * _eaten(one.figures) / one.target + 1e-9)
+
+
+def _eaten(figures: NutrientResult) -> float:
+    """The daily average as it was judged against the target, and against a limit that covers all of it."""
+    limit = figures["ul"] if figures["ul_applies_to"] is None else None
+    return _as_judged(figures["daily_avg"],
+                      lambda value: determine_status(value, figures["target"], limit) == figures["status"])
+
+
+def _as_judged(value: float, agrees: Callable[[float], bool]) -> float:
+    """The figure with one decimal that the analysis judged. It gives the figure with two, and rounding that again can
+    end on the other side of a target or a limit: 109.9499 was judged as 109.9, but 109.95 would read 110.
+
+    `agrees` says whether a figure fits the status. None does when the status is about another figure.
+    """
+    nearest = round(value, 1)
+    return next(filter(agrees, (nearest, round(value - 0.004, 1), round(value + 0.004, 1))), nearest)
+
+
+def _amount(value: float) -> str:
+    """With one decimal, and none when it is zero."""
+    return f"{round(value, 1):.1f}".removesuffix(".0")
+
+
+def _limit(name: str, figures: NutrientResult) -> str:
+    """The line for a nutrient above its limit."""
+    limit, unit = figures["ul"], figures["unit"]
+    amount = f"{one_line(name)}: {_amount(_as_judged(figures['ul_figure'], lambda value: value > limit))} {unit}"
+    above = f"is above the limit of {load(limit)} {unit}"
+    if figures["ul_applies_to"] == "supplements":
+        return f"{amount} a day from supplements {above}, which covers only supplements."
+    sources = ", ".join(f"{one_line(source['name'])} {whole(100 * source['amount'] / figures['ul_figure'])}%"
+                        for source in figures["high_sources"][:_MOST_SOURCES])
+    most = f" Most from: {sources}." if sources else ""
+    if figures["ul_applies_to"] == "retinol":
+        return f"{amount} of retinol a day {above}, which covers only retinol.{most}"
+    return f"{amount} a day {above}.{most}"
+
+
+def _period(period: Period) -> Section:
+    """Which days an average is made of, and which foods are missing from it."""
+    days = period.days
+    name, counted = _days(days.wanted), len(days.counted)
+    if counted:
+        first, last = days.counted[0], days.counted[-1]
+        span = day(first.isoformat()) + ("" if first == last else f" to {day(last.isoformat())}")
+    if counted == days.wanted:
+        lines = [f"{name}: {span}."]
+    elif counted:
+        lines = [f"{name}: only {counted} fully logged day{'' if counted == 1 else 's'} in the last "
+                 f"{_days(days.searched)}: {span}."]
+    else:
+        lines = [f"{name}: no fully logged day in the last {_days(days.searched)}."]
+    if days.left_out:
+        reasons = ", ".join(f"{day_ranges(list(left_out))} ({reason})" for reason, left_out in days.left_out.items())
+        lines.append(f"Left out: {reasons}.")
+    lines += _not_counted(period)
+    return Section(name, ["\n".join(lines)])
+
+
+def _not_counted(period: Period) -> list[str]:
+    if period.result is None:
+        return []
+    coverage = period.result["coverage"]
+    foods = [f"{one_line(food)} ({reason})" for kind, reason in _UNCOUNTED for food in coverage[f"{kind}_foods"]]
+    if not foods:
+        return []
+    more = f" and {len(foods) - _MOST_NAMED} more" if len(foods) > _MOST_NAMED else ""
+    share = sum(coverage[f"{kind}_weight_pct"] for kind, _ in _UNCOUNTED)
+    return [f"Not counted: {', '.join(foods[:_MOST_NAMED])}{more}, {_amount(share)}% of the food by weight."]
+
+
+def _days(count: int) -> str:
+    return "1 day" if count == 1 else f"{count} days"

@@ -16,7 +16,7 @@ from omni_pilot.macrofactor import FOOD_LOG_SHEET, QUICK_EXPORT_SHEET
 from omni_pilot_cloud import ALIASES_KEY, EXPORT_INBOX_PREFIX, EXPORTS_PREFIX, IN_PLACE, RANGES_KEY, SUPPLEMENTS_KEY
 from omni_pilot_cloud.days import day, day_ranges, ranges, today_in_berlin
 from omni_pilot_cloud.jobs import safe_name
-from omni_pilot_cloud.open_problems import Affected, Data, Problem
+from omni_pilot_cloud.open_problems import Affected, Data, Problem, config_problem_id
 from omni_pilot_cloud.repair import FailedFile, Repaired
 from omni_pilot_cloud.workout_links import STRENGTH_TYPES, why_missing
 
@@ -90,7 +90,7 @@ def _config_files(connection: sqlite3.Connection, repaired: Repaired) -> Iterabl
         else:
             continue
         yield Problem(
-            f"config_file:{key}", "config_file", True, text,
+            config_problem_id(key), "config_file", True, text,
             f"Run `make edit-config NAME={key.removesuffix('.yaml')}` in the omni-pilot repo.",
             f"{what}, so {without}", (Affected("micronutrients"),))
 

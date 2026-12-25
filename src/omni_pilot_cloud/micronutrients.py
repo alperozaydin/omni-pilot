@@ -60,9 +60,10 @@ WHERE date BETWEEN ? AND ?
 class NoFigures(Exception):
     """There is nothing to show. The text is for the user and may name dates."""
 
-    def __init__(self, text: str, reason: str) -> None:
+    def __init__(self, text: str, reason: str, first: date | None = None) -> None:
         super().__init__(text)
         self.reason = reason  # a fixed word for the log
+        self.first = first  # the first day looked at, None when no day was
 
 
 @dataclass(frozen=True)
@@ -139,7 +140,7 @@ def analyze_periods(connection: sqlite3.Connection, today: date) -> Micronutrien
     if not chosen[-1].counted:  # the longest one has all days of the others
         left_out = ", ".join(f"{day_ranges(list(days))} ({reason})" for reason, days in chosen[-1].left_out.items())
         raise NoFigures(f"No day from {day(stretch[0])} to {day(stretch[1])} has foods that can be counted, "
-                        f"so there are no figures. Left out: {left_out}.", "no_days")
+                        f"so there are no figures. Left out: {left_out}.", "no_days", begin)
 
     supplements = json.loads(configs[SUPPLEMENTS_KEY]["content_json"] or "{}")  # only a valid file has content
     entries = _entries(connection, *stretch)

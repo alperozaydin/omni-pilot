@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Literal, get_args
 
-# recordings: that a session has a Watch Workout. micronutrients: no tool asks about them yet.
+# recordings: that a session has a Watch Workout.
 Data = Literal["workouts", "nutrition", "strength", "recordings", "micronutrients"]
 
 
@@ -46,6 +46,11 @@ class Problem:
 class Status:
     checked_at: datetime
     problems: tuple[Problem, ...]
+
+
+def config_problem_id(key: str) -> str:
+    """The ID of whatever is wrong with this config file."""
+    return f"config_file:{key}"
 
 
 def write_status(status: Status) -> bytes:

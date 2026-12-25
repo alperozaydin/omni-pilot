@@ -8,6 +8,7 @@ BUCKET_NAME = "omni-pilot-data"
 FUNCTION_NAME = "omni-pilot-ingest"
 SERVER_FUNCTION_NAME = "omni-pilot-server"
 TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
+MICRONUTRIENTS_SETTING = "MICRONUTRIENTS"  # environment variable of the server: `on` offers get_micronutrients
 
 EXPORT_INBOX_PREFIX = "macrofactor/"
 INBOX_PREFIXES = ("workouts/", "manual/", EXPORT_INBOX_PREFIX)  # the Upload Inbox

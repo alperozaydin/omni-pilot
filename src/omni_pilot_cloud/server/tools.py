@@ -24,6 +24,7 @@ from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.get_exercise_history import get_exercise_history as history_answer
 from omni_pilot_cloud.server.get_fitness_trend import TrendMetric
 from omni_pilot_cloud.server.get_fitness_trend import get_fitness_trend as trend_answer
+from omni_pilot_cloud.server.get_micronutrients import get_micronutrients as micronutrients_answer
 from omni_pilot_cloud.server.get_nutrition import get_nutrition as nutrition_answer
 from omni_pilot_cloud.server.get_strength_progress import get_strength_progress as progress_answer
 from omni_pilot_cloud.server.get_training_summary import get_training_summary as summary_answer
@@ -62,6 +63,15 @@ in one sentence, and still answer the question.
 The last line of an answer says up to which day workouts, nutrition and strength sessions have arrived. Mention it \
 only when it matters: the data ends before the period the user asked about, or the user asks about today."""
 
+# With get_micronutrients: what it adds, and the one exception to "without a verdict".
+_WITH_MICRONUTRIENTS = {
+    "steps, meals). Read-only.": "steps, meals), with the vitamins, minerals, omega-3 fats, fiber and amino acids in "
+                                 "the foods. Read-only.",
+    "without a verdict on them.": "without a verdict on them. Only get_micronutrients compares them with the user's "
+                                  'own targets and limits. Its status is about intake: "below target" shows no '
+                                  "deficiency.",
+}
+
 _READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 _LONGEST_NAME = 50  # of an unknown parameter, repeated in the error
 
@@ -95,7 +105,8 @@ class _Server(MCPServer):
         given = {key: value for key, value in arguments.items() if value is not None and value != ""}
         unknown = next((key for key in given if key not in parameters), None)
         if unknown is not None:  # the SDK would ignore it, and answer something nobody asked for
-            return _error(f"{name} has no parameter {unknown[:_LONGEST_NAME]!r}. It has: {', '.join(parameters)}.")
+            there = f"It has: {', '.join(parameters)}." if parameters else "It has none."
+            return _error(f"{name} has no parameter {unknown[:_LONGEST_NAME]!r}. {there}")
         try:
             result = await super().call_tool(name, given, context, **options)
         except Exception as error:  # noqa: BLE001 - see the class
@@ -117,8 +128,14 @@ def _error(text: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
 
 
-def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) -> MCPServer:
-    server = _Server(name="omni-pilot", instructions=INSTRUCTIONS, subscriptions=False, log_level=None)
+def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime],
+                 micronutrients: bool = False) -> MCPServer:
+    """`micronutrients` says whether get_micronutrients is one of the tools. Without it, nothing mentions it."""
+    instructions = INSTRUCTIONS
+    if micronutrients:
+        for text, longer in _WITH_MICRONUTRIENTS.items():
+            instructions = instructions.replace(text, longer)
+    server = _Server(name="omni-pilot", instructions=instructions, subscriptions=False, log_level=None)
 
     @server.offer
     def get_workout(workout_id: str | None = None, date: str | None = None, type: str | None = None) -> str:
@@ -251,5 +268,22 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime]) ->
         group_by: week (default, Monday to Sunday) or month, which without dates shows this month and the 5 before."""
         with index.open() as connection:
             return summary_answer(connection, today_in_berlin(now()), start_date, end_date, group_by)
+
+    if micronutrients:
+        @server.offer
+        def get_micronutrients() -> str:
+            """What the user gets too little or too much of: all vitamins, minerals, omega-3 fats, fiber and amino
+            acids per day, from food and supplements, each compared with the user's own target and limit. It also says
+            what is missing from the figures: days that weren't fully logged and foods that couldn't be counted.
+
+            This is the right call for "What am I low in?" and "Do I get enough …?", also with "today": one day says
+            little, so each nutrient is averaged over its own number of fully logged days up to today.
+
+            When the user asks for the overview, show every row. The status is about intake: "below target" shows no
+            deficiency. Past days count with the supplements the user takes today.
+
+            No parameters."""
+            with index.open() as connection:
+                return micronutrients_answer(connection, today_in_berlin(now()))
 
     return server
