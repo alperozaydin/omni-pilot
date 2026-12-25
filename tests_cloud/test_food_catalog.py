@@ -120,33 +120,76 @@ def test_the_databases_text_beats_the_one_of_the_mappings(tmp_path):
         "Feta": "usda", "Gouda": "skipped", "Brie": "untranslated", "2024": "untranslated"}
 
 
-@pytest.mark.parametrize("damage", [
+# In a match and in an ingredient.
+DAMAGE = [
     {"per_100g": None}, {"per_100g": ["SECRET"]}, {"per_100g": {"iron_mg": "SECRET"}}, {"per_100g": {"iron_mg": True}},
     {"per_100g": {"iron_mg": float("nan")}}, {"per_100g": {"iron_mg": 10**400}},
-    {"usda_macros": None}, {"usda_macros": "SECRET"}, {"usda_macros": {"protein_g": 1}},
-    {"usda_macros": {"protein_g": [], "fat_g": 1, "carbs_g": 1, "fiber_g": 1}}, {"usda_name": {"SECRET": 1}},
+    {"usda_macros": "SECRET"}, {"usda_macros": {"protein_g": [], "fat_g": 1, "carbs_g": 1, "fiber_g": 1}},
+    {"usda_name": {"SECRET": 1}},
+]
+
+
+@pytest.mark.parametrize("damage", [
+    *DAMAGE, {"usda_macros": []}, {"usda_fdc_id": "SECRET"}, {"confidence": ["SECRET"]}, {"macro_distance": "SECRET"},
+    {"macro_distance": 10**400},
 ], ids=str)
-def test_a_damaged_entry_counts_as_if_it_were_not_there(tmp_path, damage):
+def test_a_damaged_match_counts_as_if_it_were_not_there(tmp_path, damage):
     """The other foods aren't touched."""
-    files = food_files({"Feta": {"text": "cheese", **MATCH}, "Gouda": {"text": "cheese", **MATCH}}, SALAD, INGREDIENTS)
-
-    def break_it(whole: dict) -> None:
-        whole["_default"]["1"] |= damage
-        whole["usda_foods"]["1"] |= damage
-
-    connection = connect(tmp_path, logged("Feta", "Gouda", "Test Salad"),
-                         food=changed(files, FOOD_DB_KEY, break_it))
+    files = food_files({"Feta": {"text": "cheese", **MATCH, **damage}, "Gouda": {"text": "cheese", **MATCH}})
+    connection = connect(tmp_path, logged("Feta", "Gouda"), food=files)
     assert {name: row["state"] for name, row in catalog(connection).items()} == {
-        "Feta": "lookup_failed", "Gouda": "usda", "Test Salad": "lookup_failed"}
+        "Feta": "lookup_failed", "Gouda": "usda"}
     assert files_state(connection)[FOOD_DB_KEY] == ("ok", None)
 
 
-@pytest.mark.parametrize("damage", [
-    {"usda_fdc_id": "SECRET"}, {"confidence": ["SECRET"]}, {"macro_distance": "SECRET"}, {"macro_distance": 10**400}],
-    ids=str)
-def test_a_match_with_another_damaged_field_counts_as_none_too(tmp_path, damage):
-    files = food_files({"Feta": {"text": "cheese", **MATCH, **damage}})
-    assert catalog(connect(tmp_path, logged("Feta"), food=files))["Feta"]["state"] == "lookup_failed"
+@pytest.mark.parametrize("damage", [*DAMAGE, {"usda_macros": None}, {"usda_macros": {"protein_g": 1}}], ids=str)
+def test_a_damaged_ingredient_counts_as_if_it_were_not_there(tmp_path, damage):
+    """Also one without all four macros, which a recipe can't do without."""
+    files = food_files({"Gouda": {"text": "cheese", **MATCH}}, SALAD, INGREDIENTS)
+    connection = connect(tmp_path, logged("Gouda", "Test Salad"),
+                         food=changed(files, FOOD_DB_KEY, lambda whole: whole["usda_foods"]["1"].update(damage)))
+    assert {name: row["state"] for name, row in catalog(connection).items()} == {
+        "Gouda": "usda", "Test Salad": "lookup_failed"}
+    assert files_state(connection)[FOOD_DB_KEY] == ("ok", None)
+
+
+@pytest.mark.parametrize("without", [
+    ("usda_macros", "match_version", "macro_distance", "matched_by"), ("usda_macros", "usda_fdc_id", "confidence")])
+def test_an_old_match_without_macros_is_a_match(tmp_path, without):
+    """The app counts it too, and only has nothing to fit a placeholder weight to."""
+    files = changed(food_files({"Feta": {"text": "cheese", **MATCH}}), FOOD_DB_KEY,
+                    lambda whole: [whole["_default"]["1"].pop(field) for field in without])
+    row = catalog(connect(tmp_path, logged("Feta"), food=files))["Feta"]
+    assert (row["state"], row["macros_json"], json.loads(row["per_100g_json"])["iron_mg"]) == ("usda", None, 2.5)
+
+
+@pytest.mark.parametrize(("stored", "expected"), [
+    (None, None),
+    ({"protein_g": 7, "fat_g": 1, "carbs_g": 2}, {"protein_g": 7, "fat_g": 1, "carbs_g": 2, "fiber_g": None}),
+    ({"fat_g": 1}, {"protein_g": None, "fat_g": 1, "carbs_g": None, "fiber_g": None}),
+])
+def test_a_macro_that_a_match_lacks_has_no_value(tmp_path, stored, expected):
+    """With all four keys, matcher.py can read them."""
+    row = catalog(connect(tmp_path, logged("Feta"), food=food_files(
+        {"Feta": {"text": "cheese", **MATCH, "usda_macros": stored}})))["Feta"]
+    assert (row["state"], row["macros_json"] and json.loads(row["macros_json"])) == ("usda", expected)
+
+
+@pytest.mark.parametrize("text", [None, 5, True, ["skip"], {"SECRET": 1}])
+def test_a_lookup_text_in_the_database_that_is_no_text_counts_as_none(text):
+    files = food_files({"Feta": {"text": "skip"}})
+    files = changed(files, FOOD_DB_KEY, lambda whole: whole["translations"]["1"].update({"english": text}))
+    assert read_food_files({**files, MAPPINGS_KEY: None}).texts == {}
+    assert read_food_files(files).texts == {"Feta": "skip"}
+
+
+def test_a_deeply_nested_lookup_text_raises_nothing():
+    """Python may read the JSON and still fail to turn the text into one, or refuse the JSON."""
+    nested = b"[" * 100_000 + b"]" * 100_000
+    body = b'{"translations": {"1": {"german": "SECRET", "english": ' + nested + b"}}}"
+    files = read_food_files({FOOD_DB_KEY: body})
+    assert files.error in (None, "food_db.json: not valid")
+    assert files.texts == {}
 
 
 def test_a_match_without_macro_distance_is_a_match(tmp_path):

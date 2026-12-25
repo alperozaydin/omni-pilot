@@ -24,7 +24,7 @@ from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.health_index import insert
 
-_MACROS = {"protein_g", "fat_g", "carbs_g", "fiber_g"}
+_MACROS = ("protein_g", "fat_g", "carbs_g", "fiber_g")
 _NOT_VALID = "not valid"
 
 
@@ -64,7 +64,9 @@ def read_food_files(bodies: Mapping[str, bytes | None]) -> FoodFiles:
     recipes = read(RECIPES_KEY, _recipes)
     mapped = read(MAPPINGS_KEY, _mapped_texts)
     entries = read(FOOD_DB_KEY, _entries)
-    stored = _texts({name: entry.get("english") for name, entry in entries[TRANSLATIONS].items()})
+    # What is no text there is none for the app either, and `str` can fail on it, which only `read` may.
+    stored = _texts({name: text for name, entry in entries[TRANSLATIONS].items()
+                     if isinstance(text := entry.get("english"), str)})
     return FoodFiles(states, recipes, {**mapped, **stored}, entries[MATCHES], entries[INGREDIENTS])
 
 
@@ -98,7 +100,7 @@ def _write(connection: sqlite3.Connection, files: FoodFiles, etags: Mapping[str,
 
     connection.execute("DELETE FROM food_catalog")
     connection.execute("DELETE FROM recipe_ingredients")
-    usable = {fdc_id: found for fdc_id, entry in files.ingredients.items() if (found := _usda_food(entry))}
+    usable = {fdc_id: found for fdc_id, entry in files.ingredients.items() if (found := _ingredient(entry))}
     for name, in connection.execute("SELECT DISTINCT food_name FROM food_log_entries").fetchall():
         insert(connection, "food_catalog", {"food_name": name, **_catalog_row(name, files, usable)})
     for recipe in files.recipes["recipes"].values():
@@ -144,22 +146,35 @@ def _catalog_row(name: str, files: FoodFiles, usable: Mapping[int, dict]) -> dic
 
 
 def _match(entry: dict) -> dict[str, object] | None:
-    """The columns of a food's match. None when a field isn't usable: one damaged entry stops no other food."""
-    found = _usda_food(entry)
+    """The columns of a food's match. None when a field isn't usable: one damaged entry stops no other food.
+
+    A match from before the app stored macros counts, as in the app, without any. A single macro that is missing gets no
+    value, because matcher.py reads all of them.
+    """
+    found, macros = _usda_food(entry), entry.get("usda_macros")
     fdc_id, confidence, distance = (entry.get(field) for field in ("usda_fdc_id", "confidence", "macro_distance"))
-    if (found is None or type(fdc_id) not in (int, type(None)) or not isinstance(confidence, str | None)
-            or not _is_figure(distance)):
+    if (found is None or not (macros is None or _are_figures(macros)) or type(fdc_id) not in (int, type(None))
+            or not isinstance(confidence, str | None) or not _is_figure(distance)):
         return None
+    if macros is not None:
+        found["macros_json"] = json.dumps({**dict.fromkeys(_MACROS), **macros})
     return {**found, "usda_fdc_id": fdc_id, "confidence": confidence, "macro_distance": distance}
 
 
-def _usda_food(entry: dict) -> dict[str, object] | None:
-    """The columns that a match and an ingredient share. None when they aren't usable."""
-    name, nutrients, macros = (entry.get(field) for field in ("usda_name", "per_100g", "usda_macros"))
-    if not (isinstance(name, str | None) and _are_figures(nutrients) and _are_figures(macros)
-            and _MACROS <= macros.keys()):
+def _ingredient(entry: dict) -> dict[str, object] | None:
+    """The columns of an ingredient. None when they aren't usable, or a macro is missing: a recipe needs all four."""
+    found, macros = _usda_food(entry), entry.get("usda_macros")
+    if found is None or not _are_figures(macros) or not macros.keys() >= set(_MACROS):
         return None
-    return {"usda_name": name, "per_100g_json": json.dumps(nutrients), "macros_json": json.dumps(macros)}
+    return {**found, "macros_json": json.dumps(macros)}
+
+
+def _usda_food(entry: dict) -> dict[str, object] | None:
+    """The name and nutrients of a match or an ingredient. None when they aren't usable."""
+    name, nutrients = entry.get("usda_name"), entry.get("per_100g")
+    if not (isinstance(name, str | None) and _are_figures(nutrients)):
+        return None
+    return {"usda_name": name, "per_100g_json": json.dumps(nutrients)}
 
 
 def _are_figures(value: object) -> bool:
