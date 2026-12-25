@@ -1,13 +1,21 @@
-from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack, TimeZone
 from aws_cdk import aws_budgets as budgets
+from aws_cdk import aws_cloudwatch as cloudwatch
+from aws_cdk import aws_cloudwatch_actions as cloudwatch_actions
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_notifications as notifications
+from aws_cdk import aws_scheduler as scheduler
+from aws_cdk import aws_scheduler_targets as targets
+from aws_cdk import aws_sns as sns
+from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
 
 from omni_pilot_cloud import FUNCTION_NAME, TRIGGER_PREFIXES
+
+_HOURS_WITHOUT_A_CHECK = 26  # one that is late by up to 2 hours sets off no alarm
 
 READABLE = (
     "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", "exercise_aliases.yaml",
@@ -16,14 +24,17 @@ WRITABLE = ("archive/*", "exports/*", "index/*")
 
 
 class OmniPilotIngestStack(Stack):
-    """The function that archives and indexes new files, what starts it, and a budget for the account.
+    """The function that archives and indexes new files, what starts it, its daily check with the emails and an alarm
+    for when it doesn't run, and a budget for the account.
 
     The bucket is only referred to by name, so this stack and the data stack can be deployed on their own.
     """
 
     def __init__(
-        self, scope: Construct, construct_id: str, *, bucket_name: str, code_path: str, alert_email: str, **kwargs
+        self, scope: Construct, construct_id: str, *, bucket_name: str, code_path: str, alert_email: str,
+        check_switched_on: bool, **kwargs
     ) -> None:
+        """`check_switched_on` turns on the schedule and the alarm's emails. The command works either way."""
         super().__init__(scope, construct_id, **kwargs)
         bucket = s3.Bucket.from_bucket_name(self, "DataBucket", bucket_name)
 
@@ -34,6 +45,10 @@ class OmniPilotIngestStack(Stack):
             retention=logs.RetentionDays.ONE_MONTH,
             removal_policy=RemovalPolicy.DESTROY,
         )
+        # Without encryption by a key of ours, or CloudWatch couldn't publish the alarm.
+        topic = sns.Topic(self, "Alerts", topic_name="omni-pilot-alerts", display_name="Omni Pilot")
+        topic.add_subscription(subscriptions.EmailSubscription(alert_email))
+
         function = lambda_.Function(
             self,
             "Ingest",
@@ -45,12 +60,14 @@ class OmniPilotIngestStack(Stack):
             timeout=Duration.minutes(15),
             memory_size=512,
             reserved_concurrent_executions=1,
-            environment={"BUCKET": bucket_name},
+            environment={"BUCKET": bucket_name, "TOPIC_ARN": topic.topic_arn},
             log_group=log_group,
         )
 
         # Listing also makes S3 answer 404 for a missing file instead of 403. Nothing may be deleted.
-        function.add_to_role_policy(iam.PolicyStatement(actions=["s3:ListBucket"], resources=[bucket.bucket_arn]))
+        function.add_to_role_policy(
+            iam.PolicyStatement(actions=["s3:ListBucket", "s3:ListBucketVersions"], resources=[bucket.bucket_arn])
+        )
         function.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["s3:GetObject", "s3:GetObjectVersion"],
@@ -63,12 +80,27 @@ class OmniPilotIngestStack(Stack):
             )
         )
 
+        function.add_to_role_policy(
+            iam.PolicyStatement(actions=["sns:Publish", "sns:GetTopicAttributes"], resources=[topic.topic_arn])
+        )
+
         for prefix in TRIGGER_PREFIXES:
             bucket.add_event_notification(
                 s3.EventType.OBJECT_CREATED,
                 notifications.LambdaDestination(function),
                 s3.NotificationKeyFilter(prefix=prefix),
             )
+
+        scheduler.Schedule(
+            self,
+            "DailyCheck",
+            schedule=scheduler.ScheduleExpression.cron(minute="0", hour="8", time_zone=TimeZone.EUROPE_BERLIN),
+            target=targets.LambdaInvoke(
+                function, input=scheduler.ScheduleTargetInput.from_object({"command": "check"}), retry_attempts=2
+            ),
+            enabled=check_switched_on,
+        )
+        self._add_alarm(log_group, topic, check_switched_on)
 
         budgets.CfnBudget(
             self,
@@ -94,3 +126,33 @@ class OmniPilotIngestStack(Stack):
 
         CfnOutput(self, "FunctionName", value=function.function_name)
         CfnOutput(self, "LogGroupName", value=log_group.log_group_name)
+
+    def _add_alarm(self, log_group: logs.LogGroup, topic: sns.Topic, switched_on: bool) -> None:
+        """An email from AWS itself when no check has finished for 26 hours, whether it failed or never ran."""
+        finished = logs.MetricFilter(
+            self,
+            "FinishedChecks",
+            log_group=log_group,
+            metric_namespace="OmniPilot",
+            metric_name="FinishedIngestChecks",
+            metric_value="1",  # and no value for other lines: an hour without a check is missing data
+            filter_pattern=logs.FilterPattern.all(
+                logs.FilterPattern.string_value("$.job", "=", "check"),
+                logs.FilterPattern.string_value("$.outcome", "=", "finished"),
+            ),
+        )
+        alarm = cloudwatch.Alarm(
+            self,
+            "NoCheckFinished",
+            alarm_name="omni-pilot-ingest-check",
+            alarm_description=f"No Ingest Check has finished for {_HOURS_WITHOUT_A_CHECK} hours. "
+                              "See the log of the function omni-pilot-ingest, or run `make ingest-check`.",
+            metric=finished.metric(statistic="Sum", period=Duration.hours(1)),
+            evaluation_periods=_HOURS_WITHOUT_A_CHECK,
+            datapoints_to_alarm=_HOURS_WITHOUT_A_CHECK,
+            threshold=1,
+            comparison_operator=cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.BREACHING,
+            actions_enabled=switched_on,
+        )
+        alarm.add_alarm_action(cloudwatch_actions.SnsAction(topic))

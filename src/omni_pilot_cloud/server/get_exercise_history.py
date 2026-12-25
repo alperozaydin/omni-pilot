@@ -10,14 +10,15 @@ import sqlite3
 from datetime import date
 from difflib import SequenceMatcher
 
+from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.health_index import plain_name
 from omni_pilot_cloud.server.answer import GAP, MAX_ROWS, Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, kg, letters, load, one_line
-from omni_pilot_cloud.server.periods import day_ranges
+from omni_pilot_cloud.server.formats import kg, letters, load, one_line
 from omni_pilot_cloud.server.strength import (
     Done,
     Session,
+    age_of_period,
     best_set,
     counted_sessions,
     e1rm,
@@ -77,7 +78,7 @@ def get_exercise_history(connection: sqlite3.Connection, today: date, exercise: 
                      f"end_date={left[-1][1].date}")
     notes += notes_of_period(connection, *asked)
     parts = [Table(_COLUMNS, [_row(*one) for one in times[-MAX_ROWS:]], title), *filter(None, notes)]
-    return write([Section("history", parts)], data_age(connection), _NOTES)
+    return write([Section("history", parts)], age_of_period(connection, *asked), _NOTES)
 
 
 def _row(workout_id: str, session: Session, done: Done) -> tuple[str | None, ...]:
@@ -105,10 +106,10 @@ def _find(connection: sqlite3.Connection, sessions: list[tuple[str, Session]], a
     closest = _closest(asked, names, last_done)
     if closest:
         listed = ", ".join(f"{one_line(name) or GAP} (last done {day(last_done[name])})" for name in closest)
-        raise ReadableError(f"{text}. Closest: {listed}.", age=data_age(connection))
+        raise ReadableError(f"{text}. Closest: {listed}.", age=data_age(connection, ("strength",)))
     newest = sorted(sorted(last_done), key=last_done.get, reverse=True)[:_CLOSEST]
     listed = ", ".join(f"{one_line(name) or GAP} ({day(last_done[name])})" for name in newest)
-    raise ReadableError(f"{text}, and none is close. Last done: {listed}.", age=data_age(connection))
+    raise ReadableError(f"{text}, and none is close. Last done: {listed}.", age=data_age(connection, ("strength",)))
 
 
 def _never_linked(connection: sqlite3.Connection, name: str) -> ReadableError:
@@ -116,7 +117,7 @@ def _never_linked(connection: sqlite3.Connection, name: str) -> ReadableError:
                    for session in unlinked_sessions(connection, date.min.isoformat(), date.max.isoformat())
                    if any(done.exercise == name for done in session.exercises)})
     return ReadableError(f"{one_line(name) or GAP} was only done in sessions without a linked Watch Workout, "
-                         f"and those don't count: {day_ranges(days)}.", age=data_age(connection))
+                         f"and those don't count: {day_ranges(days)}.", age=data_age(connection, ("strength",)))
 
 
 def _closest(asked: str, names: dict[str, str], last_done: dict[str, str]) -> list[str]:

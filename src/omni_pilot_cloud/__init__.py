@@ -15,5 +15,6 @@ EXPORTS_PREFIX = "exports/"  # MacroFactor exports: the app writes and reads the
 ALIASES_KEY = "exercise_aliases.yaml"  # old names of exercises, written and uploaded by the user
 UNREADABLE_PREFIX = "archive/unreadable/"
 INDEX_KEY = "index/health.sqlite"
+STATUS_KEY = "index/status.json"  # the open problems the last Ingest Check found
 # Never index/, or the function would start itself.
 TRIGGER_PREFIXES = (*INBOX_PREFIXES, ARCHIVE_PREFIX, EXPORTS_PREFIX, ALIASES_KEY)

@@ -13,6 +13,9 @@ from omni_pilot_infra.server_stack import OmniPilotServerStack  # noqa: E402
 
 from omni_pilot_cloud import REGION  # noqa: E402
 
+# The daily Ingest Check and the emails of its alarm. BAR-151 turns it on, after a first run of `make ingest-check`.
+CHECK_SWITCHED_ON = False
+
 try:
     values = load_deploy_values(INFRA / "deploy.env")
 except DeployValueError as error:
@@ -27,6 +30,7 @@ OmniPilotIngestStack(
     bucket_name=BUCKET_NAME,
     code_path=str(INFRA / "build" / "ingest"),
     alert_email=values.alert_email,
+    check_switched_on=CHECK_SWITCHED_ON,
     env=env,
 )
 OmniPilotServerStack(

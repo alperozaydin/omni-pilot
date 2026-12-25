@@ -10,11 +10,12 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import date
 
+from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.health_index import plain_name
 from omni_pilot_cloud.server.answer import GAP, ReadableError
-from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, decimal, load, one_line, signed, whole
-from omni_pilot_cloud.server.periods import day_ranges, period
+from omni_pilot_cloud.server.data_age import DataAge, data_age
+from omni_pilot_cloud.server.formats import decimal, load, one_line, signed, whole
+from omni_pilot_cloud.server.periods import period
 
 SAME_WORKOUT = 0.5  # share of all their exercises that two workouts have in common
 
@@ -122,11 +123,19 @@ def notes_of_period(connection: sqlite3.Connection, days: list[date], start: str
     return [] if note is None else [note]
 
 
+def age_of_period(connection: sqlite3.Connection, days: list[date], start: str | None, end: str | None, today: date,
+                  length: int) -> DataAge:
+    """How current the data is, with the open problems of the period as it was asked for. Without an end, also of the
+    days after the last linked session."""
+    first, last = _asked_period(days, start, end, today, length)
+    return data_age(connection, ("strength",), first.isoformat(), None if end is None else last.isoformat())
+
+
 def nothing_linked(connection: sqlite3.Connection) -> ReadableError:
     """For an index without any session that counts."""
     note = left_out_note(connection, date.min.isoformat(), date.max.isoformat())
     text = "There are no strength workouts with sets in the Health Index yet."
-    return ReadableError("\n".join(filter(None, (text, note))), age=data_age(connection))
+    return ReadableError("\n".join(filter(None, (text, note))), age=data_age(connection, ("strength",)))
 
 
 def nothing_in_period(connection: sqlite3.Connection, what: str, days: list[date], start: str | None, end: str | None,
@@ -138,7 +147,7 @@ def nothing_in_period(connection: sqlite3.Connection, what: str, days: list[date
     named = " and ".join(day(one.isoformat()) for one in nearest if one)
     text = f"No {what} from {day(first.isoformat())} to {day(last.isoformat())}. Nearest days with one: {named}."
     notes = notes_of_period(connection, days, start, end, today, length)
-    return ReadableError("\n".join([text, *notes]), age=data_age(connection))
+    return ReadableError("\n".join([text, *notes]), age=age_of_period(connection, days, start, end, today, length))
 
 
 def _sessions(connection: sqlite3.Connection, condition: str, values: tuple[str, ...] = ()) -> list[Session]:

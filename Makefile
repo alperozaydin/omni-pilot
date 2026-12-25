@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index mcp-token mcp-token-remove
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index ingest-check mcp-token mcp-token-remove
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -20,6 +20,7 @@ help:
 	@echo "  make infra-diff          - Build the functions and show pending changes to the AWS stacks (STACK=<name> for one)"
 	@echo "  make infra-deploy        - Build the functions and deploy the AWS stacks (STACK=<name> for one)"
 	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
+	@echo "  make ingest-check        - Process missed files now and email about problems"
 	@echo "  make mcp-token NAME=<client>        - Make a token for an MCP client and copy it to the clipboard"
 	@echo "  make mcp-token-remove NAME=<client> - Remove a client's token"
 
@@ -69,6 +70,9 @@ infra-deploy: infra-build
 
 rebuild-index:
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands rebuild-index
+
+ingest-check:
+	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands ingest-check
 
 mcp-token:
 ifndef NAME

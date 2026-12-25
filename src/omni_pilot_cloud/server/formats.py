@@ -1,19 +1,15 @@
-"""Numbers, times, dates and type names as the answers write them."""
+"""Numbers, times and type names as the answers write them."""
 from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from math import floor
 
 NOT_RECORDED = "not recorded"
 UNKNOWN_TYPE = "Unknown type"
 MAX_TYPE_NAME = 60
-
-# Spelled out, because strftime follows the machine's locale.
-_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 def _round(value: float) -> int:
@@ -72,19 +68,6 @@ def pace(seconds: float | None, meters: float | None, swim: bool = False) -> str
         return None
     unit, per = ("/100 m", 100) if swim else ("/km", 1000)
     return f"{clock(seconds * per / meters)} {unit}"
-
-
-def day(iso_date: str | None) -> str | None:
-    if iso_date is None:
-        return None
-    parsed = date.fromisoformat(iso_date)
-    return f"{_WEEKDAYS[parsed.weekday()]} {parsed.day} {_MONTHS[parsed.month - 1]} {parsed.year}"
-
-
-def month(iso_date: str) -> str:
-    """`Jan 2026`"""
-    parsed = date.fromisoformat(iso_date)
-    return f"{_MONTHS[parsed.month - 1]} {parsed.year}"
 
 
 def time_of_day(iso_time: str) -> str:

@@ -1,10 +1,10 @@
-"""Spans of days, weeks and months, and days written as ranges."""
+"""Spans of days, weeks and months."""
 from datetime import date, timedelta
 
 import pytest
 
 from omni_pilot_cloud.server.answer import ReadableError
-from omni_pilot_cloud.server.periods import Span, day_ranges, spans
+from omni_pilot_cloud.server.periods import Span, spans
 
 MONDAY, SUNDAY = date(2026, 1, 5), date(2026, 1, 4)
 LONG_AGO = date(2020, 1, 1)
@@ -76,15 +76,3 @@ def test_a_period_starts_with_the_span_of_the_first_data():
 @pytest.mark.parametrize(("group_by", "last"), [("day", "0001-01-05"), ("week", "0001-01-07"), ("month", "0001-01-31")])
 def test_a_period_before_the_first_data_is_one_span(group_by, last):
     assert shown(spans(None, "0001-01-05", MONDAY, group_by, 7, LONG_AGO)) == [("0001-01-01", last, False)]
-
-
-def test_day_ranges():
-    def days(*texts: str) -> list[date]:
-        return [date.fromisoformat(text) for text in texts]
-
-    assert day_ranges(days("2026-01-01")) == "Thu 1 Jan 2026"
-    assert day_ranges(days("2026-01-01", "2026-01-03", "2026-01-04", "2026-01-05")) == (
-        "Thu 1 Jan 2026, Sat 3 Jan 2026 to Mon 5 Jan 2026")
-    every_other = [date(2025, 1, 1) + timedelta(days=2 * n) for n in range(62)]
-    assert day_ranges(every_other[:50]).count(",") == 49 and "more" not in day_ranges(every_other[:50])
-    assert day_ranges(every_other).endswith("Wed 9 Apr 2025 and 12 more")

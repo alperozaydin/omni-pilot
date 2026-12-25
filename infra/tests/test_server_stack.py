@@ -22,7 +22,8 @@ def stacks(tmp_path_factory):
     app = App()
     data = OmniPilotDataStack(app, "OmniPilotData", env=ENV)
     ingest = OmniPilotIngestStack(
-        app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=str(code), alert_email="test@example.com", env=ENV
+        app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=str(code), alert_email="test@example.com",
+        check_switched_on=False, env=ENV,
     )
     server = OmniPilotServerStack(
         app, "OmniPilotServer", bucket_name=BUCKET_NAME, code_path=str(code), hostname=HOSTNAME,

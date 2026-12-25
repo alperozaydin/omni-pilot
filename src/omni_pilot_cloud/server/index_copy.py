@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from omni_pilot_cloud import INDEX_KEY, health_index
 from omni_pilot_cloud.errors import NotChanged
+from omni_pilot_cloud.open_problems import Problem
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.store import Store, StoredObject
 
@@ -34,21 +35,29 @@ def read_object(store: Store, key: str, *, unless_etag: str | None = None) -> St
     raise ReadableError(UNREACHABLE, reason="unreachable")
 
 
-class IndexCopy:
-    """The index in `folder`, replaced as a whole when S3 has a newer one."""
+class IndexConnection(sqlite3.Connection):
+    """A connection that also carries the open problems, so that `data_age` can name them in every answer."""
 
-    def __init__(self, store: Store, folder: Path):
+    problems: tuple[Problem, ...] = ()
+
+
+class IndexCopy:
+    """The index in `folder`, replaced as a whole when S3 has a newer one. `problems` gives the current open ones."""
+
+    def __init__(self, store: Store, folder: Path, problems: Callable[[], tuple[Problem, ...]] = tuple):
         self._store = store
+        self._problems = problems
         self._path = folder / "health.sqlite"
         self._etag: str | None = None  # of the file at `_path`, known only after it passed the check
 
     @contextmanager
-    def open(self) -> Iterator[sqlite3.Connection]:
+    def open(self) -> Iterator[IndexConnection]:
         """A read-only connection of its own, closed at the end, to the index S3 has right now."""
         self._refresh()
-        connection = sqlite3.connect(f"{self._path.as_uri()}?mode=ro", uri=True)
+        connection = sqlite3.connect(f"{self._path.as_uri()}?mode=ro", uri=True, factory=IndexConnection)
         connection.row_factory = sqlite3.Row
         with closing(connection):
+            connection.problems = self._problems()
             yield connection
 
     def _refresh(self) -> None:

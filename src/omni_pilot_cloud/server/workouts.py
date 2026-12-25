@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal, Protocol
 
+from omni_pilot_cloud.open_problems import Data
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.data_age import DataAge, data_age
 from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, letters, type_name
@@ -113,12 +114,24 @@ FROM watch_workouts AS workouts
 """
 
 
-def age_with_workouts(connection: sqlite3.Connection) -> DataAge:
-    """How current the data is, for the tools that need a workout. Raises ReadableError when there is none."""
+def data_asked(strength: bool) -> tuple[Data, ...]:
+    """What a question about workouts is about: also about sets, when a strength workout is shown or asked for."""
+    return ("workouts", "recordings", "strength") if strength else ("workouts", "recordings")
+
+
+def age_with_workouts(connection: sqlite3.Connection, data: Collection[Data] = ("workouts",)) -> DataAge:
+    """How current the data is, for the tools that need a workout, without a word about open problems.
+
+    Raises ReadableError when there is no workout, and names the problems that affect `data` on any day.
+    """
     age = data_age(connection)
     if age.workouts is None:
-        raise ReadableError("There are no workouts in the Health Index yet.", age=age)
+        raise ReadableError("There are no workouts in the Health Index yet.", age=data_age(connection, data))
     return age
+
+
+def means_strength(text: str) -> bool:
+    return letters(text) in ("strength", letters(STRENGTH.label))
 
 
 def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
@@ -126,14 +139,14 @@ def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
     in_index = [row["activity_type"] for row in connection.execute(
         "SELECT DISTINCT activity_type FROM watch_workouts ORDER BY activity_type")]
     wanted = letters(text)
-    if wanted in ("strength", letters(STRENGTH.label)) and not set(STRENGTH.raw).isdisjoint(in_index):
+    if means_strength(text) and not set(STRENGTH.raw).isdisjoint(in_index):
         return STRENGTH
     raw = tuple(name for name in in_index if letters(type_name(name)) == wanted)
     if raw:
         return Kind(type_name(raw[0]), raw)
     names = ", ".join(sorted({type_name(name) for name in in_index}))
     raise ReadableError(f"No workout has the type {text[:MAX_TYPE_NAME]}. Types in the Health Index: {names}.",
-                        age=data_age(connection))
+                        age=data_age(connection, data_asked(means_strength(text))))
 
 
 def kind_of(summary: Summary) -> Kind:

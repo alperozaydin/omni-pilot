@@ -16,6 +16,7 @@ from omni_pilot_cloud.workout_file import read_identity
 MAX_ATTEMPTS = 4  # the first try and up to three new ones after a conflict
 
 _EXPORTED_AT = "exported-at"
+_EXPORT_SUFFIX = ".xlsx"  # of an export under archive/unreadable/; a Watch Workout has .json
 _LONG_AGO = datetime.min.replace(tzinfo=UTC)
 
 
@@ -32,15 +33,33 @@ def archive_upload(store: Store, key: str, version_id: str | None = None) -> Arc
     uploaded = store.get(key, version_id)
     if uploaded is None:
         raise IngestError("the uploaded file no longer exists")
-    body = uploaded.body
-    digest = hashlib.sha256(body).hexdigest()
     is_export = key.startswith(EXPORT_INBOX_PREFIX)
+    archived = _archive(store, uploaded.body, is_export)
+    if archived.outcome == "unreadable":
+        digest = hashlib.sha256(uploaded.body).hexdigest()
+        _keep_unreadable(store, key, uploaded.body, f"{digest}{_EXPORT_SUFFIX if is_export else '.json'}")
+    return archived
+
+
+def retry_unreadable(store: Store, key: str) -> Archived:
+    """Archive a file under archive/unreadable/ if it can be read now. Its copy there stays.
+
+    The outcome is "unreadable" when nothing has changed.
+    """
+    kept = store.get(key)
+    if kept is None:
+        raise IngestError("the unreadable file no longer exists")
+    return _archive(store, kept.body, key.endswith(_EXPORT_SUFFIX))
+
+
+def _archive(store: Store, body: bytes, is_export: bool) -> Archived:
+    """Write nothing when the file can't be read."""
+    digest = hashlib.sha256(body).hexdigest()
     try:
         if is_export:
             return _archive_export(store, read_export_file(body).key, body, digest)
         identity = read_identity(body)
     except UnreadableFile:
-        _keep_unreadable(store, key, body, f"{digest}.{'xlsx' if is_export else 'json'}")
         return Archived("unreadable", digest[:8], None)
 
     archive_key = f"{ARCHIVE_PREFIX}{identity.workout_id}.json"

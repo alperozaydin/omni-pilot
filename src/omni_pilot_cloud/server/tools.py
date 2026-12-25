@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError
 
+from omni_pilot_cloud.days import today_in_berlin
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.get_exercise_history import get_exercise_history as history_answer
@@ -32,7 +33,7 @@ from omni_pilot_cloud.server.get_workout_series import get_workout_series as ser
 from omni_pilot_cloud.server.index_copy import IndexCopy
 from omni_pilot_cloud.server.list_meals import list_meals as meals_answer
 from omni_pilot_cloud.server.list_workouts import list_workouts as list_answer
-from omni_pilot_cloud.server.periods import GroupBy, today_in_berlin
+from omni_pilot_cloud.server.periods import GroupBy
 from omni_pilot_cloud.store import Store
 
 CRASHED = "Something went wrong on the server."
@@ -56,6 +57,8 @@ as lower or upper body), group them by their exercises too.
 When you say how an exercise changed, give load and reps.
 Averages of calories, macros and targets leave out days without food and a partly logged day. The answer names them.
 When you make a table from an answer, keep every row that has a figure, and say so when you leave out rows without one.
+A line that starts with "Open problem" names something that is missing from the data behind this answer. Tell the user \
+in one sentence, and still answer the question.
 The last line of an answer says up to which day workouts, nutrition and strength sessions have arrived. Mention it \
 only when it matters: the data ends before the period the user asked about, or the user asks about today."""
 

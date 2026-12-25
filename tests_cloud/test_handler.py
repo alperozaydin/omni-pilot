@@ -1,6 +1,7 @@
 """The function's entry point: which job an event starts, what is logged and when a run fails."""
 import json
 import traceback
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from botocore.exceptions import ClientError
@@ -8,7 +9,9 @@ from botocore.exceptions import ClientError
 from omni_pilot_cloud import handler as handler_module
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.handler import handler, run
+from omni_pilot_cloud.ingest_check import Topic
 from tests_cloud.helpers import (
+    FakeSns,
     archive,
     export_file,
     food,
@@ -322,3 +325,84 @@ def test_the_entry_point_uses_the_bucket_from_its_settings(store, monkeypatch):
     archive(store, GOOD)
     assert handler({"command": "rebuild"}, None) == {"workouts": 1, "exports": 0, "failed": {}}
     handler_module._store.cache_clear()
+
+
+NOW = datetime(2026, 1, 12, 7, tzinfo=UTC)
+CHECK = {"command": "check"}
+
+
+def _two_months() -> bytes:
+    return export_file([quick_day(f"{date(2025, 11, 1) + timedelta(days=n)}", 2000) for n in range(80)],
+                       made="2026-01-19T12:00:00")
+
+
+def test_the_check(store, log):
+    store_exports(store, _two_months())
+    run({"command": "rebuild"}, store)
+    log()
+    answer = run(CHECK, store, Topic(FakeSns(), "arn"), NOW)
+    assert answer == {"repaired": 0, "emailed": True, "problems": [{
+        "text": "No Watch Workout has arrived yet.",
+        "advice": "Nothing, if it was a rest week. Otherwise open My Workouts on the phone and check its upload.",
+    }]}
+    [line] = log()
+    assert without_duration(line) == {
+        "job": "check", "outcome": "finished", "repaired": 0, "open": {"no_workouts": 1}, "emailed": True}
+
+
+def test_the_last_line_of_a_check_says_that_it_finished(store, log):
+    """The alarm counts these lines."""
+    archive(store, GOOD, BAD)
+    run(CHECK, store, Topic(FakeSns(), "arn"), NOW)
+    lines = log()
+    assert [(line["job"], line["outcome"]) for line in lines] == [
+        ("rebuild", "failed"), ("rebuild", "rebuilt"), ("check", "finished")]
+    assert lines[-1]["open"] == {"not_indexed": 1, "no_workouts": 1, "missing_data": 1}
+
+
+def test_a_failed_check(store, log):
+    sns = FakeSns()
+    sns.confirmed = 0
+    with pytest.raises(IngestError, match="^the check failed: no email address is confirmed for the alerts$") as raised:
+        run(CHECK, store, Topic(sns, "arn"), NOW)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    last = log()[-1]
+    assert (last["job"], last["outcome"], last["error"]) == (
+        "check", "failed", "no email address is confirmed for the alerts")
+    assert last["at"][-1].startswith("ingest_check.py:")
+
+
+@pytest.mark.parametrize("error", [None, ValueError("SECRET-VALUE")])
+def test_a_check_logs_and_emails_nothing_from_a_file(store, capsys, error):
+    phone_file = "workouts/2026-01-05/2026-01-05_0700_running_7.77km.json"
+    upload(store, phone_file, _secret(durationSeconds="SECRET-VALUE"))
+    upload(store, "manual/2026-01-05/running_7.77.json", b"SECRET-VALUE")
+    store.put("archive/workouts/2026-01-05_0700_running_7.77km.json", b"SECRET-VALUE")
+    store_exports(store, _secret_export())
+    store.put("exercise_aliases.yaml", b"SECRET-VALUE: [SECRET-VALUE]")
+    sns = FakeSns()
+    sns.error = error
+    raised = None
+    try:
+        run(CHECK, store, Topic(sns, "arn"), NOW)
+    except IngestError as failure:
+        raised = failure
+    assert (raised is None) == (error is None)
+    output = capsys.readouterr()
+    text = output.out + output.err + str(raised) + str(sns.sent) + store.get("index/status.json").body.decode()
+    for private in ("running", "7.77", "7777", "SECRET-VALUE"):
+        assert private not in text
+
+
+def test_the_entry_point_uses_the_topic_from_its_settings(store, monkeypatch):
+    sns = FakeSns()
+    clients = {"s3": store._client, "sns": sns}
+    monkeypatch.setattr(handler_module.boto3, "client", lambda name: clients[name])
+    monkeypatch.setenv("BUCKET", "omni-pilot-data")
+    monkeypatch.setenv("TOPIC_ARN", "arn:made-up")
+    handler_module._store.cache_clear()
+    handler_module._topic.cache_clear()
+    assert handler(CHECK, None)["emailed"] is True
+    assert sns.sent[0]["TopicArn"] == "arn:made-up"
+    handler_module._store.cache_clear()
+    handler_module._topic.cache_clear()

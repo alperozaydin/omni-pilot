@@ -1,4 +1,6 @@
 import json
+import re
+from pathlib import Path
 
 import pytest
 from aws_cdk import App, Environment
@@ -14,15 +16,21 @@ BUCKET_ARN = {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":s3:::{BUCK
 
 
 @pytest.fixture(scope="module")
-def stacks(tmp_path_factory):
-    code = tmp_path_factory.mktemp("code")
-    (code / "module.py").write_text("")
+def code(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("code")
+    (folder / "module.py").write_text("")
+    return str(folder)
+
+
+def ingest_stack(app: App, code: str, switched_on: bool) -> OmniPilotIngestStack:
+    return OmniPilotIngestStack(app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=code,
+                                alert_email="test@example.com", check_switched_on=switched_on, env=ENV)
+
+
+@pytest.fixture(scope="module")
+def stacks(code):
     app = App()
-    data = OmniPilotDataStack(app, "OmniPilotData", env=ENV)
-    ingest = OmniPilotIngestStack(
-        app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=str(code), alert_email="test@example.com", env=ENV
-    )
-    return data, ingest
+    return OmniPilotDataStack(app, "OmniPilotData", env=ENV), ingest_stack(app, code, switched_on=False)
 
 
 @pytest.fixture(scope="module")
@@ -30,14 +38,21 @@ def template(stacks):
     return Template.from_stack(stacks[1])
 
 
+@pytest.fixture(scope="module")
+def by_switch(template, code):
+    """The template with the check switched off, as now, and on."""
+    return {False: template, True: Template.from_stack(ingest_stack(App(), code, switched_on=True))}
+
+
 def test_function(template):
     functions = resources(template, "AWS::Lambda::Function")
     [helper] = [name for name in functions if name.startswith("BucketNotificationsHandler")]
     [function] = [item for name, item in functions.items() if name != helper]
+    settings = {"BUCKET": BUCKET_NAME, "TOPIC_ARN": {"Ref": only(template, "AWS::SNS::Topic")[0]}}
     expected = {
         "FunctionName": FUNCTION_NAME, "Runtime": "python3.14", "Architectures": ["arm64"],
         "Handler": "omni_pilot_cloud.handler.handler", "Timeout": 900, "MemorySize": 512,
-        "ReservedConcurrentExecutions": 1, "Environment": {"Variables": {"BUCKET": BUCKET_NAME}},
+        "ReservedConcurrentExecutions": 1, "Environment": {"Variables": settings},
     }
     assert {key: function[key] for key in expected} == expected
 
@@ -73,7 +88,8 @@ def test_role_reads_and_writes_only_what_it_needs(template):
     assert {
         action: as_list(statement["Resource"]) for statement in allowed for action in as_list(statement["Action"])
     } == {
-        "s3:ListBucket": [BUCKET_ARN],
+        **dict.fromkeys(["s3:ListBucket", "s3:ListBucketVersions"], [BUCKET_ARN]),
+        **dict.fromkeys(["sns:Publish", "sns:GetTopicAttributes"], [{"Ref": only(template, "AWS::SNS::Topic")[0]}]),
         **dict.fromkeys(["s3:GetObject", "s3:GetObjectVersion"], [objects(name) for name in (
             "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", "exercise_aliases.yaml",
         )]),
@@ -90,6 +106,55 @@ def test_nothing_may_delete(template):
     ]
     assert actions
     assert not [action for action in actions if "Delete" in action or action in ("*", "s3:*")]
+
+
+def test_emails(template):
+    name, topic = only(template, "AWS::SNS::Topic")
+    assert "KmsMasterKeyId" not in topic  # CloudWatch couldn't publish to an encrypted one
+    _, subscription = only(template, "AWS::SNS::Subscription")
+    assert subscription == {"Protocol": "email", "Endpoint": "test@example.com", "TopicArn": {"Ref": name}}
+    assert resources(template, "AWS::SNS::TopicPolicy") == {}  # the default one lets the account's alarms publish
+
+
+@pytest.mark.parametrize(("switched_on", "state"), [(False, "DISABLED"), (True, "ENABLED")])
+def test_the_check_runs_at_8_in_berlin(by_switch, switched_on, state):
+    _, schedule = only(by_switch[switched_on], "AWS::Scheduler::Schedule")
+    assert schedule["ScheduleExpression"] == "cron(0 8 * * ? *)"
+    assert schedule["ScheduleExpressionTimezone"] == "Europe/Berlin"
+    assert schedule["FlexibleTimeWindow"] == {"Mode": "OFF"}
+    assert schedule["State"] == state
+    target = schedule["Target"]
+    assert json.loads(target["Input"]) == {"command": "check"}
+    assert target["RetryPolicy"]["MaximumRetryAttempts"] == 2
+    [function] = [name for name, item in resources(by_switch[switched_on], "AWS::Lambda::Function").items()
+                  if item.get("FunctionName") == FUNCTION_NAME]
+    assert target["Arn"] == {"Fn::GetAtt": [function, "Arn"]}
+
+
+@pytest.mark.parametrize("switched_on", [False, True])
+def test_an_alarm_when_no_check_finished(by_switch, switched_on):
+    template = by_switch[switched_on]
+    _, metric_filter = only(template, "AWS::Logs::MetricFilter")
+    assert metric_filter["LogGroupName"] == {"Ref": only(template, "AWS::Logs::LogGroup")[0]}
+    assert metric_filter["FilterPattern"] == '{ ($.job = "check") && ($.outcome = "finished") }'
+    [metric] = metric_filter["MetricTransformations"]
+    assert metric["MetricValue"] == "1" and "DefaultValue" not in metric
+
+    _, alarm = only(template, "AWS::CloudWatch::Alarm")
+    expected = {
+        "AlarmName": "omni-pilot-ingest-check", "MetricName": metric["MetricName"],
+        "Namespace": metric["MetricNamespace"], "Statistic": "Sum", "Period": 3600, "EvaluationPeriods": 26,
+        "DatapointsToAlarm": 26, "ComparisonOperator": "LessThanThreshold", "Threshold": 1,
+        "TreatMissingData": "breaching", "ActionsEnabled": switched_on,
+        "AlarmActions": [{"Ref": only(template, "AWS::SNS::Topic")[0]}],
+    }
+    assert {key: alarm[key] for key in expected} == expected
+
+
+def test_it_is_off_until_the_go_live():
+    app = (Path(__file__).parents[1] / "app.py").read_text()
+    assert re.findall(r"^CHECK_SWITCHED_ON = .*$", app, re.MULTILINE) == ["CHECK_SWITCHED_ON = False"]
+    assert "check_switched_on=CHECK_SWITCHED_ON," in app
 
 
 def test_budget(template):

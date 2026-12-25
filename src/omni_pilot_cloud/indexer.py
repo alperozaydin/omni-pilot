@@ -6,8 +6,8 @@ if nothing else has written it since. Otherwise the job starts again from the ne
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -71,6 +71,19 @@ def index_file(store: Store, archive_key: str) -> Indexed:
 def rebuild(store: Store) -> RebuildResult:
     """Build the index again from every archived file. The old index stays until the new one is complete."""
     return _update(store, lambda stored, path: (True, _build(store, path)))
+
+
+@contextmanager
+def reading(store: Store) -> Iterator[sqlite3.Connection | None]:
+    """The stored index, only for reading. None when it is missing, broken or outdated."""
+    stored = store.get(INDEX_KEY)
+    with TemporaryDirectory() as folder:
+        connection = _open(stored, Path(folder) / "health.sqlite")
+        if connection is None:
+            yield None
+            return
+        with closing(connection):
+            yield connection
 
 
 def _update[Answer](store: Store, change: Callable[[StoredObject | None, Path], tuple[bool, Answer]]) -> Answer:

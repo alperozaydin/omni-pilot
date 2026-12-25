@@ -18,6 +18,8 @@ from botocore.exceptions import ClientError
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
+from omni_pilot_cloud.open_problems import Problem
+from omni_pilot_cloud.server.index_copy import IndexConnection
 from omni_pilot_cloud.workout_file import read_workout
 from tests.helpers import FOOD_LOG_HEADERS, MUSCLE_GROUPS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
@@ -398,6 +400,52 @@ def versions(store, key: str) -> int:
     return len([version for version in listing.get("Versions", []) if version["Key"] == key])
 
 
+def uploaded(store, monkeypatch, times: dict[str, datetime]) -> None:
+    """Let `store` say that these files were uploaded at another time than now, which moto always uses."""
+    list_files, list_versions = store.list_files, store.list_versions
+
+    def moved(found):
+        if found.key not in times:
+            return found
+        shift = times[found.key] - found.uploaded_at
+        replaced_at = getattr(found, "replaced_at", None)
+        changes = {"replaced_at": replaced_at + shift} if replaced_at else {}
+        return found._replace(uploaded_at=times[found.key], **changes)
+
+    monkeypatch.setattr(store, "list_files", lambda prefix: [moved(found) for found in list_files(prefix)])
+    monkeypatch.setattr(store, "list_versions", lambda prefix: [moved(found) for found in list_versions(prefix)])
+
+
+def refuse_puts(store, monkeypatch, *prefixes: str, code: str = "SlowDown") -> None:
+    """Let every write below these prefixes fail."""
+    real_put = store.put
+
+    def put(key, body, **options):
+        if key.startswith(prefixes):
+            raise s3_error(code)
+        real_put(key, body, **options)
+
+    monkeypatch.setattr(store, "put", put)
+
+
+class FakeSns:
+    """The two calls of SNS that the Ingest Check uses. moto never counts a confirmed subscription."""
+
+    def __init__(self):
+        self.confirmed = 1
+        self.error: Exception | None = None  # raised by `publish`
+        self.sent: list[dict] = []
+
+    def get_topic_attributes(self, *, TopicArn: str) -> dict:
+        return {"Attributes": {"TopicArn": TopicArn, "SubscriptionsConfirmed": str(self.confirmed)}}
+
+    def publish(self, **message: str) -> dict:
+        if self.error is not None:
+            raise self.error
+        self.sent.append(message)
+        return {"MessageId": "made-up"}
+
+
 def before_put(store, monkeypatch, action, times: int = 1) -> list[str]:
     """Run `action()` right before each of the next `times` writes, as if something else wrote in between.
 
@@ -501,9 +549,10 @@ def index_file_of(tmp_path: Path, *documents: dict | bytes) -> bytes:
     return _build_index(tmp_path, documents).read_bytes()
 
 
-def connect(tmp_path: Path, *documents: dict | bytes) -> sqlite3.Connection:
-    """The same index, opened with rows as sqlite3.Row."""
-    connection = sqlite3.connect(_build_index(tmp_path, documents))
+def connect(tmp_path: Path, *documents: dict | bytes, problems: tuple[Problem, ...] = ()) -> IndexConnection:
+    """The same index as the server's tools get it: with rows as sqlite3.Row, and with these open problems."""
+    connection = sqlite3.connect(_build_index(tmp_path, documents), factory=IndexConnection)
+    connection.problems = problems
     connection.row_factory = sqlite3.Row
     return connection
 

@@ -33,6 +33,7 @@ infra = [
 ingest = [
     "openpyxl>=3.1.0",
     "pyyaml>=6.0",
+    "tzdata>=2026.1",
 ]
 # Packed into the server function (infra/build.sh).
 server = ["mcp>=2.4.0", "mangum>=0.22.0", "tzdata>=2026.1"]

@@ -51,3 +51,7 @@ _Avoid_: backup, history bucket
 **Ingest Check**:
 The daily comparison of the Upload Inbox, the Raw Archive and the Health Index. It processes what is missing and tells the user what still needs them.
 _Avoid_: health check, monitor, reconciliation
+
+**Open Problem**:
+Something the Ingest Check could not repair, with the data and the days it affects. It stays open until a later check no longer finds it.
+_Avoid_: error, incident, alert
