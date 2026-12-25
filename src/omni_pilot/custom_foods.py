@@ -12,7 +12,7 @@ from typing import TypedDict
 
 import yaml
 
-from omni_pilot.matcher import UsdaMacros
+from omni_pilot.analysis_inputs import recipe_macros as recipe_macros
 
 _RECIPE_KEYS = {"foods", "ingredients"}
 _INGREDIENT_KEYS = {"fdc_id", "amount"}
@@ -151,24 +151,4 @@ def _parse_recipe(name: str, body: object) -> Recipe:
         name=name,
         foods=[food.strip() for food in foods],
         ingredients=[Ingredient(fdc_id=fdc_id, share=amount / total) for fdc_id, amount in amounts],
-    )
-
-
-def recipe_macros(ingredients: list[tuple[float, UsdaMacros]]) -> UsdaMacros:
-    """Share-weighted macros of a recipe, from (share, macros) pairs.
-
-    A macro that any ingredient lacks is None: a partial sum would look like a
-    real, lower value.
-    """
-    def combined(key: str) -> float | None:
-        values = [macros[key] for _, macros in ingredients]
-        if any(value is None for value in values):
-            return None
-        return sum(share * value for (share, _), value in zip(ingredients, values))
-
-    return UsdaMacros(
-        protein_g=combined("protein_g"),
-        fat_g=combined("fat_g"),
-        carbs_g=combined("carbs_g"),
-        fiber_g=combined("fiber_g"),
     )

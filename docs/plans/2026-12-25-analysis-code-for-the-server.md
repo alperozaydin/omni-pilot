@@ -40,7 +40,7 @@
 **Interfaces:**
 - Produces: `omni_pilot.analysis_inputs` with `LowConfidenceMatch`, `RecipePart`, `CustomFoodMatch`, `EnrichmentResult`, `LastDayCheck`, `RETINOL_KEY`, `get_nutrient_target(nutrient_key: str, ref_ranges: dict) -> tuple[float | None, float | None, str]`, `recipe_macros(ingredients: list[tuple[float, UsdaMacros]]) -> UsdaMacros`
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_analysis_inputs.py`
+- [x] **Step 1: Write the failing tests** in `tests/test_analysis_inputs.py`
 
 ```python
 """The analysis has to load on the MCP server, whose package has none of the app's dependencies."""
@@ -85,19 +85,19 @@ def test_moved_names_stay_available_in_their_old_module(module, name):
     assert getattr(module, name) is getattr(analysis_inputs, name)
 ```
 
-- [ ] **Step 2: Run them:** `uv run pytest tests/test_analysis_inputs.py -v`. Expected: collection fails, `cannot import name 'analysis_inputs'`.
+- [x] **Step 2: Run them:** `uv run pytest tests/test_analysis_inputs.py -v`. Expected: collection fails, `cannot import name 'analysis_inputs'`.
 
-- [ ] **Step 3: Create `analysis_inputs.py`** by moving the eight names with their docstrings and comments, unchanged. The module docstring says what it is for: what the analysis takes in, standard library only, because the MCP server's package has none of the app's dependencies. The only import from the app is `UsdaMacros` from `matcher.py`.
+- [x] **Step 3: Create `analysis_inputs.py`** by moving the eight names with their docstrings and comments, unchanged. The module docstring says what it is for: what the analysis takes in, standard library only, because the MCP server's package has none of the app's dependencies. The only import from the app is `UsdaMacros` from `matcher.py`.
 
-- [ ] **Step 4: Import the names back** in `enricher.py`, `parser.py`, `config.py` and `custom_foods.py`. Use the form `from omni_pilot.analysis_inputs import X as X` for a name the module doesn't use itself. `enricher.py` keeps importing `recipe_macros`. `analyzer.py` takes everything from `analysis_inputs` and `matcher`. Remove imports that are no longer used.
+- [x] **Step 4: Import the names back** in `enricher.py`, `parser.py`, `config.py` and `custom_foods.py`. Use the form `from omni_pilot.analysis_inputs import X as X` for a name the module doesn't use itself. `enricher.py` keeps importing `recipe_macros`. `analyzer.py` takes everything from `analysis_inputs` and `matcher`. Remove imports that are no longer used.
 
-- [ ] **Step 5: Run all tests:** `uv run pytest -q`. Expected: all pass, with no change to an existing test.
+- [x] **Step 5: Run all tests:** `uv run pytest -q`. Expected: all pass, with no change to an existing test.
 
-- [ ] **Step 6: Run the skill's tool:** `PYTHONPATH=src uv run python .agents/skills/omni-pilot-custom-foods/scripts/recipe_tool.py --help`. Expected: its help text, no `ImportError`.
+- [x] **Step 6: Run the skill's tool:** `PYTHONPATH=src uv run python .agents/skills/omni-pilot-custom-foods/scripts/recipe_tool.py --help`. Expected: its help text, no `ImportError`.
 
-- [ ] **Step 7: Update `CLAUDE.md`:** add an `analysis_inputs.py` bullet under `analyzer.py` in Architecture (what it holds, standard library only and why, `test_the_analysis_loads_without_any_installed_package`), and correct the places that say `get_nutrient_target` is in `config.py` and `recipe_macros` in `custom_foods.py`.
+- [x] **Step 7: Update `CLAUDE.md`:** add an `analysis_inputs.py` bullet under `analyzer.py` in Architecture (what it holds, standard library only and why, `test_the_analysis_loads_without_any_installed_package`), and correct the places that say `get_nutrient_target` is in `config.py` and `recipe_macros` in `custom_foods.py`.
 
-- [ ] **Step 8: Commit:** `refactor: let the analysis load without installed packages`
+- [x] **Step 8: Commit:** `refactor: let the analysis load without installed packages`
 
 ---
 

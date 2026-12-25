@@ -5,10 +5,8 @@ import logging
 from collections import defaultdict
 from typing import TypedDict
 
-from omni_pilot.config import get_nutrient_target
-from omni_pilot.enricher import RETINOL_KEY, EnrichmentResult
+from omni_pilot.analysis_inputs import RETINOL_KEY, EnrichmentResult, LastDayCheck, get_nutrient_target
 from omni_pilot.matcher import WeightEstimate
-from omni_pilot.parser import LastDayCheck
 
 logger = logging.getLogger(__name__)
 

@@ -14,7 +14,15 @@ from tinydb.queries import QueryLike
 from tinydb.table import Table
 
 from omni_pilot import matcher
-from omni_pilot.custom_foods import CustomFoods, Recipe, no_custom_foods, recipe_macros
+from omni_pilot.analysis_inputs import (
+    RETINOL_KEY,
+    CustomFoodMatch,
+    EnrichmentResult,
+    LowConfidenceMatch,
+    RecipePart,
+    recipe_macros,
+)
+from omni_pilot.custom_foods import CustomFoods, Recipe, no_custom_foods
 from omni_pilot.matcher import Candidate, LoggedMacros, LoggedTotals, UsdaMacros
 
 logger = logging.getLogger(__name__)
@@ -28,58 +36,6 @@ NOT_FOUND_TTL_DAYS = 30
 SEARCH_PAGE_SIZE = 25
 # USDA's search endpoint rejects "/" and intermittently rejects brackets (HTTP 400).
 _UNSAFE_QUERY_CHARS = re.compile(r"[()\[\]{}/\\]")
-
-
-class LowConfidenceMatch(TypedDict):
-    usda_name: str
-    macro_distance: float | None
-
-
-class RecipePart(TypedDict):
-    share: float
-    fdc_id: int
-    usda_name: str
-    per_100g: dict[str, float | None]
-
-
-class CustomFoodMatch(TypedDict):
-    recipe: str
-    parts: list[RecipePart]
-    macro_distance: float | None
-    # The food's logged weight is a placeholder, so macro_distance was taken at
-    # the grams fitted to the recipe (matcher.fitted_distance).
-    weight_unknown: bool
-
-
-class EnrichmentResult(TypedDict):
-    """Outcome of enriching a set of foods.
-
-    "Deliberately skipped", "USDA has no such food" and "USDA could not be
-    asked" are different facts and are kept in separate sets, so profiles
-    never carries None for any of them.
-    """
-
-    profiles: dict[str, dict[str, float | None]]
-    skipped: set[str]
-    # The USDA search ran and found nothing: the food needs a custom recipe.
-    not_in_usda: set[str]
-    # USDA could not be asked, or a recipe ingredient could not be fetched:
-    # retried next run.
-    lookup_failed: set[str]
-    # Gemini gave no translation this run: not searched in USDA under the
-    # German name (that finds nothing, or a wrong food), retried next run.
-    untranslated: set[str]
-    # Resolved foods whose USDA match fits the logged macros poorly. They stay
-    # in profiles and are counted; the report names them.
-    low_confidence: dict[str, LowConfidenceMatch]
-    # Foods covered by a custom recipe, built from its ingredients. They are
-    # never in profiles: the analyzer counts them ingredient by ingredient, so
-    # an ingredient missing a nutrient costs only its own share of coverage.
-    custom: dict[str, CustomFoodMatch]
-    # Per-100 g macros of each resolved food's match: the USDA food's, or the
-    # recipe's combined ones. Placeholder weights are fitted against them
-    # (matcher.estimate_weights). A USDA food without stored macros is absent.
-    matched_macros: dict[str, UsdaMacros]
 
 
 class FoodMatch(TypedDict):
@@ -352,9 +308,6 @@ def fetch_usda_food(fdc_id: int, api_key: str) -> dict | None:
     if food == "gone":
         logger.error("USDA has no food with FDC ID %s — check custom_foods.yaml", fdc_id)
     return food if isinstance(food, dict) else None
-
-
-RETINOL_KEY = "retinol_mcg"
 
 
 def fill_retinol(

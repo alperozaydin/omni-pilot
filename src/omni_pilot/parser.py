@@ -12,6 +12,7 @@ from typing import TypedDict
 import openpyxl
 import yaml
 
+from omni_pilot.analysis_inputs import LastDayCheck
 from omni_pilot.macrofactor import (
     FOOD_LOG_SHEET,
     NEEDED_FOOD_COLUMNS,
@@ -46,15 +47,6 @@ class FoodEntry(TypedDict):
 
 class MissingColumnsError(MacroFactorError):
     """The Food Log lacks a column the analysis needs, most likely because MacroFactor renamed it."""
-
-
-class LastDayCheck(TypedDict):
-    date: str
-    logged_kcal: float
-    # The day's MacroFactor expenditure (TDEE); None when the export has none for it.
-    expenditure_kcal: float | None
-    # Logged under PARTIAL_DAY_SHARE of the expenditure: the day was still being logged.
-    partial: bool
 
 
 @contextmanager
