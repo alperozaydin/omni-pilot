@@ -226,6 +226,17 @@ Only after the user has approved the diff and the deploy:
 4. Turn the alarm's actions on by hand, set the alarm off, wait for the email and turn them off again.
 5. Read the logs. Note the run time and the alarm's cost in BAR-150.
 
+**Results (25 Dec 2026):**
+
+- Both stacks are deployed, with the schedule and the alarm's emails switched off.
+- The first `make ingest-check` found nothing to repair and sent one email, about the missing Watch Workouts. A second run right after found the same problem and sent none.
+- The answer about the last workout had the line about the open problem, an answer about nutrition didn't. Both were asked through Claude's connector.
+- The runs took 1.5 and 0.7 seconds and at most 128 of the 512 MB. The logs hold only what they may.
+- Each run looks again at a few older uploads whose newer version is already archived, as expected (§2).
+- The alarm's test email was sent, and its emails are switched off again. The metric counted both finished checks. AWS evaluates an alarm over more than a day only about once an hour, so it is slow to go back to OK.
+- The user confirmed the address with the link in the email, not as in §11, and is fine with it. So an email's unsubscribe link works without an AWS login.
+- There is one alarm and one custom metric, which is within the free tier.
+
 ## 14. Documentation
 
 - **README:** what the emails mean, confirming the address, `make ingest-check`.
