@@ -183,7 +183,7 @@ git commit -m "feat: push merges changes to different foods (BAR-188)"
 **Interfaces:**
 - Consumes: `StillChangingError` from Task 2.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Beside the existing push tests, through the commands with `FakeS3Client`:
 
@@ -194,23 +194,23 @@ Beside the existing push tests, through the commands with `FakeS3Client`:
 | `test_update_mapping_goes_through_when_another_food_changed` | The cloud adds B between pull and push: exit code 0, S3 has the new text and B |
 | `test_analyze_that_gave_up_says_to_run_it_again` | `push` raises `StillChangingError`: exit code 1, `Results were not saved to S3:` and `Run analyze again.`, and not `make push` |
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/test_cli.py -q`
 Expected: `test_push_that_gave_up_says_to_push_again` fails. The others may pass already: they pin what Task 2 made possible
 
-- [ ] **Step 3: Implement and update the docs**
+- [x] **Step 3: Implement and update the docs**
 
 - `_push_or_exit`: a `StillChangingError` gets the hint ``Your local changes are kept. Run `make push` again.``
 - `CLAUDE.md`: in "S3 storage", the copy, the merge and `food_db_merge.py`. In "Key invariants", replace "there is no merge" in the Push entry with the rules (a food's lookup text and match are one unit, who wins, what refuses, the fetch order, 4 tries) and name the tests that pin them.
 - `README.md`, "Sharing Data Across Devices (S3)": the bullet "Push never overwrites a newer file" says what is merged, when a push is refused and what to do then.
 
-- [ ] **Step 4: Run everything**
+- [x] **Step 4: Run everything**
 
 Run: `make test && make lint && make test-cloud`
 Expected: all pass
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/omni_pilot/cli.py tests/test_cli.py CLAUDE.md README.md
