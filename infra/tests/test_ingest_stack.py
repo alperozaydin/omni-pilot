@@ -151,9 +151,9 @@ def test_an_alarm_when_no_check_finished(by_switch, switched_on):
     assert {key: alarm[key] for key in expected} == expected
 
 
-def test_it_is_off_until_the_go_live():
+def test_it_is_on_since_the_go_live():
     app = (Path(__file__).parents[1] / "app.py").read_text()
-    assert re.findall(r"^CHECK_SWITCHED_ON = .*$", app, re.MULTILINE) == ["CHECK_SWITCHED_ON = False"]
+    assert re.findall(r"^CHECK_SWITCHED_ON = .*$", app, re.MULTILINE) == ["CHECK_SWITCHED_ON = True"]
     assert "check_switched_on=CHECK_SWITCHED_ON," in app
 
 

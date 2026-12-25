@@ -12,10 +12,6 @@ def template():
     return Template.from_stack(stack)
 
 
-def _statements(policies):
-    return [s for p in policies.values() for s in p["Properties"]["PolicyDocument"]["Statement"]]
-
-
 def _as_list(value):
     return value if isinstance(value, list) else [value]
 
@@ -54,29 +50,52 @@ def test_bucket_requires_tls(template):
         Match.object_like({"Effect": "Deny", "Condition": {"Bool": {"aws:SecureTransport": "false"}}})])}})
 
 
-def test_app_user_can_only_list_and_use_its_own_files(template):
-    template.has_resource_properties("AWS::IAM::User", {"UserName": "omni-pilot-app"})
-    policies = template.find_resources("AWS::IAM::Policy")
-    assert len(policies) == 1
-    statements = _statements(policies)
-    actions = {a for s in statements for a in _as_list(s["Action"])}
-    assert actions == {"s3:ListBucket", "s3:GetObject", "s3:PutObject"}
+def _rights(template, user_name):
+    """Action -> the resources one user may use it on, from the only policy attached to that user."""
+    [user_id] = template.find_resources("AWS::IAM::User", {"Properties": {"UserName": user_name}})
+    [policy] = [p for p in template.find_resources("AWS::IAM::Policy").values()
+                if {"Ref": user_id} in p["Properties"]["Users"]]
+    assert policy["Properties"]["Users"] == [{"Ref": user_id}]
+    statements = policy["Properties"]["PolicyDocument"]["Statement"]
     assert all(s["Effect"] == "Allow" for s in statements)
+    rights = {}
+    for statement in statements:
+        for action in _as_list(statement["Action"]):
+            rights.setdefault(action, []).extend(_as_list(statement["Resource"]))
+    return rights
 
-    bucket_id = next(iter(template.find_resources("AWS::S3::Bucket")))
-    bucket_arn = {"Fn::GetAtt": [bucket_id, "Arn"]}
-    by_action = {a: s["Resource"] for s in statements for a in _as_list(s["Action"])}
-    assert by_action["s3:ListBucket"] == bucket_arn
-    own_files = ["food_db.json", "food_mappings.yaml", "custom_foods.yaml", "exports/*"]
-    assert by_action["s3:GetObject"] == [{"Fn::Join": ["", [bucket_arn, f"/{name}"]]} for name in own_files]
-    assert by_action["s3:PutObject"] == by_action["s3:GetObject"]
+
+def _bucket_arn(template):
+    return {"Fn::GetAtt": [next(iter(template.find_resources("AWS::S3::Bucket"))), "Arn"]}
+
+
+def _objects(template, *names):
+    return [{"Fn::Join": ["", [_bucket_arn(template), f"/{name}"]]} for name in names]
+
+
+def test_there_are_two_users_with_one_policy_each(template):
+    template.resource_count_is("AWS::IAM::User", 2)
+    template.resource_count_is("AWS::IAM::Policy", 2)
+
+
+def test_app_user_can_only_list_and_use_its_own_files(template):
+    own_files = _objects(template, "food_db.json", "food_mappings.yaml", "custom_foods.yaml", "exports/*")
+    assert _rights(template, "omni-pilot-app") == {
+        "s3:ListBucket": [_bucket_arn(template)], "s3:GetObject": own_files, "s3:PutObject": own_files}
+
+
+def test_phone_user_can_only_upload_and_delete_its_workouts(template):
+    assert _rights(template, "omni-pilot-phone") == {
+        "s3:PutObject": _objects(template, "workouts/*", "manual/*", "macrofactor/*"),
+        "s3:DeleteObject": _objects(template, "workouts/*"),
+    }
 
 
 def test_no_access_key_and_no_console_login(template):
     template.resource_count_is("AWS::IAM::AccessKey", 0)
-    user = next(iter(template.find_resources("AWS::IAM::User").values()))
-    assert "LoginProfile" not in user["Properties"]
+    for user in template.find_resources("AWS::IAM::User").values():
+        assert "LoginProfile" not in user["Properties"]
 
 
 def test_outputs_bucket_and_user_names_only(template):
-    assert set(template.find_outputs("*")) == {"BucketName", "UserName"}
+    assert set(template.find_outputs("*")) == {"BucketName", "UserName", "PhoneUserName"}

@@ -227,7 +227,7 @@ The S3 bucket holds the one shared copy of `food_db.json`, `food_mappings.yaml`,
 
 ## Workouts and Nutrition in the Cloud
 
-Two kinds of files are kept and made queryable by themselves, once they land in the bucket: a workout that `My Workouts` exported from the Apple Watch (JSON, under `workouts/` or `manual/`), and a MacroFactor export (`.xlsx`, under `macrofactor/`). An AWS Lambda function, `omni-pilot-ingest`, does both.
+Two kinds of files are kept and made queryable by themselves, once they land in the bucket: a workout that `My Workouts` exported from the Apple Watch (JSON, under `workouts/` or `manual/`), and a MacroFactor export (`.xlsx`, under `macrofactor/`). An AWS Lambda function, `omni-pilot-ingest`, does both. The phone uploads them with a key that can't read or list anything in the bucket.
 
 **A workout:**
 
@@ -289,7 +289,7 @@ It waits for the result and prints how many files it processed, if it sent an em
 
 If no check has finished for 26 hours, a CloudWatch alarm sends an email that doesn't depend on our code. It arrives up to 3 hours later than that.
 
-**The schedule and the alarm's emails are switched off** until the phone uploads to this bucket (`CHECK_SWITCHED_ON` in `infra/app.py`). `make ingest-check` works either way. The emails need a confirmed address, see [Deploying the AWS Stacks](#deploying-the-aws-stacks).
+`CHECK_SWITCHED_ON` in `infra/app.py` turns the schedule and the alarm's emails on and off together, with a deploy of `OmniPilotIngest`. After turning them on, run `make ingest-check` right away, or the alarm goes off before the first morning. The command works either way. The emails need a confirmed address, see [Deploying the AWS Stacks](#deploying-the-aws-stacks).
 
 ---
 
@@ -369,7 +369,7 @@ Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`),
 
 Three stacks are defined with AWS CDK in `infra/`, all in `eu-central-1`:
 
-- **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and the `omni-pilot-app` IAM user. The user can list the bucket, read and write the three data files and `exports/`, and delete nothing.
+- **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and two IAM users. `omni-pilot-app` can list the bucket, read and write the three data files and `exports/`, and delete nothing. `omni-pilot-phone`, for the `My Workouts` app, can upload to `workouts/`, `manual/` and `macrofactor/` and delete under `workouts/`, and can't read or list anything.
 - **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
 - **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function can read the Health Index, the archived workouts and the fingerprints of the tokens. It can write nothing but its own log, and delete nothing.
 
@@ -400,7 +400,8 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
    ```
    `OmniPilotData` has the bucket, so it has to exist before the other two are useful. If you deploy one stack at a time, start with it. The first deploy of `OmniPilotServer` waits some minutes until AWS has checked the new certificate through DNS.
 5. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
-6. After the first deploy of `OmniPilotIngest`, Amazon sends an email to confirm the address for the daily check. **Don't click its link.** An address confirmed that way can be unsubscribed by anyone who opens the unsubscribe link in a later email, also by a mail scanner. Instead:
+6. In the same place, create one access key for `omni-pilot-phone` and type it into `My Workouts` on the iPhone, under **Automatic export… → Set up S3…**, with the bucket `omni-pilot-data` and the region `eu-central-1`. **Check** has to say "Connected". Keep the key nowhere else: if it gets lost, create a new one and delete the old one.
+7. After the first deploy of `OmniPilotIngest`, Amazon sends an email to confirm the address for the daily check. **Don't click its link.** An address confirmed that way can be unsubscribed by anyone who opens the unsubscribe link in a later email, also by a mail scanner. Instead:
    1. Copy the link "Confirm subscription" from the email.
    2. In the AWS console, open SNS → Topics → `omni-pilot-alerts`, and choose the subscription.
    3. Choose "Confirm subscription" and paste the link.
