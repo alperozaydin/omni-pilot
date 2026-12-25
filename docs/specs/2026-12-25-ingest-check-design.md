@@ -93,7 +93,7 @@ Worked out after the repair, from what is still wrong.
 
 It counts days without data, not days since the last upload.
 
-- **Nutrition is missing** for a day without a Daily Nutrition Log.
+- **Nutrition is missing** for a day without a Daily Nutrition Log. A day that only has food logged ahead, in an export made before it, is missing too.
 - **Strength data is missing** for a day with a strength Watch Workout whose sets are missing because no export covers the day, or none that covers it has a later session. These are the reasons `get_workout` already gives, from the same code. A day without lifting is never missing.
 - **One reminder for all days together,** with one weekly rhythm, so a new day doesn't cause a new email every morning.
 - The email names the days and the date the export has to start from, which is the earliest of them.
@@ -115,12 +115,12 @@ Subject: Omni Pilot: 1 new problem, 1 still open
 NEW
 
 A Watch Workout uploaded on Mon 5 Jan 2026 can't be read.
-  What to do: export that workout again from My Workouts.
+  What to do: Export that workout again from My Workouts.
 
 STILL OPEN
 
 Nutrition is missing for Tue 2 Dec 2025 to Thu 4 Dec 2025.
-  What to do: share a MacroFactor export that starts on Tue 2 Dec 2025 or earlier.
+  What to do: Share a MacroFactor export that starts on Tue 2 Dec 2025 or earlier.
   After Sat 31 Jan 2026, Tue 2 Dec 2025 can no longer be exported.
 ```
 
@@ -204,7 +204,7 @@ The rules of the earlier designs stay. Each repaired or failed file gets the lin
 
 ## 13. Tests
 
-All data is made up, and "today" is given. No test talks to AWS. `moto` fakes S3 and SNS.
+All data is made up, and "today" is given. No test talks to AWS. `moto` fakes S3. SNS is faked by hand, because `moto` never counts a confirmed subscription.
 
 - **Repair:** a lost event; an overwritten and a deleted upload; 60 and 61 days; a file that is already archived isn't downloaded; an unreadable file that a fix makes readable; a missing, broken and outdated index; a deleted alias file; 20 and 21 missing files; one failing file between others; an S3 error while listing.
 - **Problems:** every row of §6 on the last day without and the first day with a problem, and solved again. Everything that isn't reported.

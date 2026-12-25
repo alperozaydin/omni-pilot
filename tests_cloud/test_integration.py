@@ -1,14 +1,16 @@
 """The whole chain: files land in the bucket, and the function runs for every event S3 would send."""
 import itertools
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from omni_pilot_cloud import TOKEN_PATH
 from omni_pilot_cloud.handler import run
+from omni_pilot_cloud.ingest_check import Topic
 from omni_pilot_cloud.server.app import start
 from omni_pilot_cloud.server.login import Tokens, fingerprint
 from tests_cloud.helpers import (
+    FakeSns,
     call,
     deliver,
     export_file,
@@ -21,6 +23,7 @@ from tests_cloud.helpers import (
     simple_document,
     strength_set,
     upload,
+    uploaded,
     versions,
     watch_document,
     watch_file,
@@ -196,12 +199,23 @@ def test_from_a_shared_export_to_the_answer(store, ssm, tmp_path, keep_running):
         "Data has arrived up to: nutrition Sun 4 Jan 2026, strength sessions Mon 5 Jan 2026, no workouts yet.")
 
 
+class Clock:
+    """The time for both functions: noon on Tue 6 Jan 2026, until a test moves it on."""
+
+    now = datetime(2026, 1, 6, 12, tzinfo=UTC)
+
+
 @pytest.fixture
-def ask(store, ssm, tmp_path, keep_running):
-    """ask(tool, …) → the answer over HTTP, on Tue 6 Jan 2026."""
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def ask(store, ssm, tmp_path, keep_running, clock):
+    """ask(tool, …) → the answer over HTTP."""
     ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
     server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server",
-                                now=lambda: datetime(2026, 1, 6, 12, tzinfo=UTC)))
+                                now=lambda: clock.now))
 
     def answer(tool: str, **arguments) -> str:
         status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
@@ -270,3 +284,61 @@ def test_a_strength_only_export_updates_strength_and_leaves_nutrition_alone(stor
     after = ask("get_nutrition", start_date="2026-01-02", end_date="2026-01-04")
     assert after.rpartition("\n\n")[0] == before.rpartition("\n\n")[0]
     assert "Test Squat | 50 × 8 @2" in ask("get_workout")
+
+
+@pytest.fixture
+def check(store, clock):
+    """check() runs the Ingest Check and returns the emails it sent so far."""
+    sns = FakeSns()
+
+    def run_check() -> list[dict]:
+        run({"command": "check"}, store, Topic(sns, "arn"), clock.now)
+        return sns.sent
+
+    return run_check
+
+
+# Every day since November, so that no nutrition is missing.
+TWO_MONTHS = export_file([quick_day(f"{date(2025, 11, 1) + timedelta(days=n)}", 2000) for n in range(67)],
+                         made="2026-01-06T11:00:00")
+
+
+def test_a_broken_file_is_emailed_once_and_named_only_where_it_matters(store, monkeypatch, clock, ask, check):
+    share(store, TWO_MONTHS)
+    arrive(store, ("workouts/a.json", sample_run()),
+           ("workouts/b.json", simple_document("DECEMBER", start="2025-12-10T07:00:00+01:00")))
+    upload(store, "workouts/broken.json", b"broken")
+    deliver(store)
+    [unreadable] = store.list_keys("archive/unreadable/")
+    uploaded(store, monkeypatch, {unreadable: datetime(2026, 1, 5, 9, tzinfo=UTC)})
+
+    [email] = check()
+    assert email["Subject"] == "Omni Pilot: 1 new problem"
+    assert "A Watch Workout uploaded on Mon 5 Jan 2026 can't be read." in email["Message"]
+    clock.now += timedelta(days=1)
+    assert len(check()) == 1
+
+    line = "\nOpen problem: a Watch Workout uploaded on Mon 5 Jan 2026 can't be read, so it may be missing here.\nData"
+    assert line in ask("get_workout", date="2026-01-05")
+    assert "Open problem" not in ask("get_nutrition", start_date="2026-01-05", end_date="2026-01-05")
+    assert "Open problem" not in ask("list_workouts", start_date="2025-12-01", end_date="2025-12-31")
+    clock.now += timedelta(days=3)  # no check has run since
+    assert "Open problem" not in ask("get_workout", date="2026-01-05")
+
+
+def test_a_file_whose_event_got_lost_is_picked_up(store, ask, check):
+    share(store, TWO_MONTHS)
+    upload(store, "workouts/a.json", watch_file(sample_run()))
+    assert check() == []
+    assert "Average heart rate: 150 bpm" in ask("get_workout")
+    before = versions(store, INDEX)
+    deliver(store)  # the event of the upload after all, and those of the check's own copies
+    assert versions(store, INDEX) == before
+
+
+def test_a_strength_only_export_causes_no_email(store, ask, check):
+    share(store, TWO_MONTHS, STRENGTH_ONLY)
+    arrive(store, ("workouts/a.json", lift("LIFT")))
+    assert check() == []
+    answer = ask("get_workout")
+    assert "Test Squat | 50 × 8 @2" in answer and "Open problem" not in answer

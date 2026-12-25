@@ -251,7 +251,7 @@ cp config/exercise_aliases.example.yaml config/exercise_aliases.yaml
 aws s3 cp config/exercise_aliases.yaml s3://omni-pilot-data/exercise_aliases.yaml
 ```
 
-A new upload replaces the old names within a minute. If something in the file is wrong, no names are joined until it is fixed, and the log says what is wrong without naming an exercise. After deleting the file from the bucket, run `make rebuild-index`.
+A new upload replaces the old names within a minute. If something in the file is wrong, no names are joined until it is fixed, and the log says what is wrong without naming an exercise. After deleting the file from the bucket, run `make rebuild-index`, or let the check below notice it.
 
 The index can always be built again from the archive, with your AWS login:
 
@@ -262,6 +262,34 @@ make rebuild-index
 It waits for the result, prints how many workouts and exports are in the index (`Health Index rebuilt: 3 workouts, 2 exports`) and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout or export starts the rebuild.
 
 The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone, a food, an exercise or another value from a file.
+
+### The Daily Check
+
+A file can get lost on the way: S3's event never arrives, a run fails, the phone stops uploading, or nobody shares an export before MacroFactor can't export those days any more (it goes back about 60 days). So every morning at 8:00 Berlin time, the ingest function compares the uploads of the last 60 days, the archive and the index, and processes what is missing. If something is still wrong afterwards, you get one email that says what happened and what to do. No email means that all is well.
+
+| The email says | It comes |
+| :--- | :--- |
+| A file can't be copied to the archive or added to the index, `exercise_aliases.yaml` is broken, or the index can't be built | every 7 days until it is solved |
+| MacroFactor's export lacks a column that the backend needs | every 7 days until it is solved |
+| No workout has arrived for 5 days or more. After a rest week, there is nothing to do | every 7 days until one arrives |
+| Nutrition is missing for days that are 30 to 60 days old, or the sets of a strength workout on such a day. It names the day your next export has to start from | every 7 days until an export brings them, or the days are too old to export |
+| A strength session has no workout from the watch | once |
+| A file can't be read | once |
+| MacroFactor's export has columns or sheets that the backend doesn't know | once |
+
+An email never holds a health value, a file name from the phone, or the name of a food, an exercise or a session. Claude's answers mention an open problem too, in one line, but only when it affects the days and the kind of data you asked about.
+
+To run the check now, with your AWS login:
+
+```bash
+make ingest-check
+```
+
+It waits for the result and prints how many files it processed, if it sent an email, and every open problem. The exit code is 1 only when the check itself failed.
+
+If no check has finished for 26 hours, a CloudWatch alarm sends an email that doesn't depend on our code. It arrives up to 3 hours later than that.
+
+**The schedule and the alarm's emails are switched off** until the phone uploads to this bucket (`CHECK_SWITCHED_ON` in `infra/app.py`). `make ingest-check` works either way. The emails need a confirmed address, see [Deploying the AWS Stacks](#deploying-the-aws-stacks).
 
 ---
 
@@ -330,6 +358,7 @@ A name that already exists is refused, because a new token under it would cut of
 
 - **401:** no token arrived, or the server doesn't know it: it was removed, copied wrong, or pasted with "Bearer" in front. Create a new one (see [Replace a Token](#replace-a-token)) and connect the client again.
 - **"The Health Index has to be rebuilt":** run `make rebuild-index`.
+- **"Open problem: …" at the end of an answer:** the [daily check](#the-daily-check) found that something is missing from the data behind this answer. `make ingest-check` shows what to do about it. The line goes away when a check no longer finds the problem, or 2 days after the last check.
 - **The data ends earlier than expected:** the last line of each answer names the last day of each kind of data, such as `Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, strength sessions Sat 3 Jan 2026.` A later workout or export hasn't reached the bucket yet, or its file couldn't be read. The log of `omni-pilot-ingest` has a line for every file that arrived.
 
 Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`), with the client, the tool, the outcome, the size and the duration of each request, and API Gateway's (`/aws/apigateway/omni-pilot-server`), with the time, the method, the status and the duration, also of requests it refused because there were too many. Neither ever holds a token, a detail of a question such as a date, a figure, a food or an exercise from an answer, or an IP address.
@@ -341,7 +370,7 @@ Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`),
 Three stacks are defined with AWS CDK in `infra/`, all in `eu-central-1`:
 
 - **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and the `omni-pilot-app` IAM user. The user can list the bucket, read and write the three data files and `exports/`, and delete nothing.
-- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it, its log, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
+- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
 - **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function can read the Health Index, the archived workouts and the fingerprints of the tokens. It can write nothing but its own log, and delete nothing.
 
 You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). The server also needs a domain of yours with a hosted zone in Route 53, in the same account. Docker is not needed.
@@ -355,7 +384,7 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
    cp infra/deploy.env.example infra/deploy.env
    ```
    Fill in all three. Every stack command needs all of them, also with `STACK=…`, and stops with the name of a missing one:
-   - `OMNI_PILOT_ALERT_EMAIL`: the email address for the budget.
+   - `OMNI_PILOT_ALERT_EMAIL`: the email address for the budget, the daily check and its alarm.
    - `OMNI_PILOT_MCP_HOSTNAME`: the hostname of the MCP server, exactly one level below the domain of your hosted zone, such as `mcp.example.com`.
    - `OMNI_PILOT_HOSTED_ZONE_ID`: the ID of the Route 53 hosted zone for that domain (`example.com`).
 
@@ -371,6 +400,12 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
    ```
    `OmniPilotData` has the bucket, so it has to exist before the other two are useful. If you deploy one stack at a time, start with it. The first deploy of `OmniPilotServer` waits some minutes until AWS has checked the new certificate through DNS.
 5. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
+6. After the first deploy of `OmniPilotIngest`, Amazon sends an email to confirm the address for the daily check. **Don't click its link.** An address confirmed that way can be unsubscribed by anyone who opens the unsubscribe link in a later email, also by a mail scanner. Instead:
+   1. Copy the link "Confirm subscription" from the email.
+   2. In the AWS console, open SNS → Topics → `omni-pilot-alerts`, and choose the subscription.
+   3. Choose "Confirm subscription" and paste the link.
+
+   Unsubscribing then needs an AWS login. Until the address is confirmed, `make ingest-check` fails with `no email address is confirmed for the alerts` when it has something to send.
 
 Destroying the data stack keeps the bucket and its data.
 
