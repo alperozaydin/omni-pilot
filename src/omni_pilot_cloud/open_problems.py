@@ -10,7 +10,8 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from typing import Literal, get_args
 
-Data = Literal["workouts", "nutrition", "strength", "recordings"]  # recordings: that a session has a Watch Workout
+# recordings: that a session has a Watch Workout. micronutrients: no tool asks about them yet.
+Data = Literal["workouts", "nutrition", "strength", "recordings", "micronutrients"]
 
 
 @dataclass(frozen=True)

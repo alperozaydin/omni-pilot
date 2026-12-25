@@ -16,6 +16,7 @@ import openpyxl
 from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import RANGES_KEY, SUPPLEMENTS_KEY, TRIGGER_PREFIXES, health_index
+from omni_pilot_cloud.config_files import read_config, replace_config
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.open_problems import Problem
@@ -543,6 +544,8 @@ def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...]) -> Path:
     path = tmp_path / "built-index" / "health.sqlite"
     path.parent.mkdir(exist_ok=True)
     with closing(health_index.create(path)) as connection:
+        for key, body in VALID_CONFIG.items():
+            replace_config(connection, key, read_config(key, body), '"e"')
         for document in documents:
             if isinstance(document, bytes):
                 export = read_export_file(document)
@@ -554,7 +557,7 @@ def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...]) -> Path:
 
 
 def index_file_of(tmp_path: Path, *documents: dict | bytes) -> bytes:
-    """A Health Index with these files in it (exports are bytes), as S3 would hold it.
+    """A Health Index with these files and VALID_CONFIG in it (exports are bytes), as S3 would hold it.
 
     Built in a folder of its own below `tmp_path`.
     """

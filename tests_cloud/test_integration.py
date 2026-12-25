@@ -1,10 +1,12 @@
 """The whole chain: files land in the bucket, and the function runs for every event S3 would send."""
 import itertools
+import json
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from omni_pilot_cloud import TOKEN_PATH
+from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.ingest_check import Topic
 from omni_pilot_cloud.server.app import start
@@ -22,6 +24,7 @@ from tests_cloud.helpers import (
     quick_day,
     sample_run,
     simple_document,
+    store_config,
     strength_set,
     upload,
     uploaded,
@@ -307,7 +310,11 @@ def test_a_strength_only_export_updates_strength_and_leaves_nutrition_alone(stor
 
 @pytest.fixture
 def check(store, clock):
-    """check() runs the Ingest Check and returns the emails it sent so far."""
+    """check() runs the Ingest Check and returns the emails it sent so far.
+
+    The bucket has valid supplements.yaml and reference_ranges.yaml, which arrive with the first `deliver` or check.
+    """
+    store_config(store)
     sns = FakeSns()
 
     def run_check() -> list[dict]:
@@ -361,3 +368,63 @@ def test_a_strength_only_export_causes_no_email(store, ask, check):
     assert check() == []
     answer = ask("get_workout")
     assert "Test Squat | 50 × 8 @2" in answer and "Open problem" not in answer
+
+
+def config_states(store) -> dict[str, str]:
+    return {row["source_key"]: row["state"] for row in index_rows(store)["config_files"]}
+
+
+def test_config_files_arrive_change_break_and_disappear(store, ask, check, clock):
+    share(store, TWO_MONTHS)
+    curve = {"heartRate": {"fields": ["t", "value"], "data": [[t, 140] for t in range(1200)]}}
+    arrive(store, ("workouts/run.json", sample_run(series=curve)), ("workouts/lift.json", lift("LIFT")))
+    assert config_states(store) == {"supplements.yaml": "ok", "reference_ranges.yaml": "ok"}
+    assert check() == []
+
+    clock.now += timedelta(days=1)  # Wed 7 Jan
+    upload(store, "supplements.yaml", b"zinc_mg: 7.5")  # its event gets lost
+    assert check() == []
+    [supplements] = [row for row in index_rows(store)["config_files"] if row["source_key"] == "supplements.yaml"]
+    assert json.loads(supplements["content_json"]) == {"zinc_mg": 7.5}
+    deliver(store)
+
+    clock.now += timedelta(days=1)  # Thu 8 Jan
+    upload(store, "supplements.yaml", b"zinc_mg: 7.5\nSECRET: 1")
+    with pytest.raises(IngestError):
+        deliver(store)
+    assert config_states(store) == {"supplements.yaml": "invalid", "reference_ranges.yaml": "ok"}
+    share(store, export_file([quick_day("2026-01-07", 2100, trend=80)], [food("2026-01-07")],
+                             [strength_set("2026-01-05")], made="2026-01-08T11:00:00"))
+    arrive(store, ("workouts/next.json", simple_document("NEXT", start="2026-01-08T07:00:00+01:00")))
+    assert calories(store)["2026-01-07"] == 2100
+    [email] = check()
+    assert email["Subject"] == "Omni Pilot: 1 new problem"
+    assert "supplements.yaml can't be used: line 2: unknown nutrient.\n" in email["Message"]
+    assert "Run `make edit-config NAME=supplements` in the omni-pilot repo." in email["Message"]
+    status = store.get("index/status.json").body.decode()
+    assert "config_file:supplements.yaml" in status
+    assert "SECRET" not in email["Message"] + status
+    answers = [
+        ask("get_workout"), ask("list_workouts"), ask("get_workout_series", workout_id=sample_run()["workout"]["id"]),
+        ask("get_nutrition"), ask("list_meals"), ask("get_fitness_trend"), ask("get_strength_progress"),
+        ask("get_exercise_history", exercise="Test Squat"), ask("get_training_summary")]
+    assert [text for text in answers if "Open problem" in text or "supplements" in text] == []
+
+    clock.now += timedelta(days=1)  # Fri 9 Jan
+    assert len(check()) == 1
+    clock.now += timedelta(days=6)  # Thu 15 Jan
+    arrive(store, ("workouts/later.json", simple_document("LATER", start="2026-01-15T07:00:00+01:00")))
+    assert [sent["Subject"] for sent in check()[1:]] == ["Omni Pilot: 1 problem still open"]
+
+    clock.now += timedelta(days=1)  # Fri 16 Jan
+    upload(store, "supplements.yaml", b"{}")
+    deliver(store)
+    assert config_states(store) == {"supplements.yaml": "ok", "reference_ranges.yaml": "ok"}
+    assert len(check()) == 2
+    assert json.loads(store.get("index/status.json").body)["problems"] == []
+
+    clock.now += timedelta(days=1)  # Sat 17 Jan
+    store._client.delete_object(Bucket="omni-pilot-data", Key="supplements.yaml")
+    assert "supplements.yaml is missing in S3.\n" in check()[-1]["Message"]
+    assert len(check()) == 3
+    assert config_states(store) == {"supplements.yaml": "missing", "reference_ranges.yaml": "ok"}

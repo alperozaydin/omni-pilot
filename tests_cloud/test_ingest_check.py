@@ -16,6 +16,7 @@ from tests_cloud.helpers import (
     refuse_puts,
     s3_error,
     simple_document,
+    store_config,
     store_exports,
     upload,
 )
@@ -33,7 +34,8 @@ def sns() -> FakeSns:
 
 @pytest.fixture
 def run(store, sns):
-    """Run the check some days after the first one."""
+    """Run the check some days after the first one. The bucket has valid supplements and targets."""
+    store_config(store)
     return lambda days=0: check(store, Topic(sns, ARN), NOW + timedelta(days=days))
 
 
@@ -56,7 +58,7 @@ def test_a_healthy_bucket_gets_no_email(store, run, sns):
     nutrition(store)
     workout(store, "2026-01-11")
     checked = run()
-    assert (checked.repaired, checked.problems, checked.emailed) == (2, (), False)
+    assert (checked.repaired, checked.problems, checked.emailed) == (4, (), False)
     assert (status(store).checked_at, status(store).problems) == (NOW, ())
     assert sns.sent == []
 
@@ -65,7 +67,7 @@ def test_the_first_run_on_an_empty_bucket(store, run, sns):
     checked = run()
     assert [problem.id for problem in checked.problems] == ["no_workouts", "missing_data"]
     assert index_rows(store)["watch_workouts"] == []
-    assert (checked.repaired, checked.emailed) == (0, True)
+    assert (checked.repaired, checked.emailed) == (2, True)
     [email] = sns.sent
     assert email["TopicArn"] == ARN
     assert email["Subject"] == "Omni Pilot: 2 new problems"
@@ -173,4 +175,4 @@ def test_a_repaired_file_is_no_problem(store, run, sns):
     workout(store, "2026-01-11")
     checked = run()
     assert [problem.kind for problem in checked.problems] == ["unreadable"]
-    assert checked.repaired == 2
+    assert checked.repaired == 4

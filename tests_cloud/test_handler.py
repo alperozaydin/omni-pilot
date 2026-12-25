@@ -20,6 +20,7 @@ from tests_cloud.helpers import (
     quick_day,
     s3_event,
     simple_document,
+    store_config,
     store_exports,
     upload,
     watch_file,
@@ -368,6 +369,7 @@ def _two_months() -> bytes:
 
 
 def test_the_check(store, log):
+    store_config(store)
     store_exports(store, _two_months())
     run({"command": "rebuild"}, store)
     log()
@@ -383,6 +385,7 @@ def test_the_check(store, log):
 
 def test_the_last_line_of_a_check_says_that_it_finished(store, log):
     """The alarm counts these lines."""
+    store_config(store)
     archive(store, GOOD, BAD)
     run(CHECK, store, Topic(FakeSns(), "arn"), NOW)
     lines = log()

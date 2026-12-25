@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 
 from omni_pilot.macrofactor import FOOD_LOG_SHEET, QUICK_EXPORT_SHEET
-from omni_pilot_cloud import ALIASES_KEY, EXPORT_INBOX_PREFIX, EXPORTS_PREFIX
+from omni_pilot_cloud import ALIASES_KEY, EXPORT_INBOX_PREFIX, EXPORTS_PREFIX, RANGES_KEY, SUPPLEMENTS_KEY, USER_FILES
 from omni_pilot_cloud.days import day, day_ranges, ranges, today_in_berlin
 from omni_pilot_cloud.jobs import safe_name
 from omni_pilot_cloud.open_problems import Affected, Data, Problem
@@ -21,8 +21,10 @@ from omni_pilot_cloud.repair import FailedFile, Repaired
 from omni_pilot_cloud.workout_links import STRENGTH_TYPES, why_missing
 
 # The kinds that only the index's content can tell.
-FROM_INDEX = frozenset(
-    {"missing_columns", "no_workouts", "missing_data", "no_workout_for", "unknown_columns", "unknown_sheets"})
+FROM_INDEX = frozenset({
+    "config_file", "missing_columns", "no_workouts", "missing_data", "no_workout_for", "unknown_columns",
+    "unknown_sheets",
+})
 
 NO_WORKOUT_DAYS = 5  # from this age of the last Watch Workout on
 MISSING_FROM_DAYS = 30  # before that, the next export may still bring the day
@@ -33,13 +35,17 @@ _WEEK = 7
 _WORKOUT, _EXPORT = "Watch Workout", "MacroFactor export"
 _ASK = "Ask Claude Code in the omni-pilot repo to look at it."
 _NUTRITION_SHEETS = (FOOD_LOG_SHEET, QUICK_EXPORT_SHEET)
+_WITHOUT = {SUPPLEMENTS_KEY: "supplements aren't counted", RANGES_KEY: "there are no targets"}
 _STRENGTH = f"activity_type IN ({', '.join('?' * len(STRENGTH_TYPES))})"
 
 
 def find(connection: sqlite3.Connection | None, repaired: Repaired, today: date) -> list[Problem]:
     """All open problems, the worst first. Without an index, only those that don't come from its content."""
     arrived = _nutrition_days(connection, today) if connection else set()
-    found = [*_index(repaired), *_aliases(repaired), *_files(repaired, arrived)]
+    found = [*_index(repaired), *_aliases(repaired)]
+    if connection:
+        found += _config_files(connection, repaired)
+    found += _files(repaired, arrived)
     if connection:
         found += [
             *_missing_columns(connection, today), *_no_workouts(connection, today),
@@ -69,6 +75,26 @@ def _aliases(repaired: Repaired) -> Iterable[Problem]:
                 f"{ALIASES_KEY} is broken, so renamed exercises aren't joined", (Affected("strength"),))
 
 
+def _config_files(connection: sqlite3.Connection, repaired: Repaired) -> Iterable[Problem]:
+    """One problem per file, whatever is wrong with it, so that another mistake in it is no new problem."""
+    failed = {file.key: file.reason for file in repaired.not_indexed}
+    states = {key: (state, reason) for key, state, reason in connection.execute(
+        "SELECT source_key, state, reason FROM config_files")}
+    for key, without in _WITHOUT.items():
+        state, reason = states[key]
+        reason = failed.get(key, reason)  # after an error of S3, the index still has the state from before
+        if reason is not None:
+            text, what = f"{key} can't be used: {reason}.", f"{key} can't be used"
+        elif state == "missing":
+            text, what = f"{key} is missing in S3.", f"{key} is missing"
+        else:
+            continue
+        yield Problem(
+            f"config_file:{key}", "config_file", True, text,
+            f"Run `make edit-config NAME={key.removesuffix('.yaml')}` in the omni-pilot repo.",
+            f"{what}, so {without}", (Affected("micronutrients"),))
+
+
 def _files(repaired: Repaired, arrived: set[str]) -> Iterable[Problem]:
     for file in repaired.not_archived:
         _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)
@@ -80,7 +106,7 @@ def _files(repaired: Repaired, arrived: set[str]) -> Iterable[Problem]:
             f"A {uploaded} can't be copied to the archive: {file.reason}.", advice, _not_processed(uploaded, affects),
             affects)
     for file in repaired.not_indexed:
-        if file.key != ALIASES_KEY:
+        if file.key not in USER_FILES:
             _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)
             yield Problem(
                 f"not_indexed:{_hash(file.key)}", "not_indexed", True,

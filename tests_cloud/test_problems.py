@@ -343,6 +343,46 @@ def test_a_broken_alias_file(tmp_path):
         "exercise_aliases.yaml is broken, so renamed exercises aren't joined", (Affected("strength"),))]
 
 
+def config_problem(name: str, text: str, note: str) -> Problem:
+    return Problem(f"config_file:{name}.yaml", "config_file", True, text,
+                   f"Run `make edit-config NAME={name}` in the omni-pilot repo.", note, (Affected("micronutrients"),))
+
+
+def config_problems(tmp_path, key: str, state: str, reason: str | None = None, repaired: Repaired = FINE):
+    """The problems of an index with one of the two files in this state."""
+    connection = connect(tmp_path, nutrition(), run(0))
+    connection.execute("UPDATE config_files SET state = ?, reason = ?, content_json = NULL WHERE source_key = ?",
+                       (state, reason, key))
+    return find(connection, repaired, TODAY)
+
+
+@pytest.mark.parametrize(("name", "without"), [
+    ("supplements", "supplements aren't counted"), ("reference_ranges", "there are no targets")])
+def test_a_missing_config_file(tmp_path, name, without):
+    assert config_problems(tmp_path, f"{name}.yaml", "missing") == [config_problem(
+        name, f"{name}.yaml is missing in S3.", f"{name}.yaml is missing, so {without}")]
+
+
+@pytest.mark.parametrize(("name", "without"), [
+    ("supplements", "supplements aren't counted"), ("reference_ranges", "there are no targets")])
+def test_an_invalid_config_file(tmp_path, name, without):
+    failed = replace(FINE, not_indexed=[FailedFile(f"{name}.yaml", "line 2: unknown nutrient", UPLOADED)])
+    expected = [config_problem(name, f"{name}.yaml can't be used: line 2: unknown nutrient.",
+                               f"{name}.yaml can't be used, so {without}")]
+    assert config_problems(tmp_path, f"{name}.yaml", "invalid", "line 2: unknown nutrient", failed) == expected
+    assert config_problems(tmp_path, f"{name}.yaml", "invalid", "line 2: unknown nutrient") == expected
+
+
+@pytest.mark.parametrize("state", ["ok", "missing", "invalid"])
+def test_a_config_file_that_could_not_be_indexed(tmp_path, state):
+    """The index still has what it knew before, so it can't tell."""
+    failed = replace(FINE, not_indexed=[FailedFile("supplements.yaml", "ClientError SlowDown", UPLOADED)])
+    reason = "line 2: unknown nutrient" if state == "invalid" else None
+    assert config_problems(tmp_path, "supplements.yaml", state, reason, failed) == [config_problem(
+        "supplements", "supplements.yaml can't be used: ClientError SlowDown.",
+        "supplements.yaml can't be used, so supplements aren't counted")]
+
+
 def test_without_an_index():
     workout = StoredFile("archive/unreadable/abc.json", '"e"', UPLOADED)
     export = FailedFile("macrofactor/macrofactor.xlsx", "ClientError SlowDown", UPLOADED, "v2")
@@ -359,14 +399,14 @@ def test_the_order_and_the_kinds(tmp_path):
     """The order of the emails and of the line in answers: what is worst comes first."""
     everything = Repaired(
         0, [FailedFile(PHONE_FILE, "x", UPLOADED, "v")],
-        [FailedFile("archive/workouts/a.json", "x", UPLOADED), ALIASES],
+        [FailedFile("archive/workouts/a.json", "x", UPLOADED), FailedFile("supplements.yaml", "x", UPLOADED), ALIASES],
         [StoredFile("archive/unreadable/abc.json", '"e"', UPLOADED)], None)
     body = export_file([quick_day(ago(20), 2000)], sessions=[strength_set(ago(20))], rename={"Steps": "SECRET"},
                        sheets={"SECRET": [["x"]]})
     problems = found(tmp_path, body, repaired=everything)
     kinds = [problem.kind for problem in problems]
-    assert kinds == ["aliases", "not_archived", "not_indexed", "missing_columns", "no_workouts", "missing_data",
-                     "no_workout_for", "unreadable", "unknown_columns", "unknown_sheets"]
-    assert {problem.kind for problem in problems if problem.weekly} == set(kinds[:6])
+    assert kinds == ["aliases", "config_file", "not_archived", "not_indexed", "missing_columns", "no_workouts",
+                     "missing_data", "no_workout_for", "unreadable", "unknown_columns", "unknown_sheets"]
+    assert {problem.kind for problem in problems if problem.weekly} == set(kinds[:7])
     assert FROM_INDEX == set(kinds) - {"aliases", "not_archived", "not_indexed", "unreadable"}
     assert all(problem.id.partition(":")[0] == problem.kind for problem in problems)
