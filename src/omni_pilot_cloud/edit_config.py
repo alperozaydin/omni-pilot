@@ -70,22 +70,29 @@ def edit_config(
 
 @contextmanager
 def _signals_stop_it() -> Iterator[None]:
-    """Let every signal that ends the command raise KeyboardInterrupt, so that the copy is deleted.
-
-    Only the first one: a closed terminal can send several, and another must not stop the deleting.
-    """
-
-    def stop(*_: object) -> None:
-        for number in _SIGNALS:
-            signal.signal(number, signal.SIG_IGN)
-        raise KeyboardInterrupt
-
-    before = {number: signal.signal(number, stop) for number in _SIGNALS}
+    """Let every signal that ends the command raise KeyboardInterrupt, so that the copy is deleted."""
+    before = {number: signal.signal(number, signal.default_int_handler) for number in _SIGNALS}
     try:
         yield
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
+
+
+@contextmanager
+def _private_folder() -> Iterator[Path]:
+    """A folder that only the user can read. A signal that comes while it is being deleted has to wait.
+
+    A closed terminal can send several, so it may also be the second one.
+    """
+    try:
+        with TemporaryDirectory() as folder:
+            try:
+                yield Path(folder)
+            finally:
+                signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
+    finally:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, _SIGNALS)
 
 
 def _edit(
@@ -126,8 +133,8 @@ def _edit(
 
 def _edited(key: str, start: bytes, edit: Callable[[Path], None], ask: Callable[[str], str]) -> bytes | None:
     """The file as the user left it, once it passes the check. None when it isn't to be saved, after saying why."""
-    with TemporaryDirectory() as folder:  # only the user can read it, and an editor's backup files go with it
-        path = Path(folder) / key
+    with _private_folder() as folder:  # an editor's backup files go with it
+        path = folder / key
         path.touch(mode=0o600)
         path.write_bytes(start)
         before = start

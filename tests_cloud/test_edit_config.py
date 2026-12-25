@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import signal
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -260,19 +260,23 @@ def test_a_file_that_is_gone_after_the_editor(store, run, editor):
     assert run() == (1, ["supplements.yaml can't be read any more after the editor. Nothing was saved."])
 
 
+@pytest.mark.parametrize("in_editor", [True, False])
 @pytest.mark.parametrize("number", SIGNALS)
-def test_a_stopped_command_leaves_nothing_behind(store, run, editor, monkeypatch, number):
-    """Also when the signal comes twice, the second time while the folder is being removed."""
+def test_a_stopped_command_leaves_nothing_behind(store, run, editor, monkeypatch, number, in_editor):
+    """Also when a signal comes, for the first or the second time, while the folder is being removed."""
     store.put(SUPPLEMENTS_KEY, OLD)
     before = [signal.getsignal(one) for one in SIGNALS]
-    editor.meanwhile = lambda: os.kill(os.getpid(), number)
-    real = tempfile.TemporaryDirectory.cleanup
+    if in_editor:
+        editor.meanwhile = lambda: os.kill(os.getpid(), number)
+    else:
+        editor.contents = [NEW]
+    real = shutil.rmtree
 
-    def cleanup(folder):
+    def rmtree(*arguments, **options):
         os.kill(os.getpid(), number)
-        real(folder)
+        real(*arguments, **options)
 
-    monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", cleanup)
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
     assert run() == (1, [NOT_SAVED])
     assert [signal.getsignal(one) for one in SIGNALS] == before
     assert versions(store, SUPPLEMENTS_KEY) == 1

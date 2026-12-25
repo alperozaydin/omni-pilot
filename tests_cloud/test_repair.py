@@ -172,14 +172,16 @@ def states(store) -> dict[str, str]:
     return {row["source_key"]: row["state"] for row in index_rows(store)["config_files"]}
 
 
-def test_config_files_cause_no_rebuild_every_morning(store, rebuilds):
+def test_config_files_cause_no_rebuild_every_morning(store, rebuilds, capsys):
     store_config(store)
     for name in CONFIG_KEYS:
         store.put(f"{name}.bak", b"broken: [")
     assert repair(store, TODAY).count == 2
     before = (len(rebuilds), versions(store, INDEX))
+    capsys.readouterr()
     for _ in range(2):
         assert repair(store, TODAY).count == 0
+    assert capsys.readouterr().out == ""  # nothing was tried, not even the similar names
     assert (len(rebuilds), versions(store, INDEX)) == before
 
     store.put("supplements.yaml", b"SECRET-VALUE: 1")
