@@ -10,11 +10,11 @@ import sqlite3
 from datetime import date
 from difflib import SequenceMatcher
 
+from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.health_index import plain_name
 from omni_pilot_cloud.server.answer import GAP, MAX_ROWS, Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, kg, letters, load, one_line
-from omni_pilot_cloud.server.periods import day_ranges
+from omni_pilot_cloud.server.formats import kg, letters, load, one_line
 from omni_pilot_cloud.server.strength import (
     Done,
     Session,

@@ -10,13 +10,13 @@ import re
 import sqlite3
 from datetime import datetime
 
+from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import GAP, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import DataAge
-from omni_pilot_cloud.server.entries import Entry, Missing, entries, last_times, same_workouts_before
+from omni_pilot_cloud.server.entries import Entry, entries, last_times, same_workouts_before
 from omni_pilot_cloud.server.formats import (
     NOT_RECORDED,
     clock,
-    day,
     effort,
     kg,
     km,
@@ -53,6 +53,7 @@ from omni_pilot_cloud.server.workouts import (
     zone3_notes,
 )
 from omni_pilot_cloud.workout_file import DISTANCE_KEYS
+from omni_pilot_cloud.workout_links import Missing
 
 _LONGEST_ID = 200  # of an unknown workout, repeated in the error
 _POSITION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,6}){0,5}")

@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
+from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, decimal, kg, whole
+from omni_pilot_cloud.server.formats import decimal, kg, whole
 from omni_pilot_cloud.server.nutrition import average, days_between
 from omni_pilot_cloud.server.periods import GROUP_COLUMNS, call_again, span_name, spans, whole_period
 from omni_pilot_cloud.server.workouts import athlete_values

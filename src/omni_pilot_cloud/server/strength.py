@@ -10,11 +10,12 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import date
 
+from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.health_index import plain_name
 from omni_pilot_cloud.server.answer import GAP, ReadableError
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, decimal, load, one_line, signed, whole
-from omni_pilot_cloud.server.periods import day_ranges, period
+from omni_pilot_cloud.server.formats import decimal, load, one_line, signed, whole
+from omni_pilot_cloud.server.periods import period
 
 SAME_WORKOUT = 0.5  # share of all their exercises that two workouts have in common
 

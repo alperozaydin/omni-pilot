@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError
 
+from omni_pilot_cloud.days import today_in_berlin
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.get_exercise_history import get_exercise_history as history_answer
@@ -32,7 +33,7 @@ from omni_pilot_cloud.server.get_workout_series import get_workout_series as ser
 from omni_pilot_cloud.server.index_copy import IndexCopy
 from omni_pilot_cloud.server.list_meals import list_meals as meals_answer
 from omni_pilot_cloud.server.list_workouts import list_workouts as list_answer
-from omni_pilot_cloud.server.periods import GroupBy, today_in_berlin
+from omni_pilot_cloud.server.periods import GroupBy
 from omni_pilot_cloud.store import Store
 
 CRASHED = "Something went wrong on the server."

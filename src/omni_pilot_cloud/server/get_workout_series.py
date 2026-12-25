@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, get_args
 
+from omni_pilot_cloud.days import day
 from omni_pilot_cloud.errors import FieldError, UnreadableFile
 from omni_pilot_cloud.server import curves
 from omni_pilot_cloud.server.answer import ReadableError, Section, Table, write
 from omni_pilot_cloud.server.curves import Sample, Span
-from omni_pilot_cloud.server.formats import NOT_RECORDED, clock, day, pace, time_of_day, type_name, whole
+from omni_pilot_cloud.server.formats import NOT_RECORDED, clock, pace, time_of_day, type_name, whole
 from omni_pilot_cloud.server.index_copy import read_object
 from omni_pilot_cloud.server.workouts import age_with_workouts, by_id, number
 from omni_pilot_cloud.store import Store

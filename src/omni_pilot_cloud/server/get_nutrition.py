@@ -5,16 +5,16 @@ import sqlite3
 from collections.abc import Callable
 from datetime import date
 
+from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, kg, whole, with_target
+from omni_pilot_cloud.server.formats import kg, whole, with_target
 from omni_pilot_cloud.server.nutrition import DayLog, average, days_between, first_and_last_day, nearest_days
 from omni_pilot_cloud.server.periods import (
     GROUP_COLUMNS,
     GroupBy,
     Span,
     call_again,
-    day_ranges,
     days_of,
     span_name,
     spans,

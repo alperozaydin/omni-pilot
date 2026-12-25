@@ -4,16 +4,13 @@ from __future__ import annotations
 import re
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo
 
+from omni_pilot_cloud.days import day, month
 from omni_pilot_cloud.server.answer import ReadableError
-from omni_pilot_cloud.server.formats import day, month
 
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_BERLIN = ZoneInfo("Europe/Berlin")
-_MAX_RANGES = 50  # that one line names
 
 GroupBy = Literal["day", "week", "month"]
 GROUP_COLUMNS: dict[GroupBy, str] = {"day": "Date", "week": "Week of", "month": "Month"}
@@ -36,10 +33,6 @@ def parse_day(name: str, text: str) -> date:
         return date.fromisoformat(text)
     except ValueError:
         raise ReadableError(f"{name} has to be a day in the form 2026-01-05.") from None
-
-
-def today_in_berlin(now: datetime) -> date:
-    return now.astimezone(_BERLIN).date()
 
 
 def period(start: str | None, end: str | None, today: date, days: int = 28) -> tuple[date, date]:
@@ -139,17 +132,3 @@ def call_again(left_out: list[Span], group_by: GroupBy, still_averaged: bool = F
 
 def days_of(first: date, last: date) -> list[date]:
     return [first + timedelta(days=n) for n in range((last - first).days + 1)]
-
-
-def day_ranges(days: list[date]) -> str:
-    """Days in order, neighbours as one range: `Thu 1 Jan 2026, Sat 3 Jan 2026 to Mon 5 Jan 2026`."""
-    ranges: list[list[date]] = []
-    for one in days:
-        if ranges and one - ranges[-1][1] == timedelta(days=1):
-            ranges[-1][1] = one
-        else:
-            ranges.append([one, one])
-    names = [day(first.isoformat()) + ("" if first == last else f" to {day(last.isoformat())}")
-             for first, last in ranges]
-    more = f" and {len(names) - _MAX_RANGES} more" if len(names) > _MAX_RANGES else ""
-    return ", ".join(names[:_MAX_RANGES]) + more

@@ -8,18 +8,11 @@ from datetime import date
 from math import fsum
 from typing import Literal
 
+from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.server.answer import MAX_ROWS, Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.entries import Entry, entries
-from omni_pilot_cloud.server.formats import clock, day, km, load
-from omni_pilot_cloud.server.periods import (
-    GROUP_COLUMNS,
-    Span,
-    call_again,
-    day_ranges,
-    span_name,
-    spans,
-    whole_period,
-)
+from omni_pilot_cloud.server.formats import clock, km, load
+from omni_pilot_cloud.server.periods import GROUP_COLUMNS, Span, call_again, span_name, spans, whole_period
 from omni_pilot_cloud.server.strength import left_out_note, muscle_sets
 from omni_pilot_cloud.server.workouts import (
     STRENGTH,

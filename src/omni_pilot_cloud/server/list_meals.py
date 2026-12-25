@@ -5,9 +5,10 @@ import sqlite3
 from datetime import date
 from math import fsum
 
+from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, one_line, whole
+from omni_pilot_cloud.server.formats import one_line, whole
 from omni_pilot_cloud.server.nutrition import (
     DayLog,
     days_between,

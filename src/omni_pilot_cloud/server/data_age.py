@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
-from omni_pilot_cloud.server.formats import day
+from omni_pilot_cloud.days import day
 
 
 @dataclass(frozen=True)

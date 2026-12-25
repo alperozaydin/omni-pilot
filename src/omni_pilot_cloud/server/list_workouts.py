@@ -5,9 +5,10 @@ import re
 import sqlite3
 from datetime import date
 
+from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError, Section, Table, write
-from omni_pilot_cloud.server.entries import Entry, Missing, entries
-from omni_pilot_cloud.server.formats import clock, day, km, time_of_day, whole
+from omni_pilot_cloud.server.entries import Entry, entries
+from omni_pilot_cloud.server.formats import clock, km, time_of_day, whole
 from omni_pilot_cloud.server.periods import period
 from omni_pilot_cloud.server.strength import session_name
 from omni_pilot_cloud.server.workouts import (
@@ -18,6 +19,7 @@ from omni_pilot_cloud.server.workouts import (
     zone3_cell,
     zone3_notes,
 )
+from omni_pilot_cloud.workout_links import Missing
 
 _COLUMNS = ("Date", "Start", "Type", "Duration", "Avg HR", "Zone 3+", "Effort", "Distance", "Note", "ID")
 _NOTES: dict[Missing, str] = {

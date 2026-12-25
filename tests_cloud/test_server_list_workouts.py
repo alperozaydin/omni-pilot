@@ -6,7 +6,7 @@ import pytest
 
 from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError
 from omni_pilot_cloud.server.list_workouts import list_workouts
-from omni_pilot_cloud.server.periods import period, today_in_berlin
+from omni_pilot_cloud.server.periods import period
 from omni_pilot_cloud.server.workouts import in_period
 from tests_cloud.helpers import (
     connect,
@@ -58,14 +58,6 @@ def next_call(answer):
 ])
 def test_periods(start, end, expected):
     assert tuple(day.isoformat() for day in period(start, end, TODAY)) == expected
-
-
-@pytest.mark.parametrize(("now", "expected"), [
-    ("2026-01-05T22:59:00+00:00", "2026-01-05"), ("2026-01-05T23:00:00+00:00", "2026-01-06"),
-    ("2026-07-05T22:00:00+00:00", "2026-07-06"),
-])
-def test_today_is_the_day_in_berlin(now, expected):
-    assert today_in_berlin(datetime.fromisoformat(now)).isoformat() == expected
 
 
 @pytest.mark.parametrize(("parameters", "message"), [

@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from omni_pilot_cloud.workout_links import SessionTime, WorkoutTimes, match
-from tests_cloud.helpers import connect, export_file, lift, strength_set
+from omni_pilot_cloud.workout_links import SessionTime, WorkoutTimes, match, why_missing
+from tests_cloud.helpers import connect, export_file, lift, quick_day, strength_set
 
 BREAK = 900
 
@@ -143,3 +143,22 @@ def test_the_real_break_between_two_workouts_counts(tmp_path):
                          lift("B", "2026-01-05T09:30:00+01:00", seconds=1200),
                          export_file(sessions=[strength_set(DAY, duration=3300)]))
     assert rows(connection, "workout_links") == [("A", "2026-01-05 3300 1"), ("B", "2026-01-05 3300 1")]
+
+
+@pytest.mark.parametrize(("export", "reason"), [
+    (export_file(sessions=[strength_set("2026-01-04"), strength_set("2026-01-06")]), "not_logged"),
+    (export_file([quick_day("2026-01-06", 2000)], sessions=[strength_set("2026-01-04")]), "not_reached"),
+    (None, "no_export"),
+])
+def test_why_missing_works_without_named_rows(tmp_path, export, reason):
+    """The ingest function reads the index with plain rows, the server with named ones."""
+    connection = connect(tmp_path, lift("LIFT"), *([export] if export else []))
+    named = why_missing(connection, "LIFT", DAY)
+    connection.row_factory = None
+    assert why_missing(connection, "LIFT", DAY) == named == reason
+
+
+def test_why_missing_gives_the_stored_reason_without_named_rows(tmp_path):
+    connection = connect(tmp_path, lift("SHORT", seconds=600), export_file(sessions=[strength_set(DAY)]))
+    connection.row_factory = None
+    assert why_missing(connection, "SHORT", DAY) == "too_far"

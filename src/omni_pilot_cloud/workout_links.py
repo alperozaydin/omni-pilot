@@ -16,6 +16,7 @@ STRENGTH_TYPES = ("traditionalStrengthTraining", "functionalStrengthTraining")
 LARGEST_GAP_S = 300  # between the watch's active time and MacroFactor's duration
 
 Reason = Literal["too_far", "ambiguous", "no_duration"]
+Missing = Literal["not_logged", "not_reached", "no_export", "too_far", "ambiguous", "no_duration"]
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,25 @@ def link_day(connection: sqlite3.Connection, date: str) -> None:
     connection.executemany("INSERT INTO workout_links (workout_id, session_key) VALUES (?, ?)", sorted(found.links))
     connection.executemany("INSERT INTO unlinked_workouts (workout_id, reason) VALUES (?, ?)",
                            sorted(found.reasons.items()))
+
+
+def why_missing(connection: sqlite3.Connection, workout_id: str, date: str) -> Missing:
+    """Why a strength workout of this date has no sets. Works with plain and with named rows.
+
+    Looked up when asked, because a later export can change it without touching the day.
+    MacroFactor's strength data can lag behind the days an export covers. So only an export that also has a later
+    session can tell that this workout isn't logged.
+    """
+    unlinked = connection.execute("SELECT reason FROM unlinked_workouts WHERE workout_id = ?",
+                                  (workout_id,)).fetchone()
+    if unlinked is not None:
+        return unlinked[0]
+    exports, later = connection.execute(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE last_session_day > ?) FROM macrofactor_exports "
+        "WHERE ? BETWEEN first_date AND latest_date", (date, date)).fetchone()
+    if later:
+        return "not_logged"
+    return "not_reached" if exports else "no_export"
 
 
 def _seconds(utc: str) -> float:

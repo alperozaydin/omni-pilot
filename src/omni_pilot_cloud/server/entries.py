@@ -7,14 +7,12 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Literal
 
 from omni_pilot_cloud.server.answer import GAP
 from omni_pilot_cloud.server.formats import effort
 from omni_pilot_cloud.server.strength import SAME_WORKOUT, Done, Session, linked_sessions, similarity
 from omni_pilot_cloud.server.workouts import STRENGTH, Summary, before, by_id, kind_of
-
-Missing = Literal["not_logged", "not_reached", "no_export", "too_far", "ambiguous", "no_duration"]
+from omni_pilot_cloud.workout_links import Missing, why_missing
 
 
 @dataclass(frozen=True)
@@ -96,27 +94,11 @@ def entries(connection: sqlite3.Connection, summaries: Iterable[Summary]) -> lis
         others = [by_id(connection, workout_id) for workout_id in together - {summary.workout_id}]
         workouts = sorted([summary, *filter(None, others)], key=lambda one: (one.start_utc, one.workout_id))
         shown |= {one.workout_id for one in workouts}
-        missing = _why_missing(connection, summary) if kind_of(summary) == STRENGTH and not linked else None
+        missing = None
+        if kind_of(summary) == STRENGTH and not linked:
+            missing = why_missing(connection, summary.workout_id, summary.date)
         found.append(Entry(tuple(workouts), tuple(linked), missing))
     return found
-
-
-def _why_missing(connection: sqlite3.Connection, summary: Summary) -> Missing:
-    """Looked up when asked, because a later export can change it without touching the day.
-
-    MacroFactor's strength data can lag behind the days an export covers. So only an export that also has a later
-    session can tell that this workout isn't logged.
-    """
-    unlinked = connection.execute("SELECT reason FROM unlinked_workouts WHERE workout_id = ?",
-                                  (summary.workout_id,)).fetchone()
-    if unlinked is not None:
-        return unlinked["reason"]
-    exports, later = connection.execute(
-        "SELECT COUNT(*), COUNT(*) FILTER (WHERE last_session_day > ?) FROM macrofactor_exports "
-        "WHERE ? BETWEEN first_date AND latest_date", (summary.date, summary.date)).fetchone()
-    if later:
-        return "not_logged"
-    return "not_reached" if exports else "no_export"
 
 
 def last_times(connection: sqlite3.Connection, entry: Entry) -> dict[str, tuple[str, Done]]:

@@ -5,9 +5,10 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import date, timedelta
 
+from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import GAP, MAX_ROWS, Notes, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
-from omni_pilot_cloud.server.formats import day, kg, one_line
+from omni_pilot_cloud.server.formats import kg, one_line
 from omni_pilot_cloud.server.strength import (
     Session,
     Set,
