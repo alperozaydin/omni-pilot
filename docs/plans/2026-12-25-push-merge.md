@@ -114,7 +114,7 @@ git commit -m "feat: merge two versions of the food database food by food (BAR-1
 - Consumes: `merge_food_db`, `lookup_texts`, `MergeConflict`, `UnmergeableDatabase` from Task 1; `omni_pilot.parser.generate_food_mappings(foods, existing_mappings, output_path)`.
 - Produces: `pulled_copy_path(db_path: str) -> str` (`.food_db.pulled.json` beside the database), `MAX_PUSH_TRIES = 4`, `class StillChangingError(SyncError)`. The signatures of `pull` and `push` stay.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `FakeS3Client` gets `on_put: Callable[[str], None] | None = None`, called with the key before a `put` checks its conditions, so a test can change `objects` between `push`'s read and its write.
 
@@ -139,12 +139,12 @@ The tests use real little databases and a mappings file made with `generate_food
 
 The existing tests stay as they are, `test_conflict_on_database_stops_before_mappings` with its exact text included.
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/test_sync.py -q`
 Expected: the new tests fail, the old ones pass
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `pull` writes the copy after the data files and before the state.
 - Split today's loop of `push` into a helper that uploads what changed. After an upload of `food_db.json` it writes the copy, then the state.
@@ -161,12 +161,12 @@ Expected: the new tests fail, the old ones pass
 - A label is in the result once, in upload order.
 - Update the module's docstring.
 
-- [ ] **Step 4: Run them to see them pass**
+- [x] **Step 4: Run them to see them pass**
 
 Run: `uv run pytest -q && make lint`
 Expected: all pass, no lint error
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/omni_pilot/sync.py tests/helpers.py tests/test_sync.py

@@ -19,6 +19,7 @@ from tests.helpers import (
     FOOD_LOG_HEADERS,
     WORKOUT_LOG_HEADERS,
     enrichment,
+    food_db,
     food_entry,
     food_row,
     sheet,
@@ -1277,10 +1278,12 @@ class TestCLIUpdateMapping:
         assert fake.puts == []
 
     def test_push_conflict_keeps_the_local_change_and_hints_pull(self, mocker, tmp_path, capsys):
-        from omni_pilot.s3 import S3Error
-
         fake = self.fake(mocker)
-        fake.put = mocker.Mock(side_effect=S3Error("conflict", "food_db.json changed in S3."))
+
+        def another_device_sets_the_same_food(key):
+            fake.objects["food_db.json"] = (food_db(texts={"Haferflocken": "oats, raw"}), '"db-2"')
+
+        fake.on_put = another_device_sets_the_same_food
 
         code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry", s3=self.FULL_S3)
 

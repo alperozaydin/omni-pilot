@@ -5,13 +5,17 @@ import shutil
 
 import pytest
 
+from omni_pilot.config import load_food_mappings
 from omni_pilot.macrofactor import MacroFactorError
+from omni_pilot.parser import generate_food_mappings
 from omni_pilot.s3 import S3Error
 from omni_pilot.sync import (
+    StillChangingError,
     SyncError,
     data_files,
     pull,
     pull_exports,
+    pulled_copy_path,
     push,
     state_path,
     upload_export,
@@ -19,8 +23,11 @@ from omni_pilot.sync import (
 from tests.helpers import (
     WORKOUT_LOG_HEADERS,
     FakeS3Client,
+    food_db,
     food_row,
+    foods_of,
     sheet,
+    texts_of,
     write_food_log,
     write_strength_export,
     write_workbook,
@@ -267,6 +274,288 @@ def test_deleted_locally_after_pull_stops(tmp_path):
     os.remove(files[1].path)
     with pytest.raises(SyncError):
         push(client, files, sf)
+
+
+# --- push merges ---
+
+MATCH = {"usda_fdc_id": 11, "per_100g": {"iron_mg": 1.0}}
+APPROVED = {**MATCH, "reviewed_fdc_id": 11}
+CHANGED_IN_S3 = "changed in S3 since it was downloaded"
+
+
+class FoodFiles:
+    """Local files pulled from S3, where one food, A, has the lookup text "a" and a match."""
+
+    def __init__(self, tmp_path):
+        self.tmp_path = tmp_path
+        self.files, self.state_file = setup(tmp_path)
+        self.db_path, self.mappings_path, self.recipes_path = (f.path for f in self.files)
+        self.copy_path = pulled_copy_path(self.db_path)
+        self.client = FakeS3Client({"custom_foods.yaml": (b"rec1", '"e3"')})
+        self.writes = 0
+        self.change_s3({"A": MATCH}, {"A": "a"})
+        pull(self.client, self.files, self.state_file)
+        self.client.calls.clear()
+
+    def mappings(self, texts) -> bytes:
+        path = self.tmp_path / "mappings-for-s3.yaml"
+        path.unlink(missing_ok=True)
+        generate_food_mappings([], texts, str(path))
+        return path.read_bytes()
+
+    def change_s3(self, foods=None, texts=None):
+        """Another writer reads S3's database, changes these foods and writes database and mappings."""
+        body, _ = self.client.objects.get("food_db.json", (food_db(), ""))
+        texts = texts_of(body) | (texts or {})
+        self.writes += 1
+        self.client.objects["food_db.json"] = (
+            food_db(foods_of(body) | (foods or {}), texts), f'"other-db-{self.writes}"'
+        )
+        self.client.objects["food_mappings.yaml"] = (self.mappings(texts), f'"other-map-{self.writes}"')
+
+    def change_locally(self, foods=None, texts=None):
+        body = read(self.db_path)
+        all_texts = texts_of(body) | (texts or {})
+        with open(self.db_path, "wb") as f:
+            f.write(food_db(foods_of(body) | (foods or {}), all_texts))
+        generate_food_mappings([], all_texts, self.mappings_path)
+
+    def push(self):
+        return push(self.client, self.files, self.state_file)
+
+    def in_s3(self, key="food_db.json") -> bytes:
+        return self.client.objects[key][0]
+
+    def mappings_in_s3(self) -> dict[str, str]:
+        path = self.tmp_path / "mappings-from-s3.yaml"
+        path.write_bytes(self.in_s3("food_mappings.yaml"))
+        return load_food_mappings(str(path))
+
+    def local(self) -> dict[str, bytes]:
+        """Every local file, the copy and the sync state too."""
+        paths = [p for folder in ("db", "config") for p in (self.tmp_path / folder).iterdir()]
+        return {p.name: p.read_bytes() for p in paths}
+
+
+@pytest.fixture
+def food_files(tmp_path):
+    return FoodFiles(tmp_path)
+
+
+def test_pull_keeps_a_copy_of_the_database(food_files):
+    assert food_files.copy_path == os.path.join(os.path.dirname(food_files.db_path), ".food_db.pulled.json")
+    assert read(food_files.copy_path) == food_files.in_s3()
+
+    food_files.change_locally({"A": APPROVED})
+    assert foods_of(read(food_files.copy_path)) == {"A": MATCH}
+    food_files.push()
+
+    assert foods_of(read(food_files.copy_path)) == {"A": APPROVED}
+
+
+def test_push_merges_a_change_to_another_food(food_files, capsys):
+    food_files.change_locally({"A": APPROVED})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+    their_mappings = food_files.client.objects["food_mappings.yaml"]
+
+    assert food_files.push() == ["database"]
+
+    assert foods_of(food_files.in_s3()) == {"A": APPROVED, "B": MATCH}
+    assert read(food_files.db_path) == food_files.in_s3()
+    assert food_files.client.objects["food_mappings.yaml"] == their_mappings
+    assert read(food_files.mappings_path) == their_mappings[0]
+    # Every writer uploads the database first, so read in this order it is never older than the mappings.
+    assert [key for op, key in food_files.client.calls if op == "get"] == ["food_mappings.yaml", "food_db.json"]
+    assert "S3 changed meanwhile — your changes were merged with it" in capsys.readouterr().out
+    assert food_files.push() == []
+
+
+def test_push_writes_the_mappings_from_the_merged_database(food_files):
+    food_files.change_locally(texts={"A": "a, raw"})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+
+    assert food_files.push() == ["database", "mappings"]
+
+    assert food_files.mappings_in_s3() == {"A": "a, raw", "B": "b"}
+    assert read(food_files.mappings_path) == food_files.in_s3("food_mappings.yaml")
+
+
+def test_a_change_while_pushing_is_merged_too(food_files):
+    food_files.change_locally({"A": APPROVED})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+
+    def add_c_at_the_retry(key):
+        if [p["key"] for p in food_files.client.puts] == ["food_db.json"] * 2:
+            food_files.change_s3({"C": MATCH}, {"C": "c"})
+
+    food_files.client.on_put = add_c_at_the_retry
+
+    assert food_files.push() == ["database"]
+    assert foods_of(food_files.in_s3()) == {"A": APPROVED, "B": MATCH, "C": MATCH}
+    assert food_files.mappings_in_s3() == {"A": "a", "B": "b", "C": "c"}
+
+
+def test_the_mappings_alone_can_conflict(food_files):
+    food_files.change_locally(texts={"A": "a, raw"})
+
+    def add_b_before_the_mappings(key):
+        if key == "food_mappings.yaml":
+            food_files.client.on_put = None
+            food_files.change_s3({"B": MATCH}, {"B": "b"})
+
+    food_files.client.on_put = add_b_before_the_mappings
+
+    assert food_files.push() == ["database"]  # the other writer's mappings have the new text of A already
+    assert texts_of(food_files.in_s3()) == {"A": "a, raw", "B": "b"}
+    assert food_files.mappings_in_s3() == {"A": "a, raw", "B": "b"}
+    assert foods_of(read(food_files.db_path)) == {"A": MATCH, "B": MATCH}
+
+
+def test_push_gives_up_after_four_tries(food_files):
+    food_files.change_locally({"A": APPROVED})
+    food_files.client.on_put = lambda key: food_files.change_s3({f"Food {food_files.writes}": MATCH})
+
+    with pytest.raises(StillChangingError) as e:
+        food_files.push()
+
+    assert CHANGED_IN_S3 in str(e.value)
+    assert [p["key"] for p in food_files.client.puts] == ["food_db.json"] * 4
+    assert foods_of(read(food_files.db_path))["A"] == APPROVED
+
+    food_files.client.on_put = None
+    assert food_files.push() == ["database"]
+    foods = foods_of(food_files.in_s3())
+    assert foods["A"] == APPROVED
+    assert len(foods) == 5
+
+
+def test_push_refuses_two_edits_of_the_same_food(food_files):
+    food_files.change_locally({"A": {**MATCH, "deferred_fdc_id": 11}})
+    food_files.change_s3({"A": APPROVED})
+    local, in_s3 = food_files.local(), dict(food_files.client.objects)
+
+    with pytest.raises(S3Error) as e:
+        food_files.push()
+
+    assert e.value.kind == "conflict"
+    assert str(e.value) == (
+        "food_db.json changed in S3 since it was downloaded, and the same foods were edited on another "
+        'device or by the daily routine: "A". Nothing more was uploaded.'
+    )
+    assert food_files.local() == local
+    assert food_files.client.objects == in_s3
+
+
+def assert_refused(food_files, key="food_db.json"):
+    """A push is refused with the message for a conflict that can't be merged, and changes nothing."""
+    local, in_s3 = food_files.local(), dict(food_files.client.objects)
+    with pytest.raises(S3Error) as e:
+        food_files.push()
+    assert e.value.kind == "conflict"
+    assert str(e.value) == (
+        f"{key} changed in S3 since it was downloaded (another device or the daily routine "
+        "wrote it). Nothing more was uploaded."
+    )
+    assert food_files.local() == local
+    assert food_files.client.objects == in_s3
+
+
+def test_push_refuses_without_a_copy(food_files):
+    food_files.change_locally({"A": APPROVED})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+    os.remove(food_files.copy_path)
+
+    assert_refused(food_files)
+
+
+def test_a_copy_from_another_pull_is_not_used(food_files):
+    food_files.change_locally({"A": APPROVED})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+    with open(food_files.copy_path, "wb") as f:
+        f.write(food_db({"B": MATCH}, {"B": "b"}))
+
+    assert_refused(food_files)
+
+
+def test_push_refuses_when_s3_has_no_database(food_files):
+    generate_food_mappings([], {"A": "a, raw"}, food_files.mappings_path)
+    food_files.change_s3(texts={"B": "b"})
+    del food_files.client.objects["food_db.json"]
+
+    assert_refused(food_files, key="food_mappings.yaml")
+
+
+def test_mappings_that_were_never_pulled_are_not_replaced(food_files):
+    """Without a sync state nothing in S3 is overwritten, not by a second push either."""
+    os.remove(food_files.state_file)
+    del food_files.client.objects["food_db.json"], food_files.client.objects["custom_foods.yaml"]
+    food_files.client.objects["food_mappings.yaml"] = (food_files.mappings({"B": "b"}), '"other"')
+
+    with pytest.raises(S3Error) as e:
+        food_files.push()  # uploads the database, which S3 didn't have
+
+    assert e.value.kind == "conflict"
+    assert food_files.mappings_in_s3() == {"B": "b"}
+    assert_refused(food_files, key="food_mappings.yaml")
+
+
+def test_changed_recipes_are_never_merged(food_files):
+    food_files.change_locally({"A": APPROVED})
+    with open(food_files.recipes_path, "wb") as f:
+        f.write(b"my recipes")
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+    food_files.client.objects["custom_foods.yaml"] = (b"their recipes", '"e9"')
+
+    with pytest.raises(S3Error) as e:
+        food_files.push()
+
+    assert e.value.kind == "conflict"
+    assert str(e.value).startswith("custom_foods.yaml changed in S3 since it was downloaded")
+    assert food_files.in_s3("custom_foods.yaml") == b"their recipes"
+    assert read(food_files.recipes_path) == b"my recipes"
+    assert foods_of(food_files.in_s3()) == {"A": APPROVED, "B": MATCH}
+
+
+def test_a_push_that_broke_off_is_completed_by_the_next(food_files):
+    food_files.change_locally(texts={"A": "a, raw"})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+
+    def break_off(key):
+        if key == "food_mappings.yaml":
+            raise S3Error("network", "S3 not reachable")
+
+    food_files.client.on_put = break_off
+    with pytest.raises(S3Error) as e:
+        food_files.push()
+    assert e.value.kind == "network"
+
+    food_files.client.on_put = None
+    assert food_files.push() == ["mappings"]
+    assert food_files.mappings_in_s3() == {"A": "a, raw", "B": "b"}
+
+
+def test_a_failed_read_after_a_conflict_changes_nothing(food_files):
+    food_files.change_locally(texts={"A": "a, raw"})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+    food_files.client.fail_get_on = "food_db.json"
+    local = food_files.local()
+
+    with pytest.raises(S3Error) as e:
+        food_files.push()
+
+    assert e.value.kind == "network"
+    assert food_files.local() == local
+
+
+def test_odd_food_names_survive(food_files):
+    food_files.change_locally(texts={'Öl "extra": 5%': "oil, olive"})
+    food_files.change_s3(texts={"100": "muesli", "it's": "skip"})
+
+    food_files.push()
+
+    expected = {"A": "a", 'Öl "extra": 5%': "oil, olive", "100": "muesli", "it's": "skip"}
+    assert texts_of(food_files.in_s3()) == expected
+    assert food_files.mappings_in_s3() == expected
 
 
 # --- exports ---

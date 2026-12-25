@@ -9,36 +9,12 @@ from omni_pilot.food_db_merge import (
     lookup_texts,
     merge_food_db,
 )
-
-
-def rows(entries):
-    return {str(i): entry for i, entry in enumerate(entries, start=1)}
-
-
-def db(foods={}, texts={}, ingredients={}) -> bytes:
-    """A database file: matches by food, lookup texts by food, ingredients by FDC ID; None leaves an entry out."""
-    return json.dumps({
-        "translations": rows({"german": food, "english": text} for food, text in texts.items()),
-        "_default": rows({"original_name": food, **match} for food, match in foods.items() if match is not None),
-        "usda_foods": rows({"fdc_id": fdc_id, **entry} for fdc_id, entry in ingredients.items()),
-    }).encode()
-
-
-def by_key(body, table, key):
-    entries = json.loads(body).get(table, {}).values()
-    return {entry[key]: {k: v for k, v in entry.items() if k != key} for entry in entries}
-
-
-def foods_of(body):
-    return by_key(body, "_default", "original_name")
-
-
-def texts_of(body):
-    return {food: entry["english"] for food, entry in by_key(body, "translations", "german").items()}
+from tests.helpers import entries_by_key, foods_of, texts_of
+from tests.helpers import food_db as db
 
 
 def ingredients_of(body):
-    return by_key(body, "usda_foods", "fdc_id")
+    return entries_by_key(body, "usda_foods", "fdc_id")
 
 
 # Per table: the argument of `db`, how to read it back, four keys, and an entry's old and new content.
