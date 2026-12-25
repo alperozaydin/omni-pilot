@@ -16,6 +16,7 @@ from mcp.server import MCPServer
 from mcp.types import METHOD_NOT_FOUND
 
 from omni_pilot_cloud import INDEX_KEY, MICRONUTRIENTS_SETTING, TOKEN_PATH
+from omni_pilot_cloud.server import get_micronutrients as get_micronutrients_module
 from omni_pilot_cloud.server import get_workout as get_workout_module
 from omni_pilot_cloud.server import tools
 from omni_pilot_cloud.server.app import _token, start
@@ -300,6 +301,16 @@ def test_get_micronutrients_logs_no_food(switched_on, log_of_everything, version
     answered, refused = log_of_everything()  # which looks for PRIVATE
     assert (answered["tool"], answered["outcome"]) == ("get_micronutrients", "answered")
     assert (refused["tool"], refused["outcome"]) == ("get_micronutrients", "error")
+
+
+def test_a_crash_in_get_micronutrients_names_no_food(switched_on, log_of_everything, monkeypatch, version):
+    crashing = Mock(side_effect=ValueError("PRIVATE-FOOD 55.5 mg"))
+    monkeypatch.setattr(get_micronutrients_module, "analyze_periods", crashing)
+    assert ask(switched_on, "get_micronutrients", {}, version) == (True, CRASHED)
+    [line] = log_of_everything()  # which looks for PRIVATE
+    assert (line["tool"], line["outcome"], line["error"]) == ("get_micronutrients", "crashed", "ValueError")
+    assert any(place.startswith("get_micronutrients.py:") for place in line["at"])
+    assert "55.5" not in json.dumps(line)
 
 
 def test_get_micronutrients_without_figures_or_a_current_index(switched_on, store, tmp_path, log, version):

@@ -37,8 +37,10 @@ _EDIT_RANGES = f"Run make edit-config NAME={RANGES_KEY.removesuffix('.yaml')} in
 _NUMBERS = ("total_weight_g", "calories_kcal", "protein_g", "fat_g", "carbs_g")
 
 # Of every day that an export covers, NULL for one that counts. Two rules need a word:
-# - The day's figures and its foods can come from different exports. When the one with the foods was made while the day
-#   was still being logged, foods are missing, even if a newer one has the whole day's calories.
+# - The day's figures and its foods can come from different exports, and a newer one may only have the whole day's
+#   calories. So the export with the foods has to call the day finished too, by the same marks. They miss a day that
+#   was exported in the evening, when 70% of its expenditure or more was already eaten: what came later is then missing
+#   here without a word.
 # - The analysis averages over the days that have a food with nutrients, whatever it weighs. So the last rule has to be
 #   the same, or the days named here wouldn't be the ones the figures are for.
 _WHY_NOT = """
@@ -181,7 +183,7 @@ def _check_catalog(connection: sqlite3.Connection) -> None:
 
 
 def _entries(connection: sqlite3.Connection, first: str, last: str) -> list[dict]:
-    """The Food Log as the app's parser gives it, in the same order."""
+    """The Food Log as the app's parser gives it, by day and then in the order of the file."""
     rows = connection.execute("SELECT * FROM food_log_entries WHERE date BETWEEN ? AND ? ORDER BY date, position",
                               (first, last))
     return [{**dict(row), **{field: row[field] or 0.0 for field in _NUMBERS}} for row in rows]
