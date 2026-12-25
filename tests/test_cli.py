@@ -14,14 +14,19 @@ from tinydb import TinyDB
 from omni_pilot.cli import main
 from omni_pilot.config import load_food_mappings
 from omni_pilot.enricher import MATCH_VERSION
+from omni_pilot.sync import StillChangingError
 from omni_pilot.translator import stored_mappings
 from tests.helpers import (
     FOOD_LOG_HEADERS,
     WORKOUT_LOG_HEADERS,
+    FakeS3Client,
     enrichment,
+    food_db,
     food_entry,
     food_row,
+    foods_of,
     sheet,
+    texts_of,
     write_example_export,
     write_food_log,
     write_strength_export,
@@ -793,6 +798,46 @@ class TestCLIPullPush:
             "redo them, then push again." in out
         )
 
+    def pulled_with_a_local_approval(self, mocker, tmp_path):
+        """S3 and the local files have food A; only the local match is approved."""
+        fake = FakeS3Client({"food_db.json": (food_db({"A": {"usda_fdc_id": 11}}, {"A": "a"}), '"db-1"')})
+        mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
+        self.run(mocker, "pull", "--settings", self.settings(tmp_path, self.FULL_S3))
+        self.db.write_bytes(food_db({"A": {"usda_fdc_id": 11, "reviewed_fdc_id": 11}}, {"A": "a"}))
+        return fake
+
+    def test_push_names_the_foods_edited_twice(self, mocker, tmp_path, capsys):
+        fake = self.pulled_with_a_local_approval(mocker, tmp_path)
+        fake.objects["food_db.json"] = (food_db({"A": {"usda_fdc_id": 11, "deferred_fdc_id": 11}}, {"A": "a"}), '"x"')
+
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, "push", "--settings", self.settings(tmp_path, self.FULL_S3))
+
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "changed in S3 since it was downloaded" in out
+        assert '"A"' in out
+        assert "Run `make pull` (it replaces your local changes), redo them, then push again." in out
+
+    def test_push_that_gave_up_says_to_push_again(self, mocker, tmp_path, capsys):
+        fake = self.pulled_with_a_local_approval(mocker, tmp_path)
+
+        def another_device_adds_a_food(key):
+            foods = foods_of(fake.objects["food_db.json"][0])
+            foods[f"Food {len(foods)}"] = {"usda_fdc_id": 12}
+            fake.objects["food_db.json"] = (food_db(foods, {"A": "a"}), f'"other-{len(foods)}"')
+
+        fake.on_put = another_device_adds_a_food
+
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, "push", "--settings", self.settings(tmp_path, self.FULL_S3))
+
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert "changed in S3 since it was downloaded" in out
+        assert "Your local changes are kept. Run `make push` again." in out
+        assert "make pull" not in out
+
 
 class TestCLIAnalyzeS3:
     """analyze pulls from S3 before it starts and saves the export and data files after the report."""
@@ -1087,6 +1132,22 @@ class TestCLIAnalyzeS3:
         assert "food_db.json changed in S3 since it was downloaded" in out
         assert out.endswith("Nothing more was uploaded. Run analyze again.")
 
+    def test_analyze_that_gave_up_says_to_run_it_again(self, mocker, tmp_path, capsys):
+        mocker.patch("omni_pilot.cli.S3Client", return_value=self.fake())
+        mocker.patch(
+            "omni_pilot.cli.push",
+            side_effect=StillChangingError("food_db.json changed in S3 since it was downloaded, 4 times in a row."),
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            self.run(mocker, tmp_path, s3=self.FULL_S3)
+
+        assert exc.value.code == 1
+        out = self.output(capsys)
+        assert "Results were not saved to S3:" in out
+        assert "Run analyze again." in out
+        assert "make push" not in out
+
     def test_analyze_bar43_stop_does_not_upload(self, mocker, tmp_path, capsys):
         fake = self.fake()
         mocker.patch("omni_pilot.cli.S3Client", return_value=fake)
@@ -1276,11 +1337,32 @@ class TestCLIUpdateMapping:
         assert not self.db.exists()
         assert fake.puts == []
 
-    def test_push_conflict_keeps_the_local_change_and_hints_pull(self, mocker, tmp_path, capsys):
-        from omni_pilot.s3 import S3Error
-
+    def test_update_mapping_goes_through_when_another_food_changed(self, mocker, tmp_path):
         fake = self.fake(mocker)
-        fake.put = mocker.Mock(side_effect=S3Error("conflict", "food_db.json changed in S3."))
+
+        def the_cloud_adds_a_food(key):
+            fake.on_put = None
+            fake.objects["food_db.json"] = (
+                food_db({"Milch": {"usda_fdc_id": 11}}, {"Haferflocken": "oat milk", "Milch": "milk"}), '"db-2"'
+            )
+
+        fake.on_put = the_cloud_adds_a_food
+
+        code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry", s3=self.FULL_S3)
+
+        assert code == 0
+        in_s3 = fake.objects["food_db.json"][0]
+        assert texts_of(in_s3) == {"Haferflocken": "cereals, oats, dry", "Milch": "milk"}
+        assert foods_of(in_s3) == {"Milch": {"usda_fdc_id": 11}}
+        assert load_food_mappings(str(self.mappings)) == texts_of(in_s3)
+
+    def test_push_conflict_keeps_the_local_change_and_hints_pull(self, mocker, tmp_path, capsys):
+        fake = self.fake(mocker)
+
+        def another_device_sets_the_same_food(key):
+            fake.objects["food_db.json"] = (food_db(texts={"Haferflocken": "oats, raw"}), '"db-2"')
+
+        fake.on_put = another_device_sets_the_same_food
 
         code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry", s3=self.FULL_S3)
 
