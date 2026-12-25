@@ -223,13 +223,13 @@ class TestFoodAmounts:
 
 **Files:** none in the repo. The script and all copies stay in a temporary folder outside of it, because they hold personal data.
 
-- [ ] **Step 1: Set up the copies.** Use `git archive bdab75d` for the old code and `git archive HEAD` for the new. Give each its own copy of `food_db.json`, `food_mappings.yaml`, `custom_foods.yaml`, `supplements.yaml` and `reference_ranges.yaml` from the main checkout, which is only read. Write a new `settings.yaml` for both, with a made-up USDA key, without `s3`, without a Gemini key, and with `show_ok_nutrients` and `show_amino_acids` on.
+- [x] **Step 1: Set up the copies.** Use `git archive bdab75d` for the old code and `git archive HEAD` for the new. Give each its own copy of `food_db.json`, `food_mappings.yaml`, `custom_foods.yaml`, `supplements.yaml` and `reference_ranges.yaml` from the main checkout, which is only read. Write a new `settings.yaml` for both, with a made-up USDA key, without `s3`, without a Gemini key, and with `show_ok_nutrients` and `show_amino_acids` on.
 
-- [ ] **Step 2: Run both over every export in the main checkout's `data/`,** in the same order, with `analyze FILE --html`. Unset all `OMNI_PILOT_S3_*` variables and set `HTTPS_PROXY=http://127.0.0.1:9`, so that nothing can reach the network. Record exit code, terminal output and HTML file per export.
+- [x] **Step 2: Run both over every export in the main checkout's `data/`,** in the same order, with `analyze FILE --html`. Unset all `OMNI_PILOT_S3_*` variables and set `HTTPS_PROXY=http://127.0.0.1:9`, so that nothing can reach the network. Record exit code, terminal output and HTML file per export.
 
-- [ ] **Step 3: Compare.** Expected: exit code, terminal output (after replacing each version's folder name) and HTML are the same for every export, and at least one export gives a report. Also check that the new code's results are not empty: `food_amounts` plus the supplement add up to `daily_avg` (to 0.01) for every nutrient of the newest export. Investigate any difference before going on.
+- [x] **Step 3: Compare.** Expected: exit code, terminal output (after replacing each version's folder name) and HTML are the same for every export, and at least one export gives a report. Also check that the new code's results are not empty: `food_amounts` plus the supplement add up to `daily_avg` (to 0.01) for every nutrient of the newest export. Investigate any difference before going on.
 
-- [ ] **Step 4: Delete the copies.** Keep only the counts: exports compared, reports compared, differences.
+- [x] **Step 4: Delete the copies.** Keep only the counts: exports compared, reports compared, differences.
 
 - [ ] **Step 5: Note the old version on BAR-186** as a comment: `bdab75d` is the last commit before the change. First check with `git log bdab75d..origin/main -- src/omni_pilot` that nothing else changed the app since. If something did, merge `main`, take its newest commit instead and repeat this task's comparison.
 
