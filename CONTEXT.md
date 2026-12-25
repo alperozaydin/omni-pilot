@@ -36,6 +36,30 @@ _Avoid_: hard minutes, intensity minutes
 One day's summary row from MacroFactor's `Quick Export` (calories, macros, expenditure, scale weight, trend weight, and targets).
 _Avoid_: daily summary, quick export row
 
+**Food Enrichment**:
+Finding the nutrients of each logged food name, by matching it to a USDA food or to the user's own recipe.
+_Avoid_: food indexing, food sync
+
+**Food Catalog**:
+The read-only view of all logged foods with the nutrients Food Enrichment found for them, as the Health Index holds it.
+_Avoid_: food DB, nutrient cache
+
+**Micronutrient Analysis**:
+Working out the intake of vitamins, minerals, omega-3 fats, fiber and amino acids from the logged foods and the Supplement Stack, and comparing it with the Reference Ranges.
+_Avoid_: nutrition analysis, micro report
+
+**Supplement Stack**:
+The supplements the user takes every day, with their daily amounts. There is only the current one, which also counts for past days.
+_Avoid_: supplements config, supplement log
+
+**Reference Ranges**:
+The user's personal target and upper limit for each nutrient.
+_Avoid_: nutrient targets, RDA config
+
+**Averaging Period**:
+The number of fully logged days over which a nutrient's intake is averaged before it is compared with its target. It depends on how well the body stores the nutrient.
+_Avoid_: window, date range
+
 **Health Index**:
 The cloud query store built from raw S3 exports that the remote MCP server reads.
 _Avoid_: query DB, summary cache
