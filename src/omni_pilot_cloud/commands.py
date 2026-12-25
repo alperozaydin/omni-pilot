@@ -1,16 +1,19 @@
-"""Commands for the Mac that ask the function in AWS to do something, with the user's own AWS login."""
+"""Commands for the Mac, with the user's own AWS login. Some ask the function in AWS to do something."""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from pathlib import Path
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
-from omni_pilot_cloud import FUNCTION_NAME, REGION, mcp_tokens
+from omni_pilot_cloud import BUCKET_NAME, FUNCTION_NAME, REGION, mcp_tokens
+from omni_pilot_cloud.edit_config import edit_config
 from omni_pilot_cloud.email_text import paragraph
+from omni_pilot_cloud.store import Store
 
 
 def lambda_client():
@@ -21,6 +24,11 @@ def lambda_client():
 
 def ssm_client():
     return boto3.client("ssm", region_name=REGION)
+
+
+def s3_client():
+    """A client that never sends the same write twice: after a lost answer, S3 would call the second one a conflict."""
+    return boto3.client("s3", region_name=REGION, config=Config(retries={"total_max_attempts": 1}))
 
 
 def rebuild_index(client) -> int:
@@ -86,7 +94,17 @@ def main(argv: list[str] | None = None) -> int:
         commands.add_parser(command)
     for command in ("mcp-token", "mcp-token-remove"):
         commands.add_parser(command).add_argument("name")
+    edit = commands.add_parser("edit-config")
+    edit.add_argument("--from", dest="start_from", type=Path)
+    edit.add_argument("name")
     arguments = parser.parse_args(argv)
+    if arguments.command == "edit-config":
+        try:
+            client = s3_client()
+        except BotoCoreError as error:  # such as a profile that doesn't exist
+            print(f"Could not log in to AWS: {error}")
+            return 1
+        return edit_config(Store(client, BUCKET_NAME), arguments.name, arguments.start_from)
     if arguments.command == "mcp-token":
         return mcp_tokens.create_token(ssm_client(), arguments.name)
     if arguments.command == "mcp-token-remove":

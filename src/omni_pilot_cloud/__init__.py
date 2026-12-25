@@ -4,6 +4,7 @@ The names below are shared with the CDK stacks, so this file imports nothing.
 """
 
 REGION = "eu-central-1"
+BUCKET_NAME = "omni-pilot-data"
 FUNCTION_NAME = "omni-pilot-ingest"
 SERVER_FUNCTION_NAME = "omni-pilot-server"
 TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
