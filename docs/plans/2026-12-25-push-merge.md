@@ -53,7 +53,7 @@ def merge_food_db(base: bytes, mine: bytes, theirs: bytes, *, winner: Literal["m
 def lookup_texts(body: bytes) -> dict[str, str]   # german → english, empty ones left out
 ```
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Helper: `db(foods: dict[str, dict | None] = {}, texts: dict[str, str] = {}, ingredients: dict[int, dict] = {}) -> bytes`. It gives the JSON of `{"translations": {"1": {"german", "english"}}, "_default": {"1": {"original_name", …}}, "usda_foods": {"1": {"fdc_id", …}}}` with IDs from 1, plus `foods_of(body)`, `texts_of(body)` and `ingredients_of(body)`, which read it back by name or FDC ID.
 
@@ -77,12 +77,12 @@ Helper: `db(foods: dict[str, dict | None] = {}, texts: dict[str, str] = {}, ingr
 | `test_a_database_that_cannot_be_merged` (parametrized over the three positions and: `b""`, `b"db1"`, `b"[]"`, an unknown table, a row without its key, the same key twice, a row ID that is no number) | `UnmergeableDatabase`. The message holds no food name |
 | `test_lookup_texts` | `{"A": "x"}` for texts A → `"x"`, B → `""` |
 
-- [ ] **Step 2: Run them to see them fail**
+- [x] **Step 2: Run them to see them fail**
 
 Run: `uv run pytest tests/test_food_db_merge.py -q`
 Expected: error, `No module named 'omni_pilot.food_db_merge'`
 
-- [ ] **Step 3: Implement the module**
+- [x] **Step 3: Implement the module**
 
 - Table → key field: `translations` → `german`, `_default` → `original_name`, `usda_foods` → `fdc_id`. A missing table reads as empty.
 - A unit is a food (its rows in `translations` and `_default`, compared as a pair) or an ingredient (its row in `usda_foods`). Compare units, never single rows.
@@ -91,12 +91,12 @@ Expected: error, `No module named 'omni_pilot.food_db_merge'`
 - When the merged tables equal theirs, return `theirs` itself. Otherwise `json.dumps(tables).encode("utf-8")`, as TinyDB writes it: theirs' rows in their place, new ones after them with the highest ID + 1.
 - Raise outside of `except` blocks (or `from None`): the cloud logs these errors, and a JSON error could show content.
 
-- [ ] **Step 4: Run them to see them pass**
+- [x] **Step 4: Run them to see them pass**
 
 Run: `uv run pytest tests/test_food_db_merge.py -q && make lint`
 Expected: all pass, no lint error
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/omni_pilot/food_db_merge.py tests/test_food_db_merge.py
