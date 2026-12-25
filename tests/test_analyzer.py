@@ -752,7 +752,7 @@ class TestFloorMarking:
         self, nutrient_config, daily_value, expected_status
     ):
         # The "unknown" row uses who_per_kg with no body_weight_kg in demographic,
-        # which is how config.get_nutrient_target returns a None target.
+        # which is how analysis_inputs.get_nutrient_target returns a None target.
         key = "vitamin_a_mcg" if nutrient_config["type"] == "rda" else "histidine_g"
         entries = [
             {"date": "2026-08-09", "food_name": "Measured Food", "total_weight_g": 80.0},

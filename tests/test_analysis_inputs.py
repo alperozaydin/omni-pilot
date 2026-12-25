@@ -1,4 +1,5 @@
 """The analysis has to load on the MCP server, whose package has none of the app's dependencies."""
+import ast
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 from omni_pilot import analysis_inputs, config, custom_foods, enricher, parser
 
 SRC = Path(__file__).parent.parent / "src"
+ANALYSIS = ("analysis_inputs", "analyzer", "matcher")
 
 
 def _import_without_packages(modules: str) -> subprocess.CompletedProcess:
@@ -24,6 +26,19 @@ def test_the_analysis_loads_without_any_installed_package():
 def test_the_check_notices_an_installed_package():
     run = _import_without_packages("omni_pilot.config")
     assert "No module named 'yaml'" in run.stderr
+
+
+@pytest.mark.parametrize("module", ANALYSIS)
+def test_no_import_is_hidden_in_a_function(module):
+    """Such an import would only fail while the server answers a question."""
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse((SRC / "omni_pilot" / f"{module}.py").read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add("." * node.level + (node.module or ""))
+    ours = {f"omni_pilot.{name}" for name in ANALYSIS}
+    assert {name for name in imported - ours if name.partition(".")[0] not in sys.stdlib_module_names} == set()
 
 
 @pytest.mark.parametrize(("module", "name"), [

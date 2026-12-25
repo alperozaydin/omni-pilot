@@ -231,6 +231,6 @@ class TestFoodAmounts:
 
 - [x] **Step 4: Delete the copies.** Keep only the counts: exports compared, reports compared, differences.
 
-- [ ] **Step 5: Note the old version on BAR-186** as a comment: `bdab75d` is the last commit before the change. First check with `git log bdab75d..origin/main -- src/omni_pilot` that nothing else changed the app since. If something did, merge `main`, take its newest commit instead and repeat this task's comparison.
+- [x] **Step 5: Note the old version on BAR-186** as a comment: `bdab75d` is the last commit before the change. First check with `git log bdab75d..origin/main -- src/omni_pilot` that nothing else changed the app since. If something did, merge `main`, take its newest commit instead and repeat this task's comparison.
 
 - [ ] **Step 6: Final checks:** `uv run pytest -q`, and `make test-cloud`, because the cloud package imports the app. Then use superpowers:finishing-a-development-branch. A pull request describes the comparison with counts only. After the merge, BAR-186 goes to Done with the link.
