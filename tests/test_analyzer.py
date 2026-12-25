@@ -752,7 +752,7 @@ class TestFloorMarking:
         self, nutrient_config, daily_value, expected_status
     ):
         # The "unknown" row uses who_per_kg with no body_weight_kg in demographic,
-        # which is how config.get_nutrient_target returns a None target.
+        # which is how analysis_inputs.get_nutrient_target returns a None target.
         key = "vitamin_a_mcg" if nutrient_config["type"] == "rda" else "histidine_g"
         entries = [
             {"date": "2026-08-09", "food_name": "Measured Food", "total_weight_g": 80.0},
@@ -1227,3 +1227,93 @@ class TestEstimatedWeights:
         )
         [recipe] = result["coverage"]["custom_recipes"]
         assert recipe["foods"] == [{"name": "Salat Caprese", "grams": 400.0, "macro_distance": 0.05, "fitted": True}]
+
+
+class TestFoodAmounts:
+    REF_RANGES = {
+        "demographic": {"sex": "male", "age": 40, "body_weight_kg": 80},
+        "nutrients": {
+            "vitamin_a_mcg": {
+                "name": "Vitamin A", "unit": "mcg", "type": "rda", "rda": 850, "ul": 3000, "ul_applies_to": "retinol",
+            },
+            "vitamin_k_mcg": {"name": "Vitamin K", "unit": "mcg", "type": "ai", "ai": 70},
+            "copper_mg": {"name": "Copper", "unit": "mg", "type": "ai", "ai": 1.0},
+            "fiber_g": {"name": "Fiber", "unit": "g", "type": "ai", "ai": 30},
+            "omega3_epa_dha_mg": {"name": "EPA + DHA", "unit": "mg", "type": "ai", "ai": 250},
+        },
+    }
+
+    def _amounts(self, entries, profiles=None, supplements=None, **kinds) -> dict[str, list[tuple[str, float]]]:
+        result = analyze(entries, enrichment(profiles, **kinds), self.REF_RANGES, supplements)
+        return {
+            key: [(food["name"], food["amount"]) for food in nutrient["food_amounts"]]
+            for key, nutrient in result["nutrients"].items()
+        }
+
+    def test_a_nutrient_without_a_limit_has_daily_amounts_largest_first(self):
+        entries = [
+            food_entry("Brot", 100.0, "2026-10-01"),
+            food_entry("Spinat", 100.0, "2026-10-01"),
+            food_entry("Brot", 300.0, "2026-10-02"),
+        ]
+        amounts = self._amounts(entries, {"Brot": {"vitamin_k_mcg": 10.0}, "Spinat": {"vitamin_k_mcg": 400.0}})
+        assert amounts["vitamin_k_mcg"] == [("Spinat", pytest.approx(200.0)), ("Brot", pytest.approx(20.0))]
+
+    def test_equal_amounts_are_ordered_by_name(self):
+        profiles = {"Salat": {"vitamin_k_mcg": 50.0}, "Kohl": {"vitamin_k_mcg": 50.0}}
+        amounts = self._amounts([food_entry("Salat"), food_entry("Kohl")], profiles)
+        assert [name for name, _ in amounts["vitamin_k_mcg"]] == ["Kohl", "Salat"]
+
+    def test_a_custom_food_is_one_food(self):
+        custom = {"Salat Caprese": {"recipe": "caprese", "macro_distance": 0.1, "parts": [
+            {"share": 0.75, "fdc_id": 1, "usda_name": "Tomatoes", "per_100g": {"vitamin_k_mcg": 8.0}},
+            {"share": 0.25, "fdc_id": 2, "usda_name": "Mozzarella", "per_100g": {"vitamin_k_mcg": 4.0}},
+        ]}}
+        amounts = self._amounts([food_entry("Salat Caprese", 400.0)], custom=custom)
+        assert amounts["vitamin_k_mcg"] == [("Salat Caprese", pytest.approx(28.0))]
+
+    def test_fiber_uses_the_logged_figure(self):
+        entries = [{**food_entry("Brot", 200.0), "fiber_g": 9.0}, food_entry("Apfel", 200.0)]
+        amounts = self._amounts(entries, {"Brot": {"fiber_g": 7.0}, "Apfel": {"fiber_g": 2.0}})
+        assert amounts["fiber_g"] == [("Brot", pytest.approx(9.0)), ("Apfel", pytest.approx(4.0))]
+
+    def test_a_combined_nutrient_is_summed_in_its_own_unit(self):
+        amounts = self._amounts([food_entry("Lachs")], {"Lachs": {"omega3_epa_mg": 0.5, "omega3_dha_mg": 1.0}})
+        assert amounts["omega3_epa_dha_mg"] == [("Lachs", pytest.approx(1500.0))]
+
+    def test_vitamin_a_has_the_amounts_behind_its_target_and_retinol_stays_in_high_sources(self):
+        entries = [food_entry("Rinderleber"), food_entry("Karotten")]
+        profiles = {
+            "Rinderleber": {"vitamin_a_mcg": 5000.0, "retinol_mcg": 4900.0},
+            "Karotten": {"vitamin_a_mcg": 800.0, "retinol_mcg": 0.0},
+        }
+        result = analyze(entries, enrichment(profiles), self.REF_RANGES)
+        vitamin_a = result["nutrients"]["vitamin_a_mcg"]
+        assert vitamin_a["food_amounts"] == [
+            {"name": "Rinderleber", "amount": pytest.approx(5000.0)},
+            {"name": "Karotten", "amount": pytest.approx(800.0)},
+        ]
+        assert vitamin_a["high_sources"] == [{"name": "Rinderleber", "amount": pytest.approx(4900.0)}]
+
+    def test_a_supplement_is_no_food(self):
+        profiles = {"Brot": {"vitamin_k_mcg": 10.0, "copper_mg": 0.0}}
+        amounts = self._amounts([food_entry("Brot")], profiles, {"vitamin_k_mcg": 100.0, "copper_mg": 2.0})
+        assert amounts["vitamin_k_mcg"] == [("Brot", pytest.approx(10.0))]
+        assert amounts["copper_mg"] == []
+
+    def test_tiny_amounts_are_not_rounded_away(self):
+        amounts = self._amounts([food_entry("Butter", 10.0)], {"Butter": {"copper_mg": 0.04}})
+        assert amounts["copper_mg"] == [("Butter", pytest.approx(0.004))]
+
+    def test_foods_without_a_figure_are_left_out(self):
+        entries = [food_entry(name) for name in ("Brot", "Käse", "Wasser", "Fehlt", "Fehler", "Neu")]
+        amounts = self._amounts(
+            entries, {"Brot": {"vitamin_k_mcg": 10.0}, "Käse": {"vitamin_k_mcg": None}},
+            skipped={"Wasser"}, not_in_usda={"Fehlt"}, lookup_failed={"Fehler"}, untranslated={"Neu"},
+        )
+        assert amounts["vitamin_k_mcg"] == [("Brot", pytest.approx(10.0))]
+        assert amounts["copper_mg"] == []
+
+    def test_an_empty_period_has_no_amounts(self):
+        assert set(self._amounts([]).keys()) == set(self.REF_RANGES["nutrients"])
+        assert all(foods == [] for foods in self._amounts([]).values())
