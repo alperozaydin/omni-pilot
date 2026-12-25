@@ -2,7 +2,7 @@
 
 **Document Version:** 1.0
 **Date:** 2026-12-25
-**Status:** Draft
+**Status:** Approved
 **Implements:** BAR-151 (last part of BAR-144, the remote health MCP server)
 **Related:** BAR-131 (bucket switch), BAR-137 (history), BAR-150 (Ingest Check), BAR-122 (manual uploads)
 
