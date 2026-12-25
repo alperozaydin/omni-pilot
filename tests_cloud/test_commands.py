@@ -1,4 +1,4 @@
-"""`make rebuild-index`: what it prints and its exit code for every way the function can answer."""
+"""`make rebuild-index` and `make ingest-check`: what they print, and the exit code for every answer of the function."""
 import io
 import json
 
@@ -75,6 +75,67 @@ def test_rebuild_index(capsys, answer, printed, exit_code):
     [call] = client.calls
     assert json.loads(call.pop("Payload")) == {"command": "rebuild"}
     assert call == {"FunctionName": "omni-pilot-ingest", "InvocationType": "RequestResponse"}
+
+
+NO_WORKOUT = {
+    "text": "No Watch Workout has arrived since Mon 5 Jan 2026 (7 days).",
+    "advice": "Nothing, if it was a rest week. Otherwise open My Workouts on the phone and check its upload.",
+}
+MISSING = {"text": "Nutrition is missing.", "advice": "Share an export.\nThis is the last reminder."}
+
+
+@pytest.mark.parametrize(("answer", "printed", "exit_code"), [
+    (
+        ({"repaired": 2, "emailed": True, "problems": [NO_WORKOUT, MISSING]}, {}),
+        ["Repaired: 2 files. Email sent: yes.",
+         "No Watch Workout has arrived since Mon 5 Jan 2026 (7 days).",
+         "  What to do: Nothing, if it was a rest week. Otherwise open My Workouts on the phone and check its upload.",
+         "Nutrition is missing.", "  What to do: Share an export.", "  This is the last reminder."],
+        0,
+    ),
+    (
+        ({"repaired": 0, "emailed": False, "problems": []}, {}),
+        ["Repaired: 0 files. Email sent: no.", "No open problems."],
+        0,
+    ),
+    (
+        ({"repaired": 1, "emailed": False, "problems": []}, {}),
+        ["Repaired: 1 file. Email sent: no.", "No open problems."],
+        0,
+    ),
+    (
+        ({"errorMessage": "the check failed: ClientError SlowDown"}, {"FunctionError": "Unhandled"}),
+        ["Check failed: the check failed: ClientError SlowDown"],
+        1,
+    ),
+    (({}, {"FunctionError": "Unhandled"}), ["Check failed: see the log of the function"], 1),
+    (refused("TooManyRequestsException"), ["The function is busy with another file. Try again in a minute."], 1),
+    (
+        ReadTimeoutError(**ENDPOINT),
+        ["No answer after 15 minutes. See the function's log before you start it again."],
+        1,
+    ),
+    (
+        ConnectionClosedError(**ENDPOINT),
+        ["The connection was lost, but the check may still run. See the function's log before you start it again."],
+        1,
+    ),
+    (NoCredentialsError(), ["Could not start the check: Unable to locate credentials"], 1),
+])
+def test_ingest_check(capsys, answer, printed, exit_code):
+    client = FakeLambda(answer)
+    assert commands.ingest_check(client) == exit_code
+    assert capsys.readouterr().out.splitlines() == printed
+    [call] = client.calls
+    assert json.loads(call.pop("Payload")) == {"command": "check"}
+    assert call == {"FunctionName": "omni-pilot-ingest", "InvocationType": "RequestResponse"}
+
+
+def test_main_runs_the_check(monkeypatch):
+    client = FakeLambda(({"repaired": 0, "emailed": False, "problems": []}, {}))
+    monkeypatch.setattr(commands, "lambda_client", lambda: client)
+    assert commands.main(["ingest-check"]) == 0
+    assert len(client.calls) == 1
 
 
 def test_the_client_waits_for_the_whole_run_and_never_tries_twice():

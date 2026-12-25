@@ -10,6 +10,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
 from omni_pilot_cloud import FUNCTION_NAME, REGION, mcp_tokens
+from omni_pilot_cloud.email_text import paragraph
 
 
 def lambda_client():
@@ -24,33 +25,54 @@ def ssm_client():
 
 def rebuild_index(client) -> int:
     """Start a full rebuild, wait for it and print the result. Returns the exit code."""
-    try:
-        response = client.invoke(
-            FunctionName=FUNCTION_NAME,
-            InvocationType="RequestResponse",
-            Payload=json.dumps({"command": "rebuild"}).encode(),
-        )
-        answer = json.loads(response["Payload"].read())
-    except ReadTimeoutError:
-        print("No answer after 15 minutes. See the function's log before you start it again.")
-        return 1
-    except ConnectionClosedError:
-        print("The connection was lost, but the rebuild may still run. "
-              "See the function's log before you start it again.")
-        return 1
-    except (BotoCoreError, ClientError) as error:
-        if isinstance(error, ClientError) and error.response["Error"]["Code"] == "TooManyRequestsException":
-            print("The function is busy with another file. Try again in a minute.")
-        else:
-            print(f"Could not start the rebuild: {error}")
-        return 1
-    if "FunctionError" in response:
-        print(f"Rebuild failed: {answer.get('errorMessage', 'see the log of the function')}")
+    answer = _run(client, "rebuild")
+    if answer is None:
         return 1
     print(f"Health Index rebuilt: {_count(answer['workouts'], 'workout')}, {_count(answer['exports'], 'export')}")
     for archive_key, reason in answer["failed"].items():
         print(f"Not indexed: {archive_key}: {reason}")
     return 1 if answer["failed"] else 0
+
+
+def ingest_check(client) -> int:
+    """Run the Ingest Check now, wait for it and print the result. Open problems are no failure of the command."""
+    answer = _run(client, "check")
+    if answer is None:
+        return 1
+    print(f"Repaired: {_count(answer['repaired'], 'file')}. Email sent: {'yes' if answer['emailed'] else 'no'}.")
+    for problem in answer["problems"]:
+        print(paragraph(problem["text"], problem["advice"]))
+    if not answer["problems"]:
+        print("No open problems.")
+    return 0
+
+
+def _run(client, command: str) -> dict | None:
+    """Send the command to the function once and wait. Returns its answer, or prints why there is none."""
+    try:
+        response = client.invoke(
+            FunctionName=FUNCTION_NAME,
+            InvocationType="RequestResponse",
+            Payload=json.dumps({"command": command}).encode(),
+        )
+        answer = json.loads(response["Payload"].read())
+    except ReadTimeoutError:
+        print("No answer after 15 minutes. See the function's log before you start it again.")
+        return None
+    except ConnectionClosedError:
+        print(f"The connection was lost, but the {command} may still run. "
+              "See the function's log before you start it again.")
+        return None
+    except (BotoCoreError, ClientError) as error:
+        if isinstance(error, ClientError) and error.response["Error"]["Code"] == "TooManyRequestsException":
+            print("The function is busy with another file. Try again in a minute.")
+        else:
+            print(f"Could not start the {command}: {error}")
+        return None
+    if "FunctionError" in response:
+        print(f"{command.capitalize()} failed: {answer.get('errorMessage', 'see the log of the function')}")
+        return None
+    return answer
 
 
 def _count(number: int, noun: str) -> str:
@@ -60,7 +82,8 @@ def _count(number: int, noun: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omni_pilot_cloud.commands")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("rebuild-index")
+    for command in ("rebuild-index", "ingest-check"):
+        commands.add_parser(command)
     for command in ("mcp-token", "mcp-token-remove"):
         commands.add_parser(command).add_argument("name")
     arguments = parser.parse_args(argv)
@@ -68,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
         return mcp_tokens.create_token(ssm_client(), arguments.name)
     if arguments.command == "mcp-token-remove":
         return mcp_tokens.remove_token(ssm_client(), arguments.name)
+    if arguments.command == "ingest-check":
+        return ingest_check(lambda_client())
     return rebuild_index(lambda_client())
 
 

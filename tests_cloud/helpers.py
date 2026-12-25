@@ -426,6 +426,24 @@ def refuse_puts(store, monkeypatch, *prefixes: str, code: str = "SlowDown") -> N
     monkeypatch.setattr(store, "put", put)
 
 
+class FakeSns:
+    """The two calls of SNS that the Ingest Check uses. moto never counts a confirmed subscription."""
+
+    def __init__(self):
+        self.confirmed = 1
+        self.error: Exception | None = None  # raised by `publish`
+        self.sent: list[dict] = []
+
+    def get_topic_attributes(self, *, TopicArn: str) -> dict:
+        return {"Attributes": {"TopicArn": TopicArn, "SubscriptionsConfirmed": str(self.confirmed)}}
+
+    def publish(self, **message: str) -> dict:
+        if self.error is not None:
+            raise self.error
+        self.sent.append(message)
+        return {"MessageId": "made-up"}
+
+
 def before_put(store, monkeypatch, action, times: int = 1) -> list[str]:
     """Run `action()` right before each of the next `times` writes, as if something else wrote in between.
 
