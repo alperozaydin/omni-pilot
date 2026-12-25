@@ -1,4 +1,8 @@
-"""The tool get_workout: everything the Health Index knows about one Watch Workout, or about those of a day."""
+"""The tool get_workout: everything the Health Index knows about one Workout Entry, or about those of a day.
+
+A strength workout has the sets of its Strength Session, or the reason why they are missing. Whatever is missing there,
+the figures of the watch are always shown.
+"""
 from __future__ import annotations
 
 import json
@@ -6,15 +10,38 @@ import re
 import sqlite3
 from datetime import datetime
 
-from omni_pilot_cloud.server.answer import ReadableError, Section, Table, write
+from omni_pilot_cloud.server.answer import GAP, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import DataAge
-from omni_pilot_cloud.server.formats import NOT_RECORDED, clock, day, effort, km, pace, time_of_day, type_name, whole
+from omni_pilot_cloud.server.entries import Entry, Missing, entries, last_times, same_workouts_before
+from omni_pilot_cloud.server.formats import (
+    NOT_RECORDED,
+    clock,
+    day,
+    effort,
+    kg,
+    km,
+    load,
+    one_line,
+    pace,
+    time_of_day,
+    type_name,
+    whole,
+)
 from omni_pilot_cloud.server.periods import parse_day
+from omni_pilot_cloud.server.strength import (
+    Done,
+    Session,
+    best_set,
+    change_since,
+    e1rm,
+    session_name,
+    sets_text,
+    unlinked_sessions,
+)
 from omni_pilot_cloud.server.workouts import (
     STRENGTH,
     Summary,
     age_with_workouts,
-    before,
     by_id,
     find_kind,
     kind_of,
@@ -33,6 +60,18 @@ _POSITION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,6}){0,5}")
 _SPLIT_COLUMNS = ("Time", "Pace", "Avg HR", "Max HR", "Power", "Cadence", "Up", "Down")
 _STEP_COLUMNS = ("Step", "Start", "Type", "Time", "Distance", "Pace", "Avg HR", "Max HR", "Power")
 _EARLIER_COLUMNS = ("Date", "Duration", "Avg HR", "Zone 3+", "Effort", "Steps", "Distance", "Pace", "ID")
+_EXERCISE_COLUMNS = ("Exercise", "Superset", "Working Sets", "e1RM", "Last time", "Change")
+_SAME_WORKOUT_COLUMNS = ("Date", "Session", "Duration", "Avg HR", "Zone 3+", "Effort", "Sets", "Reps", "ID")
+
+_SHARE = "Share a new export to add them."
+_WHY_MISSING: dict[Missing, str] = {
+    "not_logged": "this workout is not logged in MacroFactor.",
+    "not_reached": f"MacroFactor's strength data doesn't reach past this day yet. {_SHARE}",
+    "no_export": f"no MacroFactor export for this day yet. {_SHARE}",
+    "too_far": "not linked, the durations are too far apart.",
+    "ambiguous": "not linked, more than one match is possible.",
+    "no_duration": "not linked, a duration is missing.",
+}
 
 
 def get_workout(connection: sqlite3.Connection, workout_id: str | None = None, date: str | None = None,
@@ -40,7 +79,7 @@ def get_workout(connection: sqlite3.Connection, workout_id: str | None = None, d
     """Without parameters: the workout that started last."""
     age = age_with_workouts(connection)
     found = _find(connection, age, workout_id, date, type)
-    return write([_section(connection, summary) for summary in found], age)
+    return write([_section(connection, entry) for entry in entries(connection, found)], age)
 
 
 def _find(connection: sqlite3.Connection, age: DataAge, workout_id: str | None, date: str | None,
@@ -65,18 +104,24 @@ def _find(connection: sqlite3.Connection, age: DataAge, workout_id: str | None, 
     return found
 
 
-def _section(connection: sqlite3.Connection, summary: Summary) -> Section:
-    row = connection.execute(
-        "SELECT elevation_ascended_m, weather_temperature_c, weather_humidity_pct, splits_json FROM watch_workouts "
-        "WHERE workout_id = ?", (summary.workout_id,)).fetchone()
-    parts = [f"{_heading(summary)}\nID: {summary.workout_id}", _figures(summary, row)]
-    if kind_of(summary) == STRENGTH:
-        parts.append("Sets, reps and load aren't part of these answers yet.")
-    parts += _zones(connection, summary)
-    parts += _splits(summary, _stored(row["splits_json"]))
-    parts += _steps(connection, summary)
-    parts += _earlier(connection, summary)
-    return Section(summary.workout_id, parts)
+def _section(connection: sqlite3.Connection, entry: Entry) -> Section:
+    if kind_of(entry.first) != STRENGTH:
+        parts = [*_figures(connection, entry.first), *_recorded(connection, entry.first)]
+    elif len(entry.workouts) == 1:
+        parts = [*_figures(connection, entry.first), *_strength(connection, entry),
+                 *_recorded(connection, entry.first)]
+    else:
+        parts = [part for summary in entry.workouts
+                 for part in (*_figures(connection, summary), *_recorded(connection, summary))]
+        parts += ["Both Watch Workouts recorded this session:", *_strength(connection, entry)]
+    return Section(entry.first.workout_id, [*parts, *_earlier(connection, entry)])
+
+
+def _recorded(connection: sqlite3.Connection, summary: Summary) -> list[str | Table]:
+    """The tables with what the watch recorded over the workout."""
+    [splits] = connection.execute("SELECT splits_json FROM watch_workouts WHERE workout_id = ?",
+                                  (summary.workout_id,)).fetchone()
+    return [*_zones(connection, summary), *_splits(summary, _stored(splits)), *_steps(connection, summary)]
 
 
 def _heading(summary: Summary) -> str:
@@ -88,7 +133,11 @@ def _heading(summary: Summary) -> str:
     return heading if end_day == summary.date else f"{heading} on {day(end_day)}"
 
 
-def _figures(summary: Summary, row: sqlite3.Row) -> str:
+def _figures(connection: sqlite3.Connection, summary: Summary) -> list[str]:
+    """The heading with the ID, and the figures of the whole workout."""
+    row = connection.execute(
+        "SELECT elevation_ascended_m, weather_temperature_c, weather_humidity_pct FROM watch_workouts "
+        "WHERE workout_id = ?", (summary.workout_id,)).fetchone()
     lines = [
         _line("Average heart rate", _amount(summary.avg_heart_rate, " bpm")),
         _line("Zone 3+ Time", clock(summary.zone3_s)),
@@ -104,7 +153,7 @@ def _figures(summary: Summary, row: sqlite3.Row) -> str:
     weather = [_amount(row["weather_temperature_c"], " °C"), _amount(row["weather_humidity_pct"], "% humidity")]
     if any(weather):
         lines.append(_line("Weather", ", ".join(filter(None, weather))))
-    return "\n".join(lines)
+    return [f"{_heading(summary)}\nID: {summary.workout_id}", "\n".join(lines)]
 
 
 def _duration(summary: Summary) -> str | None:
@@ -218,18 +267,82 @@ def _step_distance(statistics: object) -> float | None:
     return next((meters for meters in recorded if meters > 0), 0 if recorded else None)
 
 
-def _earlier(connection: sqlite3.Connection, summary: Summary) -> list[str | Table]:
-    earlier = before(connection, summary)
+def _strength(connection: sqlite3.Connection, entry: Entry) -> list[str | Table]:
+    """The sets of the entry's sessions, or why there are none, with the sessions of the day that aren't linked."""
+    if entry.sessions:
+        before = last_times(connection, entry)
+        tables = [_session(session, before) for session in entry.sessions]
+        return tables if len(tables) == 1 else ["Heart rate, zones and effort cover both sessions.", *tables]
+    text = f"Sets, reps and load are missing: {_WHY_MISSING[entry.missing]}"
+    if entry.missing not in ("too_far", "ambiguous", "no_duration"):
+        return [text]
+    candidates = unlinked_sessions(connection, entry.first.date, entry.first.date)
+    listed = "; ".join(f"{session_name(session)}, {clock(session.duration_s) or f'duration {NOT_RECORDED}'}"
+                       for session in candidates)
+    return [f"{text} This day has: {listed}.", *(_session(session, None) for session in candidates)]
+
+
+def _session(session: Session, before: dict[str, tuple[str, Done]] | None) -> str | Table:
+    """One row per exercise. `before` has the last time of each, None for a session that isn't linked."""
+    program = one_line(session.program or "")
+    title = f"{session_name(session)} ({program})" if program else session_name(session)
+    if before is None:
+        title += ", not linked"
+    else:
+        title += f", {clock(session.duration_s) or f'duration {NOT_RECORDED}'} in MacroFactor."
+    if session.warm_ups:
+        counted = "1 warm-up set" if session.warm_ups == 1 else f"{session.warm_ups} warm-up sets"
+        title += f"{'.' if before is None else ''} {counted} not shown."
+    if not session.exercises:
+        return f"{title}\nNo Working Sets."
+    title += "\nWorking Sets as kg × reps @ RIR."
+    columns = _EXERCISE_COLUMNS
+    if before is None:
+        columns = columns[:4]
+    else:
+        title += " Change: heaviest load and all reps against the last time."
+    with_supersets = any(done.superset for done in session.exercises)
+    rows = []
+    for done in session.exercises:
+        last_day, last = (before or {}).get(done.exercise, (None, None))
+        row = (
+            one_line(done.exercise) or GAP,
+            # An exercise outside of a superset has no gap there.
+            one_line(done.superset or "") if with_supersets else None,
+            sets_text(done.sets),
+            kg(e1rm(done.exercise, best_set(done.exercise, done.sets))),
+            None if last is None else f"{day(last_day)}: {sets_text(last.sets)}",
+            "first time" if last is None else change_since(done, last) or None,
+        )
+        rows.append(row[:len(columns)])
+    return Table(columns, rows, title, frozenset({"Superset"}))
+
+
+def _earlier(connection: sqlite3.Connection, entry: Entry) -> list[str | Table]:
+    earlier = same_workouts_before(connection, entry)
+    if entry.sessions:
+        if not earlier:
+            return ["No earlier workout with at least half of the same exercises."]
+        rows = [
+            (
+                day(other.first.date), " + ".join(session_name(session) for session in other.sessions),
+                clock(other.duration_s), whole(other.avg_heart_rate), zone3_cell(other), other.effort_text,
+                str(other.sets), None if other.reps is None else load(other.reps), other.first.workout_id,
+            )
+            for other in earlier
+        ]
+        table = Table(_SAME_WORKOUT_COLUMNS, rows, "Last 5 before this one with at least half of the same exercises")
+        return [table, *zone3_notes(earlier)]
+    if not earlier:
+        return ["No earlier workout of this type."]
     rows = [
         (
-            day(other.date), clock(other.duration_s), whole(other.avg_heart_rate), zone3_cell(other),
-            effort(other.effort, other.effort_is_estimate), str(other.steps) if other.steps > 1 else None,
-            km(other.distance_m), pace(other.duration_s, other.distance_m, other.swim), other.workout_id,
+            day(other.first.date), clock(other.duration_s), whole(other.avg_heart_rate), zone3_cell(other),
+            other.effort_text, str(other.first.steps) if other.first.steps > 1 else None, km(other.first.distance_m),
+            pace(other.first.duration_s, other.first.distance_m, other.first.swim), other.first.workout_id,
         )
         for other in earlier
     ]
-    if not rows:
-        return ["No earlier workout of this type."]
     optional = frozenset({"Steps", "Distance", "Pace"})
     return [Table(_EARLIER_COLUMNS, rows, "Last 5 before this one, same type", optional), *zone3_notes(earlier)]
 

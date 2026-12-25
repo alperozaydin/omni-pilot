@@ -16,7 +16,7 @@ from urllib.parse import unquote_plus
 
 import boto3
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, INBOX_PREFIXES, TRIGGER_PREFIXES
+from omni_pilot_cloud import ALIASES_KEY, ARCHIVE_PREFIX, EXPORTS_PREFIX, INBOX_PREFIXES, TRIGGER_PREFIXES
 from omni_pilot_cloud.archiver import archive_upload
 from omni_pilot_cloud.errors import FieldError, IngestError
 from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild
@@ -67,6 +67,8 @@ def _run_file(store: Store, key: str, version_id: str | None) -> str:
     try:
         if key.endswith(("/", "/.check")):  # a folder made in the console, or the phone's connection check
             outcome = "ignored"
+        elif key.startswith(ALIASES_KEY) and key != ALIASES_KEY:  # S3 only knows how a key begins
+            outcome = "ignored"
         elif job == "archive":
             archived = archive_upload(store, key, version_id)
             outcome = archived.outcome
@@ -108,13 +110,13 @@ def _log_rebuild(result: RebuildResult, started: float) -> None:
 
 
 def _loggable(archive_key: str) -> dict[str, str]:
-    """Name an archived file in the log: by its key when that is a workout ID or has the form of an export's name,
-    else by the key's hash.
+    """Name an archived file in the log: by its key when that is a workout ID, has the form of an export's name or is
+    the alias file's, else by the key's hash.
 
     A file that someone copied straight into the archive can still have its name from the phone.
     `make rebuild-index` prints the real key.
     """
-    if _ID_KEY.fullmatch(archive_key) or _EXPORT_KEY.fullmatch(archive_key):
+    if archive_key == ALIASES_KEY or _ID_KEY.fullmatch(archive_key) or _EXPORT_KEY.fullmatch(archive_key):
         return {"key": archive_key}
     return {"key_hash": hashlib.sha256(archive_key.encode()).hexdigest()[:8]}
 

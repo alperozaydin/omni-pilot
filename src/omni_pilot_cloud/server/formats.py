@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from datetime import date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from math import floor
 
 NOT_RECORDED = "not recorded"
@@ -46,6 +48,17 @@ def kg(value: float | None) -> str | None:
     return None if value is None else f"{decimal(value)} kg"
 
 
+def load(value: float) -> str:
+    """A load in kg, reps or RIR: up to two decimals, without zeros at the end."""
+    rounded = Decimal(str(value)).quantize(Decimal("0.01"), ROUND_HALF_UP)  # as it reads: 1.255 is 1.26
+    return f"{rounded:f}".rstrip("0").rstrip(".")
+
+
+def signed(value: float, show: Callable[[float], str | None]) -> str:
+    """`+2.5` or `−2`, with a real minus sign."""
+    return f"{'−' if value < 0 else '+'}{show(abs(value))}"
+
+
 def with_target(value: float | None, target: float | None) -> str | None:
     """`2050 (2200)`, or `2050` without a target."""
     if value is None or target is None:
@@ -77,6 +90,11 @@ def month(iso_date: str) -> str:
 def time_of_day(iso_time: str) -> str:
     """The local time as the file has it: `07:00`."""
     return datetime.fromisoformat(iso_time).strftime("%H:%M")
+
+
+def letters(text: str) -> str:
+    """A name without case, spaces and punctuation, to find what someone typed."""
+    return "".join(letter for letter in text.casefold() if letter.isalnum())
 
 
 def one_line(text: str, longest: int = 100) -> str:

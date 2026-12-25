@@ -1,5 +1,8 @@
 """The whole chain: files land in the bucket, and the function runs for every event S3 would send."""
 import itertools
+from datetime import UTC, datetime
+
+import pytest
 
 from omni_pilot_cloud import TOKEN_PATH
 from omni_pilot_cloud.handler import run
@@ -11,6 +14,8 @@ from tests_cloud.helpers import (
     export_file,
     food,
     index_rows,
+    lift,
+    muscle_sheets,
     quick_day,
     sample_run,
     simple_document,
@@ -122,7 +127,8 @@ def test_a_strength_only_export_leaves_nutrition_alone(store):
     share(store, STRENGTH_ONLY)
     after = index_rows(store)
     assert len(store.list_keys("exports/")) == len(after["indexed_sources"]) == 2
-    assert {name for name in before if before[name] != after[name]} == {"indexed_sources", "macrofactor_exports"}
+    assert {name for name in before if before[name] != after[name]} == {
+        "indexed_sources", "macrofactor_exports", "strength_sessions", "strength_sets"}
 
 
 def test_exports_in_any_order_equal_a_rebuild(store):
@@ -183,4 +189,84 @@ def test_from_a_shared_export_to_the_answer(store, ssm, tmp_path, keep_running):
 
     share(store, STRENGTH_ONLY)
     assert nutrition() == after
-    assert answer("list_meals") == meals
+    before, now = meals.rpartition("\n\n"), answer("list_meals").rpartition("\n\n")
+    assert now[0] == before[0]
+    assert (before[2], now[2]) == (
+        "Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet, no strength sessions yet.",
+        "Data has arrived up to: nutrition Sun 4 Jan 2026, strength sessions Mon 5 Jan 2026, no workouts yet.")
+
+
+@pytest.fixture
+def ask(store, ssm, tmp_path, keep_running):
+    """ask(tool, …) → the answer over HTTP, on Tue 6 Jan 2026."""
+    ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
+    server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server",
+                                now=lambda: datetime(2026, 1, 6, 12, tzinfo=UTC)))
+
+    def answer(tool: str, **arguments) -> str:
+        status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
+        assert (status, body["result"]["isError"]) == (200, False), body
+        return body["result"]["content"][0]["text"]
+
+    return answer
+
+
+def test_a_workout_and_an_export_of_the_day_give_one_entry(store, ask):
+    arrive(store, ("workouts/2026-01-05/a.json", lift("LIFT")))
+    alone = ask("get_workout")
+    assert "Average heart rate: 128 bpm" in alone
+    assert "Sets, reps and load are missing: no MacroFactor export for this day yet." in alone
+    assert "| no export yet | LIFT" in ask("list_workouts")
+
+    share(store, export_file([quick_day("2026-01-05", 2000)],
+                             sessions=[strength_set("2026-01-05", "Test Row", 20, 10)]))
+    both = ask("get_workout")
+    assert "Average heart rate: 128 bpm" in both and "Test Row | 20 × 10 @2" in both and "missing" not in both
+    listed = ask("list_workouts")
+    assert listed.startswith("1 workout from ") and "Strength training: Lower A" in listed and "Note" not in listed
+
+
+def test_any_order_gives_the_same_strength_answers(store, ask):
+    older = export_file([quick_day("2026-01-03")], made="2026-01-03T12:00:00", sessions=[
+        strength_set("2026-01-02", "Old Test Row", 20, 10), strength_set("2026-01-02", "Test Dip", None, 8)],
+        sheets=muscle_sheets(("2026-01-02", {"Lats": 2})))
+    newer = export_file([quick_day("2026-01-05")], made="2026-01-05T12:00:00", sessions=[
+        strength_set("2026-01-02", "Old Test Row", 20, 10, workout="New Program (Pull)"),
+        strength_set("2026-01-05", "Test Row", 22.5, 9)])
+    files = {
+        "workouts/a.json": watch_file(lift("A", "2026-01-02T09:00:00+01:00")),
+        "workouts/b.json": watch_file(lift("B", "2026-01-05T09:00:00+01:00")),
+        "macrofactor/older.xlsx": older, "macrofactor/newer.xlsx": newer,
+        "exercise_aliases.yaml": b"Test Row: [Old Test Row]",
+    }
+
+    def answers() -> list[str]:
+        return [ask("get_workout"), ask("list_workouts"), ask("get_strength_progress"),
+                ask("get_exercise_history", exercise="test row"), ask("get_training_summary")]
+
+    found = []
+    for order in itertools.islice(itertools.permutations(files), 0, None, 11):
+        for name in store.list_keys(""):
+            store._client.delete_object(Bucket="omni-pilot-data", Key=name)
+        for name in order:
+            upload(store, name, files[name])
+            deliver(store)
+        found.append(answers())
+    assert len(found) == 11
+    run({"command": "rebuild"}, store)
+    assert all(texts == answers() for texts in found)
+    workout, _, progress, history, summary = found[0]
+    assert "Fri 2 Jan 2026: 20 × 10 @2" in workout and "+2.5 kg, −1 rep" in workout
+    assert "22.5 × 9 @2 (30.8 kg)" in progress and "Test Dip" in progress
+    assert "Also logged as: Old Test Row." in history and "Lats" in summary
+
+
+def test_a_strength_only_export_updates_strength_and_leaves_nutrition_alone(store, ask):
+    arrive(store, ("workouts/a.json", lift("LIFT")))
+    share(store, OLDER_EXPORT)
+    before = ask("get_nutrition", start_date="2026-01-02", end_date="2026-01-04")
+    assert "missing: no MacroFactor export for this day yet" in ask("get_workout")
+    share(store, STRENGTH_ONLY)
+    after = ask("get_nutrition", start_date="2026-01-02", end_date="2026-01-04")
+    assert after.rpartition("\n\n")[0] == before.rpartition("\n\n")[0]
+    assert "Test Squat | 50 × 8 @2" in ask("get_workout")

@@ -1,13 +1,20 @@
 """Fixtures that apply to every test of the cloud package."""
 import asyncio
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime
 
 import boto3
 import pytest
 from moto import mock_aws
 
+from omni_pilot_cloud import health_index
+from omni_pilot_cloud.export_file import read_export_file
+from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.store import Store
 
 BUCKET = "omni-pilot-data"
+UPLOADED = datetime(2026, 1, 10, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -55,3 +62,22 @@ def keep_running():
     for _, loop in running:
         loop.close()
     asyncio.set_event_loop(None)
+
+
+@pytest.fixture
+def tables(tmp_path):
+    """tables(export, …) → every table after merging the exports in this order. One is its bytes, or
+    (bytes, time of the upload)."""
+
+    def build(*exports) -> dict[str, list[dict]]:
+        with closing(health_index.create(tmp_path / "health.sqlite")) as connection:
+            connection.row_factory = sqlite3.Row
+            for given in exports:
+                body, uploaded_at = given if isinstance(given, tuple) else (given, UPLOADED)
+                export = read_export_file(body)
+                add_export(connection, export, export.key, '"e"', uploaded_at)
+            names = [row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            return {name: sorted((dict(row) for row in connection.execute(f"SELECT * FROM {name}")), key=str)
+                    for name in names}
+
+    return build

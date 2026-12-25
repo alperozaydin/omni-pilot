@@ -4,8 +4,9 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import quote_plus
@@ -16,9 +17,9 @@ from botocore.exceptions import ClientError
 
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.export_file import read_export_file
-from omni_pilot_cloud.nutrition_index import add_export
+from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.workout_file import read_workout
-from tests.helpers import FOOD_LOG_HEADERS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
+from tests.helpers import FOOD_LOG_HEADERS, MUSCLE_GROUPS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
 
 def _statistics(n: float) -> dict:
@@ -290,10 +291,40 @@ def food(day: str | None, name: str | None = "Test Porridge", kcal: object = 300
             "Serving Weight (g)": grams, "Calories (kcal)": kcal, **named}
 
 
-def strength_set(day: str) -> dict:
+def strength_set(day: str, exercise: str = "Test Squat", weight: float | None = 50, reps: float | None = 8,
+                 rir: float | None = 2, *, workout: str | None = "Test Program (Lower A)",
+                 duration: float | None = 3000, kind: str = "Standard Set") -> dict:
     """A row of "Workout Log"."""
-    return {"Date": day, "Workout Duration": 3000, "Workout": "Test Workout", "Exercise": "Test Squat",
-            "Set Type": "Standard Set", "Weight (kg)": 50, "Reps": 8}
+    return {"Date": day, "Workout Duration": duration, "Workout": workout, "Exercise": exercise, "Set Type": kind,
+            "Weight (kg)": weight, "Reps": reps, "RIR": rir}
+
+
+def muscle_sheets(*days: tuple[str, dict[str, float]]) -> dict[str, list[list]]:
+    """Both "Muscle Groups" sheets, for export_file(sheets=…). Every set counts as a volume of 100 kg."""
+    return {
+        name: [["Date", *(f"{group} ({unit})" for group in MUSCLE_GROUPS)],
+               *([day, *(sets[group] * factor if group in sets else None for group in MUSCLE_GROUPS)]
+                 for day, sets in days)]
+        for name, unit, factor in (("Muscle Groups - Sets", "sets", 1), ("Muscle Groups - Volume", "kg", 100))
+    }
+
+
+def lift(workout_id: str, start: str = "2026-01-05T09:00:00+01:00", seconds: float = 3000, **workout: object) -> dict:
+    """A strength workout as the watch records it, with breaks of 5 minutes in all."""
+    end = datetime.fromisoformat(start) + timedelta(seconds=seconds + 300)
+    figures = {
+        "activityType": "traditionalStrengthTraining", "end": end.isoformat(), "durationSeconds": seconds,
+        "elapsedSeconds": seconds + 300, "statistics": {"heartRate": {"average": 128}}, "effort": {"rated": 7},
+        **workout,
+    }
+    return {**simple_document(workout_id, start=start, **figures), "zones": heart_rate_zones(600, 1500, 700, 200, 0)}
+
+
+def trainings(days: dict[str, list[tuple]], watched: Callable[[str], bool] = lambda day: True) -> list[dict | bytes]:
+    """One Strength Session per day with its sets as (exercise, load, reps, RIR), and the workout "ON-<day>" that
+    recorded it, unless `watched` says no."""
+    rows = [strength_set(day, *one) for day, sets in days.items() for one in sets]
+    return [*(lift(f"ON-{day}", f"{day}T09:00:00+01:00") for day in days if watched(day)), export_file(sessions=rows)]
 
 
 def export_file(days=(), foods=(), sessions=(), *, made: str | None = "2026-01-05T12:00:00",

@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Literal, Protocol
 
 from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.data_age import DataAge, data_age
-from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, type_name
+from omni_pilot_cloud.server.formats import MAX_TYPE_NAME, clock, letters, type_name
+from omni_pilot_cloud.workout_links import STRENGTH_TYPES
 
 
 @dataclass(frozen=True)
@@ -24,7 +26,7 @@ class Kind:
     raw: tuple[str | None, ...]  # activity types in the index
 
 
-STRENGTH = Kind("Strength training", ("traditionalStrengthTraining", "functionalStrengthTraining"))
+STRENGTH = Kind("Strength training", STRENGTH_TYPES)
 _MULTISPORT = "swimBikeRun"
 _ENOUGH_ZONES = 0.9  # share of the active time that heart rate zones have to cover
 
@@ -69,15 +71,25 @@ class Summary:
         return bool(self.duration_s and self.zones_s) and self.zones_s / self.duration_s < _ENOUGH_ZONES
 
 
-def zone3_cell(summary: Summary) -> str | None:
+class HasZones(Protocol):
+    """A Watch Workout, or a Workout Entry."""
+
+    @property
+    def zone3_s(self) -> float | None: ...
+
+    @property
+    def zones_cover_little(self) -> bool: ...
+
+
+def zone3_cell(one: HasZones) -> str | None:
     """Zone 3+ Time in a list. A `*` marks one that may be too low, and `zone3_notes` explains it."""
-    time = clock(summary.zone3_s)
-    return f"{time}*" if time and summary.zones_cover_little else time
+    time = clock(one.zone3_s)
+    return f"{time}*" if time and one.zones_cover_little else time
 
 
-def zone3_notes(shown: list[Summary]) -> list[str]:
+def zone3_notes(shown: Sequence[HasZones]) -> list[str]:
     """The line that belongs under a list of these workouts, when a `*` is in it."""
-    if not any((zone3_cell(summary) or "").endswith("*") for summary in shown):
+    if not any((zone3_cell(one) or "").endswith("*") for one in shown):
         return []
     return [f"* Heart rate zones cover less than {_ENOUGH_ZONES:.0%} of this workout, "
             "so the real Zone 3+ Time may be longer."]
@@ -113,19 +125,15 @@ def find_kind(connection: sqlite3.Connection, text: str) -> Kind:
     """The types in the index that `text` names. There is at least one workout of the kind it returns."""
     in_index = [row["activity_type"] for row in connection.execute(
         "SELECT DISTINCT activity_type FROM watch_workouts ORDER BY activity_type")]
-    wanted = _plain(text)
-    if wanted in ("strength", _plain(STRENGTH.label)) and not set(STRENGTH.raw).isdisjoint(in_index):
+    wanted = letters(text)
+    if wanted in ("strength", letters(STRENGTH.label)) and not set(STRENGTH.raw).isdisjoint(in_index):
         return STRENGTH
-    raw = tuple(name for name in in_index if _plain(type_name(name)) == wanted)
+    raw = tuple(name for name in in_index if letters(type_name(name)) == wanted)
     if raw:
         return Kind(type_name(raw[0]), raw)
     names = ", ".join(sorted({type_name(name) for name in in_index}))
     raise ReadableError(f"No workout has the type {text[:MAX_TYPE_NAME]}. Types in the Health Index: {names}.",
                         age=data_age(connection))
-
-
-def _plain(text: str) -> str:
-    return "".join(letter for letter in text.casefold() if letter.isalnum())
 
 
 def kind_of(summary: Summary) -> Kind:
@@ -156,8 +164,8 @@ def in_period(connection: sqlite3.Connection, start: str, end: str, kind: Kind |
     return _summaries(connection, f"date BETWEEN ? AND ? AND {condition}", (start, end, *values), "DESC")
 
 
-def before(connection: sqlite3.Connection, summary: Summary, limit: int = 5) -> list[Summary]:
-    """The workouts of the same kind that started before this one, newest first."""
+def before(connection: sqlite3.Connection, summary: Summary, limit: int) -> list[Summary]:
+    """The workouts of the same kind that started before this one, newest first. A limit of -1 is none."""
     condition, values = _of_kind(kind_of(summary))
     return _summaries(connection, f"(start_utc, workout_id) < (?, ?) AND {condition}",
                       (summary.start_utc, summary.workout_id, *values), "DESC", limit)
@@ -170,6 +178,12 @@ def nearest_days(connection: sqlite3.Connection, day: str, kind: Kind | None) ->
         "SELECT MAX(date) FILTER (WHERE date < ?), MIN(date) FILTER (WHERE date > ?) "
         f"FROM watch_workouts WHERE {condition}", (day, day, *values)).fetchone()
     return earlier, later
+
+
+def first_and_last_day(connection: sqlite3.Connection) -> tuple[date, date]:
+    """The local days of the workouts. There has to be one."""
+    first, last = connection.execute("SELECT MIN(date), MAX(date) FROM watch_workouts").fetchone()
+    return date.fromisoformat(first), date.fromisoformat(last)
 
 
 def athlete_values(connection: sqlite3.Connection, column: Literal["athlete_vo2max", "athlete_resting_heart_rate"],

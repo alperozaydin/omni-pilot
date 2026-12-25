@@ -46,7 +46,7 @@ Mon 5 Jan 2026 (so far) | –      | –          | –
 Weeks without a figure: VO₂max 1 of 2, resting heart rate 1 of 2, trend weight 1 of 2.
 No data before Tue 30 Dec 2025.
 
-Data has arrived up to: workouts Sun 4 Jan 2026, nutrition Sun 4 Jan 2026."""
+Data has arrived up to: workouts Sun 4 Jan 2026, nutrition Sun 4 Jan 2026, no strength sessions yet."""
 
 
 def test_the_default_is_26_weeks_or_6_months(tmp_path):
@@ -99,7 +99,8 @@ def test_only_trend_weight_needs_no_workout(tmp_path):
     assert rows(answer)["Mon 29 Dec 2025"] == ["80.5 kg"]
     assert "\n\nVO₂max: not recorded in this period.\nResting heart rate: not recorded in this period.\n" in answer
     assert "Watch Workout" not in answer
-    assert answer.endswith("Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet.")
+    assert answer.endswith("Data has arrived up to: nutrition Sun 4 Jan 2026, no workouts yet, "
+                           "no strength sessions yet.")
 
 
 def test_metrics(tmp_path):

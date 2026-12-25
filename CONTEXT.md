@@ -17,7 +17,7 @@ The match between a Watch Workout and the Strength Session it recorded. Either s
 _Avoid_: merge, combined workout
 
 **Workout Entry**:
-One training as an answer shows it: a Watch Workout and a Strength Session joined by a Workout Link, or either one alone. It counts once in lists and totals.
+One training as an answer shows it: a Watch Workout, with the Strength Session that a Workout Link joins to it. A Strength Session without a Watch Workout is none. It counts once in lists and totals.
 _Avoid_: training entry, activity, merged workout
 
 **Working Set**:
