@@ -5,6 +5,7 @@ import shutil
 
 import pytest
 
+from omni_pilot import sync
 from omni_pilot.config import load_food_mappings
 from omni_pilot.macrofactor import MacroFactorError
 from omni_pilot.parser import generate_food_mappings
@@ -497,6 +498,74 @@ def test_mappings_that_were_never_pulled_are_not_replaced(food_files):
     assert e.value.kind == "conflict"
     assert food_files.mappings_in_s3() == {"B": "b"}
     assert_refused(food_files, key="food_mappings.yaml")
+
+
+def stop_after_write(monkeypatch, number):
+    """Stop the process, as Ctrl-C would, right after this many local files were written."""
+    write, written = sync._write_atomic, []
+
+    def stopping(path, body):
+        write(path, body)
+        written.append(path)
+        if len(written) == number:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(sync, "_write_atomic", stopping)
+
+
+@pytest.mark.parametrize("number", [1, 2, 3, 4])
+def test_what_an_interrupted_pull_wrote_is_no_local_change(food_files, number):
+    """It isn't the user's edit, so it must not win over a newer version in S3."""
+    food_files.change_s3(texts={"A": "a, wrong"})
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        stop_after_write(patch, number)
+        pull(food_files.client, food_files.files, food_files.state_file)
+    food_files.change_s3({"A": {**MATCH, "usda_name": "Better"}}, {"A": "a"})
+
+    assert_refused(food_files)
+
+
+@pytest.mark.parametrize("number", [1, 2, 3, 4])
+def test_an_interrupted_merge_never_beats_a_newer_match(food_files, number):
+    food_files.change_locally({"A": APPROVED})
+    food_files.change_s3({"B": MATCH}, {"B": "b"})
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        stop_after_write(patch, number)
+        food_files.push()
+    newer = {**MATCH, "usda_name": "Better"}
+    food_files.change_s3({"B": newer})
+
+    try:
+        food_files.push()
+    except S3Error as e:
+        assert e.kind == "conflict"
+
+    assert foods_of(food_files.in_s3())["B"] == newer
+    assert foods_of(read(food_files.db_path))["A"] == APPROVED
+
+
+def test_a_push_interrupted_after_the_state_was_saved_goes_on(food_files):
+    food_files.change_locally({"A": APPROVED}, {"A": "a, raw"})
+    with pytest.MonkeyPatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        stop_after_write(patch, 1)
+        food_files.push()
+
+    assert food_files.push() == ["mappings"]
+    assert food_files.mappings_in_s3() == {"A": "a, raw"}
+
+
+def test_never_pulled_mappings_are_kept_when_the_database_conflicts(food_files):
+    os.remove(food_files.state_file)
+    del food_files.client.objects["food_db.json"], food_files.client.objects["custom_foods.yaml"]
+    food_files.client.objects["food_mappings.yaml"] = (food_files.mappings({"C": "c"}), '"other"')
+    with pytest.raises(S3Error):
+        food_files.push()  # uploads the database, is refused for the mappings
+    food_files.client.objects["food_db.json"] = (
+        food_db({"A": MATCH, "B": MATCH}, {"A": "a", "B": "b"}), '"newer"'
+    )
+    food_files.change_locally({"A": APPROVED})
+
+    assert_refused(food_files)
 
 
 def test_changed_recipes_are_never_merged(food_files):

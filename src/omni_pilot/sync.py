@@ -76,6 +76,13 @@ def _write_atomic(path: str, body: bytes) -> None:
         raise
 
 
+def _remove_pulled_copy(db_path: str) -> None:
+    """Before files from S3 replace local ones: if that breaks off, S3's changes would count as local ones."""
+    path = pulled_copy_path(db_path)
+    if os.path.exists(path):
+        os.remove(path)
+
+
 def _sha256(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
@@ -108,6 +115,7 @@ def pull(client: S3Client, files: list[DataFile], state_file: str) -> list[str]:
     state: dict[str, dict] = {}
     found: list[str] = []
     pulled_database: bytes | None = None
+    _remove_pulled_copy(_path_of(DATABASE_KEY, files))
     for f, result in fetched:
         if result is None:
             # Delete only a copy that came from S3; a file never uploaded is kept for push.
@@ -199,10 +207,11 @@ def _upload_changed(
                 raise
             return f.key
 
-        if f.key == DATABASE_KEY:
-            _write_atomic(pulled_copy_path(f.path), body)
+        # The state first: without it the next push would be refused, without the copy only a merge is.
         state[f.key] = {"etag": new_etag, "sha256": sha}
         _save_state(state_file, state)
+        if f.key == DATABASE_KEY:
+            _write_atomic(pulled_copy_path(f.path), body)
         uploaded.append(f.label)
     return None
 
@@ -216,8 +225,8 @@ def _reapply_local_changes(
     """
     db_path = _path_of(DATABASE_KEY, files)
     base = _pulled_copy(db_path, state)
-    # A file missing in the state was never downloaded (there was no sync state), so it isn't replaced.
-    if base is None or refused not in state:
+    # Mappings missing in the state were never downloaded (there was no sync state), so they aren't replaced.
+    if base is None or MAPPINGS_KEY not in state:
         raise _changed_in_s3(refused)
 
     # The mappings first: every writer uploads the database first, so it is never older than they are.
@@ -241,14 +250,15 @@ def _reapply_local_changes(
         ) from e
     mappings = _mappings_file(s3_mappings[0] if s3_mappings else None, lookup_texts(merged))
 
+    _remove_pulled_copy(db_path)
     _write_atomic(_path_of(MAPPINGS_KEY, files), mappings)
     _write_atomic(db_path, merged)
-    _write_atomic(pulled_copy_path(db_path), s3_body)
     state[DATABASE_KEY] = {"etag": s3_etag, "sha256": _sha256(s3_body)}
     state[MAPPINGS_KEY] = (
         {"etag": s3_mappings[1], "sha256": _sha256(s3_mappings[0])} if s3_mappings else {"etag": None, "sha256": None}
     )
     _save_state(state_file, state)
+    _write_atomic(pulled_copy_path(db_path), s3_body)
 
 
 def _pulled_copy(db_path: str, state: dict[str, dict]) -> bytes | None:

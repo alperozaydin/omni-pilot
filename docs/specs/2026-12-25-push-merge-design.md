@@ -24,7 +24,7 @@ It has to be on `main` before the switch day of BAR-185.
 
 | Approach | Trade-off |
 | -- | -- |
-| **Reapply the local changes on S3's version, then push as usual (chosen)** | The local files change during a push. An interrupted push leaves a normal state: S3's version plus the local changes |
+| **Reapply the local changes on S3's version, then push as usual (chosen)** | The local files change during a push. An interrupted push leaves S3's version plus the local changes, or is refused next time (see "`push`") |
 | Merge in memory and upload the result | Local files stay as they are until the end, but an interrupted push can leave files that match neither side |
 | Always fetch and merge before uploading | One path for all cases, but more downloads for every push, and conflicts can still happen in between |
 
@@ -61,20 +61,20 @@ The result has the form TinyDB writes. S3's entries keep their order and IDs, ne
 
 ## `pull`
 
-It also writes an unchanged copy of the database next to it (`db/.food_db.pulled.json`). The copy counts only if its SHA-256 is the one in the sync state. So a copy left by an interrupted pull, or by older code, counts as missing.
+It also writes an unchanged copy of the database next to it (`db/.food_db.pulled.json`). The copy counts only if its SHA-256 is the one in the sync state. So a copy from older code counts as missing. `pull` removes it before it writes the first file and writes it again at the end, so an interrupted pull leaves none.
 
 ## `push`
 
-1. Upload what changed, as today: conditionally, in the same order. After an upload of the database, the copy is updated.
+1. Upload what changed, as today: conditionally, in the same order. After an upload of the database, the state and then the copy are updated.
 2. After a conflict on `food_db.json` or `food_mappings.yaml`: fetch S3's `food_mappings.yaml`, then its `food_db.json`. In this order, because every writer uploads the database first, the database is never older than the mappings.
-3. Merge. Write the merged database locally, `food_mappings.yaml` from its lookup texts, S3's database as the new copy, and S3's ETags and hashes as the new sync state. This is the state after a pull with the local changes made again.
+3. Merge. Write the merged database locally, `food_mappings.yaml` from its lookup texts, S3's database as the new copy, and S3's ETags and hashes as the new sync state. This is the state after a pull with the local changes made again. The copy is removed before the first of these writes and written last. If a push is interrupted in between, nothing in S3 is lost, but the next push that has to merge is refused.
 4. Start again with step 1, at most 4 tries.
 
 | Case | What happens |
 | -- | -- |
 | A person's edit of the same food in S3 | Refused, names the foods. Local files stay as they were |
 | No usable copy, S3 has no database, or a database can't be merged | Refused with today's message |
-| `custom_foods.yaml` changed in S3 | Refused with today's message. The database may be uploaded by then, as today |
+| `custom_foods.yaml` changed here and in S3 | Refused with today's message. The database may be uploaded by then, as today |
 | 4 conflicts in a row | An error that says to run `make push` again. Local changes are still there, on top of S3's version |
 
 Every one of these messages has the words "changed in S3 since it was downloaded", because both food skills look for them.
