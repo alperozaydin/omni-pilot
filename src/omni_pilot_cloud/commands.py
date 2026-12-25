@@ -27,8 +27,11 @@ def ssm_client():
 
 
 def s3_client():
-    """A client that never sends the same write twice: after a lost answer, S3 would call the second one a conflict."""
-    return boto3.client("s3", region_name=REGION, config=Config(retries={"total_max_attempts": 1}))
+    """A client that never sends the same write twice: after a lost answer, S3 would call the second one a conflict.
+
+    Its session is its own, because the default one keeps an expired login.
+    """
+    return boto3.Session().client("s3", region_name=REGION, config=Config(retries={"total_max_attempts": 1}))
 
 
 def rebuild_index(client) -> int:
@@ -104,7 +107,8 @@ def main(argv: list[str] | None = None) -> int:
         except BotoCoreError as error:  # such as a profile that doesn't exist
             print(f"Could not log in to AWS: {error}")
             return 1
-        return edit_config(Store(client, BUCKET_NAME), arguments.name, arguments.start_from)
+        return edit_config(Store(client, BUCKET_NAME), arguments.name, arguments.start_from,
+                           log_in_again=lambda: Store(s3_client(), BUCKET_NAME))
     if arguments.command == "mcp-token":
         return mcp_tokens.create_token(ssm_client(), arguments.name)
     if arguments.command == "mcp-token-remove":

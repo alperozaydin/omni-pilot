@@ -262,7 +262,7 @@ make edit-config NAME=reference_ranges
 make edit-config NAME=supplements FROM=config/supplements.yaml
 ```
 
-It opens the file in your editor (`$VISUAL`, else `$EDITOR`, else `nano`), checks it, and saves it only when it is valid and nobody else changed it meanwhile. An editor with a window of its own has to wait until you close the file, such as `export EDITOR="code --wait"`. Without a file in the bucket and without `FROM`, it starts from the example in `config/`.
+It opens the file in your editor (`$VISUAL`, else `$EDITOR`, else `nano`), checks it, and saves it only when it is valid and nobody else changed it meanwhile. An editor with a window of its own has to wait until you close the file, such as `export EDITOR="code --wait"`. Without a file in the bucket and without `FROM`, it starts from the example in `config/`. When saving fails, for example because your login has expired, log in again in another terminal and let it try again.
 
 - In `supplements.yaml`, `{}` means that you take no supplements. An empty file is refused, because it may be an accident.
 - In `reference_ranges.yaml`, `averaging_period_days` is the number of fully logged days over which a nutrient's intake is averaged before it is compared with its target. Without it, it is 7. The example has 28 for nutrients the body stores.

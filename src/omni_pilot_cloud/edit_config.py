@@ -54,15 +54,20 @@ def edit_config(
     start_from: Path | None = None,
     edit: Callable[[Path], None] = open_editor,
     ask: Callable[[str], str] = input,
+    log_in_again: Callable[[], Store] | None = None,
 ) -> int:
-    """Let the user edit the file and save it. `start_from` is only for the first upload. Returns the exit code."""
+    """Let the user edit the file and save it. `start_from` is only for the first upload. Returns the exit code.
+
+    `log_in_again` gives a store with the user's login as it is now, for another attempt to save. Without it, the
+    same store is used again.
+    """
     key = f"{name.removesuffix('.yaml')}.yaml"
     if key not in CONFIG_KEYS:
         print("There is no config file with this name. Use NAME=supplements or NAME=reference_ranges.")
         return 1
     try:
         with _signals_stop_it():
-            return _edit(store, key, start_from, edit, ask)
+            return _edit(store, key, start_from, edit, ask, log_in_again or (lambda: store))
     except KeyboardInterrupt:
         print(_NOT_SAVED)
         return 1
@@ -96,7 +101,8 @@ def _private_folder() -> Iterator[Path]:
 
 
 def _edit(
-    store: Store, key: str, start_from: Path | None, edit: Callable[[Path], None], ask: Callable[[str], str]
+    store: Store, key: str, start_from: Path | None, edit: Callable[[Path], None], ask: Callable[[str], str],
+    log_in_again: Callable[[], Store],
 ) -> int:
     given = None
     if start_from is not None:
@@ -124,7 +130,7 @@ def _edit(
     if body == start and given is None:
         print(f"Nothing changed, so nothing was saved.\n{_WINDOW}")
         return 0
-    if not _save(store, key, body, stored.etag if stored else None):
+    if not _save(store, key, body, stored.etag if stored else None, ask, log_in_again):
         return 1
     if body == start:  # what was given, untouched: maybe the editor returned before the user was done
         print(_WINDOW)
@@ -156,30 +162,47 @@ def _edited(key: str, start: bytes, edit: Callable[[Path], None], ask: Callable[
             if body == before:
                 print(_WINDOW)
             before = body
-            if not _again(ask):
+            if not _yes(ask, "Open the editor again?"):
                 print(_NOT_SAVED)
                 return None
 
 
-def _again(ask: Callable[[str], str]) -> bool:
+def _yes(ask: Callable[[str], str], question: str) -> bool:
     try:
-        return ask("Open the editor again? [Y/n] ").strip().casefold() in ("", "y", "yes")
+        return ask(f"{question} [Y/n] ").strip().casefold() in ("", "y", "yes")
     except EOFError:  # there is nobody to ask
         return False
 
 
-def _save(store: Store, key: str, body: bytes, etag: str | None) -> bool:
-    """Write the file if S3 still has the version with this ETag, or none. Prints how it went."""
+def _save(store: Store, key: str, body: bytes, etag: str | None, ask: Callable[[str], str],
+          log_in_again: Callable[[], Store]) -> bool:
+    """Write the file if S3 still has the version with this ETag, or none. Prints how it went.
+
+    After an error the user can try again, for example after a new login: the edit is only in memory by now.
+    """
     try:
-        store.put(key, body, if_match=etag, if_absent=etag is None)
+        saved = _attempt(lambda: store, key, body, etag)
+        while saved is None and _yes(ask, "Try again?"):
+            saved = _attempt(log_in_again, key, body, etag, is_first=False)
+    except KeyboardInterrupt:
+        print(f"Stopped while {key} was being saved. Run the command again to see which version S3 has.")
+        return False
+    return bool(saved)
+
+
+def _attempt(connect: Callable[[], Store], key: str, body: bytes, etag: str | None, *, is_first: bool = True
+             ) -> bool | None:
+    """Whether the file is saved. None after an error that another attempt may not have."""
+    try:
+        store = connect()
+        stored = None if is_first else store.get(key)
+        if stored is None or stored.body != body:  # else the last attempt worked, and only its answer got lost
+            store.put(key, body, if_match=etag, if_absent=etag is None)
     except WriteConflict:
         print(f"{key} changed in S3 since you opened it. {_NOT_SAVED} Run the command again to edit the new version.")
         return False
     except (BotoCoreError, ClientError) as error:
         print(f"Could not save {key}: {error}")
-        return False
-    except KeyboardInterrupt:
-        print(f"Stopped while {key} was being saved. Run the command again to see which version S3 has.")
-        return False
+        return None
     print(f"{key} saved to S3.")
     return True

@@ -84,6 +84,7 @@ One new table, `config_files`: `source_key`, `state` (`ok`, `missing`, `invalid`
 3. Check the result. If it is invalid, print the reason and offer to open the editor again. Without a yes, nothing is saved.
 4. If nothing changed, say so and save nothing. The first upload from `FROM` is saved unchanged too, the untouched example isn't: its values are nobody's.
 5. Save only if S3 still has the version from step 1 (`If-Match`, or `If-None-Match: *` for a first upload). Otherwise say that the file changed meanwhile, that nothing was saved, and to start again.
+   After any other error, offer to try again, with the AWS login as it is then. The edit is kept in memory for that.
 6. Delete the temporary folder in every case: after an error, Ctrl-C, or a closed terminal.
 
 An editor that fails or can't be started saves nothing. The exit code is 0 when the file was saved or nothing changed, else 1. Values are never printed.

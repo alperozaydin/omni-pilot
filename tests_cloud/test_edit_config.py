@@ -13,6 +13,7 @@ from botocore.exceptions import ClientError, NoCredentialsError
 
 from omni_pilot_cloud import RANGES_KEY, SUPPLEMENTS_KEY, commands
 from omni_pilot_cloud.edit_config import EditorFailed, edit_config, open_editor
+from omni_pilot_cloud.store import Store
 from tests_cloud.helpers import VALID_CONFIG, versions
 
 OLD = b"# my supplements\niron_mg: 5\n"
@@ -233,11 +234,74 @@ def test_without_a_login_nothing_is_read(run, monkeypatch, store, error, text):
 
 
 @pytest.mark.parametrize(("error", "text"), LOGIN_ERRORS)
-def test_without_a_login_nothing_is_saved(run, monkeypatch, store, editor, error, text):
+def test_without_a_login_nothing_is_saved(run, monkeypatch, store, editor, ask, error, text):
     store.put(SUPPLEMENTS_KEY, OLD)
-    editor.contents = [NEW]
+    editor.contents, ask.answers = [NEW], ["", "n"]
     monkeypatch.setattr(store, "put", _raise(error))
-    assert run() == (1, [f"Could not save supplements.yaml: {text}"])
+    assert run() == (1, [f"Could not save supplements.yaml: {text}"] * 2)
+    assert ask.questions == ["Try again? [Y/n] "] * 2
+
+
+@pytest.mark.parametrize("before", [OLD, None])
+def test_a_new_login_saves_the_edit(store, editor, ask, capsys, monkeypatch, given, before):
+    """The first client keeps its expired login, so the second attempt needs a new one."""
+    if before is not None:
+        store.put(SUPPLEMENTS_KEY, before)
+    expired = Store(store._client, "omni-pilot-data")
+    monkeypatch.setattr(expired, "put", _raise(EXPIRED))
+    logins = [NoCredentialsError(), store]
+
+    def log_in_again() -> Store:
+        login = logins.pop(0)
+        if isinstance(login, Exception):
+            raise login
+        return login
+
+    editor.contents, ask.answers = [NEW], ["y", ""]
+    start_from = given if before is None else None
+    assert edit_config(expired, "supplements", start_from, editor, ask, log_in_again) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"Could not save supplements.yaml: {EXPIRED}",
+        "Could not save supplements.yaml: Unable to locate credentials", SAVED]
+    assert (store.get(SUPPLEMENTS_KEY).body, logins) == (NEW, [])
+
+
+def test_a_write_whose_answer_got_lost_is_no_change_by_somebody_else(store, run, editor, ask, monkeypatch):
+    store.put(SUPPLEMENTS_KEY, OLD)
+    editor.contents, ask.answers = [NEW], [""]
+    put = store.put
+
+    def lose_the_answer(*arguments, **options):
+        put(*arguments, **options)
+        raise EXPIRED
+
+    monkeypatch.setattr(store, "put", lose_the_answer)
+    assert run() == (0, [f"Could not save supplements.yaml: {EXPIRED}", SAVED])
+    assert versions(store, SUPPLEMENTS_KEY) == 2
+
+
+def test_a_change_by_somebody_else_before_the_second_attempt(store, run, editor, ask, monkeypatch):
+    store.put(SUPPLEMENTS_KEY, OLD)
+    editor.contents, ask.answers = [NEW], [""]
+    put = store.put
+
+    def fail_once(*arguments, **options):
+        monkeypatch.setattr(store, "put", put)
+        put(SUPPLEMENTS_KEY, b"iron_mg: 7")
+        raise EXPIRED
+
+    monkeypatch.setattr(store, "put", fail_once)
+    assert run() == (1, [f"Could not save supplements.yaml: {EXPIRED}", CHANGED_MEANWHILE])
+    assert store.get(SUPPLEMENTS_KEY).body == b"iron_mg: 7"
+
+
+@pytest.mark.parametrize(("answer", "more"), [(EOFError, []), (KeyboardInterrupt, [
+    "Stopped while supplements.yaml was being saved. Run the command again to see which version S3 has."])])
+def test_no_second_attempt(store, run, editor, ask, monkeypatch, answer, more):
+    store.put(SUPPLEMENTS_KEY, OLD)
+    editor.contents, ask.answers = [NEW], [answer]
+    monkeypatch.setattr(store, "put", _raise(EXPIRED))
+    assert run() == (1, [f"Could not save supplements.yaml: {EXPIRED}", *more])
 
 
 def test_an_editor_that_fails(store, capsys):
@@ -356,6 +420,12 @@ def test_the_command_line(store, monkeypatch, tmp_path, script, given, capsys):
 def test_the_command_never_writes_twice():
     """A repeated write after a lost answer would look like a change by somebody else."""
     assert commands.s3_client().meta.config.retries["total_max_attempts"] == 1
+
+
+def test_every_client_reads_the_login_again(monkeypatch):
+    for key in ("made-up-1", "made-up-2"):
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", key)
+        assert commands.s3_client()._request_signer._credentials.access_key == key
 
 
 def test_a_profile_that_does_not_exist(monkeypatch, capsys):

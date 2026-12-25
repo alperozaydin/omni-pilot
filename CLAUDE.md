@@ -123,7 +123,7 @@ Shared by both functions, like `workout_file.py`, `workout_links.py` and `health
 
 The commands on the Mac:
 
-- **`edit_config.py`**: `make edit-config` reads one of the two config files from S3 (or starts from `FROM` or the example), opens the user's editor on a copy in a temporary folder, and saves the result only when it passes `read_config` and S3 still has the version it read. The folder is deleted however the command ends, also by SIGHUP and SIGTERM.
+- **`edit_config.py`**: `make edit-config` reads one of the two config files from S3 (or starts from `FROM` or the example), opens the user's editor on a copy in a temporary folder, and saves the result only when it passes `read_config` and S3 still has the version it read. The folder is deleted however the command ends, also by SIGHUP and SIGTERM. After a failed save it offers another attempt with a new client, because a client keeps an expired login (`test_a_new_login_saves_the_edit`).
 - **`commands.py`**, **`mcp_tokens.py`**: `make rebuild-index` and `make ingest-check` start their job once, wait up to 15 minutes, never start a second one by themselves. Open problems are no failure of the check. `make mcp-token` stores only the SHA-256 fingerprint of a new token in SSM, under the client's name (`TOKEN_PATH`), and refuses a name that exists, because overwriting it would cut off a connected client.
 
 The server function, in `server/` (tools `get_workout`, `list_workouts`, `get_workout_series`, `get_nutrition`, `list_meals`, `get_fitness_trend`, `get_strength_progress`, `get_exercise_history` and `get_training_summary`):
