@@ -289,7 +289,7 @@ It waits for the result and prints how many files it processed, if it sent an em
 
 If no check has finished for 26 hours, a CloudWatch alarm sends an email that doesn't depend on our code. It arrives up to 3 hours later than that.
 
-**The schedule and the alarm's emails are switched off** until the phone uploads to this bucket (`CHECK_SWITCHED_ON` in `infra/app.py`). `make ingest-check` works either way. The emails need a confirmed address, see [Deploying the AWS Stacks](#deploying-the-aws-stacks).
+`CHECK_SWITCHED_ON` in `infra/app.py` turns the schedule and the alarm's emails on and off together, with a deploy of `OmniPilotIngest`. After turning them on, run `make ingest-check` right away, or the alarm goes off before the first morning. The command works either way. The emails need a confirmed address, see [Deploying the AWS Stacks](#deploying-the-aws-stacks).
 
 ---
 

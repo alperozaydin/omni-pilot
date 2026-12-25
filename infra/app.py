@@ -13,8 +13,9 @@ from omni_pilot_infra.server_stack import OmniPilotServerStack  # noqa: E402
 
 from omni_pilot_cloud import REGION  # noqa: E402
 
-# The daily Ingest Check and the emails of its alarm. BAR-151 turns it on, after a first run of `make ingest-check`.
-CHECK_SWITCHED_ON = False
+# The daily Ingest Check and the emails of its alarm. After turning it on, deploy and run `make ingest-check` right
+# away, or the alarm goes off before the first morning.
+CHECK_SWITCHED_ON = True
 
 try:
     values = load_deploy_values(INFRA / "deploy.env")
