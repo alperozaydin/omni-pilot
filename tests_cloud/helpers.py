@@ -15,7 +15,7 @@ from zipfile import ZipFile, ZipInfo
 import openpyxl
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
+from omni_pilot_cloud import RANGES_KEY, SUPPLEMENTS_KEY, TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.open_problems import Problem
@@ -478,6 +478,18 @@ def store_exports(store, *bodies: bytes) -> list[str]:
     for key, body in zip(keys, bodies):
         store.put(key, body)
     return keys
+
+
+VALID_CONFIG = {
+    SUPPLEMENTS_KEY: b"iron_mg: 5\n",
+    RANGES_KEY: (Path(__file__).parents[1] / "config" / "reference_ranges.example.yaml").read_bytes(),
+}
+
+
+def store_config(store) -> None:
+    """Put both files that the user edits with `make edit-config`, without a mistake in them."""
+    for key, body in VALID_CONFIG.items():
+        store.put(key, body)
 
 
 def index_rows(store) -> dict[str, list[dict]]:

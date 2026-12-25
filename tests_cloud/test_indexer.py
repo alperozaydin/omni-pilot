@@ -1,6 +1,7 @@
 """Raw Archive to Health Index: the rows that are in the stored index afterwards."""
 import copy
 import itertools
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -9,10 +10,13 @@ from datetime import UTC, datetime
 import pytest
 from botocore.exceptions import ClientError
 
+from omni_pilot_cloud import CONFIG_KEYS, RANGES_KEY, SUPPLEMENTS_KEY
+from omni_pilot_cloud.config_files import read_config
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
 from omni_pilot_cloud.indexer import Indexed, RebuildResult, index_file, rebuild
 from omni_pilot_cloud.workout_file import read_workout
 from tests_cloud.helpers import (
+    VALID_CONFIG,
     archive,
     before_put,
     export_file,
@@ -21,6 +25,7 @@ from tests_cloud.helpers import (
     lift,
     quick_day,
     simple_document,
+    store_config,
     store_exports,
     strength_set,
     versions,
@@ -61,7 +66,7 @@ def test_indexes_a_complete_file(store):
     assert rows["indexed_sources"] == [{
         "source_key": key("TEST-1"), "etag": store.head(key("TEST-1")).etag, "exported_at": "2026-01-05T08:30:00Z",
     }]
-    assert rows["index_meta"] == [{"key": "schema_version", "value": "3"}]
+    assert rows["index_meta"] == [{"key": "schema_version", "value": "4"}]
 
 
 def test_the_archived_file_keeps_its_humidity(store):
@@ -534,3 +539,101 @@ def test_the_alias_file_builds_a_missing_index(store):
     store.put(ALIASES, b"Test Row: [Old Test Row]\n")
     assert index_file(store, ALIASES) == Indexed("rebuilt", RebuildResult(workouts=0, exports=1, failed={}))
     assert aliases(store) == {"old test row": "Test Row"}
+
+
+MISSING = {"state": "missing", "reason": None, "content_json": None}
+# By file: another valid body, and a broken one with its error.
+OTHER_CONFIG = {
+    SUPPLEMENTS_KEY: b"zinc_mg: 7.5\n",
+    RANGES_KEY: VALID_CONFIG[RANGES_KEY].replace(b"body_weight_kg: 70", b"body_weight_kg: 81.5"),
+}
+BROKEN_CONFIG = {
+    SUPPLEMENTS_KEY: (b"iron_mg: 5\nSECRET: 1\n", "line 2: unknown nutrient"),
+    RANGES_KEY: (b"nutrients: {}\n", "demographic is missing"),
+}
+
+
+def configs(store) -> dict[str, dict]:
+    rows = index_rows(store)["config_files"]
+    return {row.pop("source_key"): row for row in rows}
+
+
+def valid(key: str, body: bytes) -> dict:
+    """The row of a file that passes the check, with its content read back from JSON."""
+    return {"state": "ok", "reason": None, "content": read_config(key, body)}
+
+
+def config(store, key: str) -> dict:
+    row = configs(store)[key]
+    return {"state": row["state"], "reason": row["reason"], "content": json.loads(row["content_json"])}
+
+
+def test_a_new_index_has_both_files_as_missing(store):
+    rebuild(store)
+    assert configs(store) == {key: MISSING for key in CONFIG_KEYS}
+
+
+@pytest.mark.parametrize("key", CONFIG_KEYS)
+def test_a_config_file_is_replaced(store, key):
+    rebuild(store)
+    for body in (VALID_CONFIG[key], OTHER_CONFIG[key]):
+        store.put(key, body)
+        assert index_file(store, key) == Indexed("indexed")
+        assert config(store, key) == valid(key, body)
+        assert index_rows(store)["indexed_sources"] == [
+            {"source_key": key, "etag": store.head(key).etag, "exported_at": None}]
+        assert index_file(store, key) == Indexed("unchanged")
+    [other] = set(CONFIG_KEYS) - {key}
+    assert configs(store)[other] == MISSING
+
+
+@pytest.mark.parametrize("key", CONFIG_KEYS)
+def test_a_broken_config_file_loses_its_content_and_stops_nothing(store, key):
+    store.put(key, VALID_CONFIG[key])
+    rebuild(store)
+    body, error = BROKEN_CONFIG[key]
+    store.put(key, body)
+    with pytest.raises(FieldError) as raised:
+        index_file(store, key)
+    assert str(raised.value) == error
+    assert configs(store)[key] == {"state": "invalid", "reason": error, "content_json": None}
+    assert index_rows(store)["indexed_sources"] == []
+    written = versions(store, INDEX)
+    with pytest.raises(FieldError):  # Lambda tries again
+        index_file(store, key)
+    assert versions(store, INDEX) == written
+
+    [export] = store_exports(store, STRENGTH_EXPORT)
+    assert index_file(store, export) == Indexed("indexed")
+    file_by_file = index_rows(store)
+    assert rebuild(store) == RebuildResult(workouts=0, exports=1, failed={key: error})
+    assert index_rows(store) == file_by_file
+
+    store.put(key, VALID_CONFIG[key])
+    assert index_file(store, key) == Indexed("indexed")
+    assert config(store, key) == valid(key, VALID_CONFIG[key])
+
+
+def test_another_mistake_replaces_the_reason(store):
+    rebuild(store)
+    for body, error in ((b"SECRET: 1\n", "line 1: unknown nutrient"), (b"iron_mg:\n", "line 1: iron_mg has to be a")):
+        store.put(SUPPLEMENTS_KEY, body)
+        with pytest.raises(FieldError, match=error):
+            index_file(store, SUPPLEMENTS_KEY)
+        assert configs(store)[SUPPLEMENTS_KEY]["reason"].startswith(error)
+
+
+def test_a_rebuild_reads_the_config_files(store):
+    store_config(store)
+    for key in CONFIG_KEYS:
+        store.put(f"{key}.bak", b"broken: [")
+    assert rebuild(store) == RebuildResult(workouts=0, exports=0, failed={})
+    for key, body in VALID_CONFIG.items():
+        assert config(store, key) == valid(key, body)
+
+
+def test_a_config_file_builds_a_missing_index(store):
+    store_exports(store, STRENGTH_EXPORT)
+    store_config(store)
+    assert index_file(store, SUPPLEMENTS_KEY) == Indexed("rebuilt", RebuildResult(workouts=0, exports=1, failed={}))
+    assert {row["state"] for row in configs(store).values()} == {"ok"}

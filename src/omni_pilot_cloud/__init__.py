@@ -16,8 +16,9 @@ ALIASES_KEY = "exercise_aliases.yaml"  # old names of exercises, written and upl
 SUPPLEMENTS_KEY = "supplements.yaml"  # daily supplements, edited by the user with `make edit-config`
 RANGES_KEY = "reference_ranges.yaml"  # targets and upper limits per nutrient, edited the same way
 CONFIG_KEYS = (SUPPLEMENTS_KEY, RANGES_KEY)
+USER_FILES = (ALIASES_KEY, *CONFIG_KEYS)  # indexed from where they are, not copied to the archive
 UNREADABLE_PREFIX = "archive/unreadable/"
 INDEX_KEY = "index/health.sqlite"
 STATUS_KEY = "index/status.json"  # the open problems the last Ingest Check found
 # Never index/, or the function would start itself.
-TRIGGER_PREFIXES = (*INBOX_PREFIXES, ARCHIVE_PREFIX, EXPORTS_PREFIX, ALIASES_KEY)
+TRIGGER_PREFIXES = (*INBOX_PREFIXES, ARCHIVE_PREFIX, EXPORTS_PREFIX, *USER_FILES)

@@ -1,11 +1,15 @@
-"""supplements.yaml and reference_ranges.yaml, the files the user edits with `make edit-config`: their check. No S3.
+"""supplements.yaml and reference_ranges.yaml, the files the user edits with `make edit-config`: their check, and their
+rows in the Health Index. No S3.
 
 `make edit-config` and the ingest function use the same check. Its errors name the line and the field, but never repeat
-a value or an unknown name, because they end up in logs, in the status file and in the email.
+a value or an unknown name, because they end up in logs, in the status file and in the email. The index keeps the whole
+content of a valid file as JSON, and nothing of a broken one, so that a rebuild gives the same index.
 """
 from __future__ import annotations
 
+import json
 import math
+import sqlite3
 from collections.abc import Collection
 from typing import NamedTuple
 
@@ -14,6 +18,7 @@ import yaml
 from omni_pilot.analysis_inputs import NUTRIENT_CATEGORIES, UL_APPLIES_TO
 from omni_pilot_cloud import SUPPLEMENTS_KEY
 from omni_pilot_cloud.errors import FieldError
+from omni_pilot_cloud.health_index import insert
 
 DEFAULT_PERIOD_DAYS = 7
 
@@ -46,6 +51,30 @@ def read_config(key: str, body: bytes) -> dict:
     if not isinstance(root.node, yaml.MappingNode):
         raise _wrong(root, 'has to be a list of entries such as "name: value"')
     return _supplements(root) if key == SUPPLEMENTS_KEY else _ranges(root)
+
+
+def replace_config(connection: sqlite3.Connection, key: str, content: dict, etag: str) -> None:
+    """Put this checked content in place of the older one."""
+    with connection:  # one transaction
+        _set_state(connection, key, "ok", None, json.dumps(content, ensure_ascii=False))
+        connection.execute("DELETE FROM indexed_sources WHERE source_key = ?", (key,))
+        insert(connection, "indexed_sources", {"source_key": key, "etag": etag})
+
+
+def refuse_config(connection: sqlite3.Connection, key: str, reason: str) -> bool:
+    """Take out the older content of a file that is broken now, and note why. Returns whether anything changed."""
+    with connection:  # one transaction
+        changed = _set_state(connection, key, "invalid", reason, None)
+        forgotten = connection.execute("DELETE FROM indexed_sources WHERE source_key = ?", (key,)).rowcount > 0
+    return changed or forgotten
+
+
+def _set_state(connection: sqlite3.Connection, key: str, state: str, reason: str | None, content: str | None) -> bool:
+    """Returns whether the row was another one."""
+    return connection.execute(
+        "UPDATE config_files SET state = :state, reason = :reason, content_json = :content WHERE source_key = :key "
+        "AND (state, reason, content_json) IS NOT (:state, :reason, :content)",
+        {"key": key, "state": state, "reason": reason, "content": content}).rowcount > 0
 
 
 def _root(body: bytes) -> _Entry | None:

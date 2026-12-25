@@ -10,6 +10,7 @@ from omni_pilot_cloud.ingest_check import Topic
 from omni_pilot_cloud.server.app import start
 from omni_pilot_cloud.server.login import Tokens, fingerprint
 from tests_cloud.helpers import (
+    VALID_CONFIG,
     FakeSns,
     call,
     deliver,
@@ -145,6 +146,24 @@ def test_exports_in_any_order_equal_a_rebuild(store):
         assert run({"command": "rebuild"}, store) == {"workouts": 0, "exports": 3, "failed": {}}
         assert index_rows(store) == rows
         found.append(rows["daily_nutrition_logs"] + rows["food_log_entries"])
+    assert all(rows == found[0] for rows in found)
+
+
+def test_config_files_in_any_order_equal_a_rebuild(store):
+    files = {"workouts/a.json": watch_file(lift("LIFT")), "macrofactor/a.xlsx": OLDER_EXPORT, **VALID_CONFIG}
+    found = []
+    for order in itertools.permutations(files):
+        for name in store.list_keys(""):
+            store._client.delete_object(Bucket="omni-pilot-data", Key=name)
+        for name in order:
+            upload(store, name, files[name])
+            deliver(store)
+        rows = index_rows(store)
+        assert run({"command": "rebuild"}, store) == {"workouts": 1, "exports": 1, "failed": {}}
+        assert index_rows(store) == rows
+        rows["macrofactor_exports"][0].pop("rank")  # it has the time of the upload
+        found.append(rows)
+    assert [row["state"] for row in found[0]["config_files"]] == ["ok", "ok"]
     assert all(rows == found[0] for rows in found)
 
 
