@@ -110,7 +110,7 @@ def test_moved_names_stay_available_in_their_old_module(module, name):
 **Interfaces:**
 - Produces: `class FoodAmount(TypedDict)` with `name: str` and `amount: float`; `NutrientResult["food_amounts"]: list[FoodAmount]`
 
-- [ ] **Step 1: Write the failing tests** as a new class in `tests/test_analyzer.py`
+- [x] **Step 1: Write the failing tests** as a new class in `tests/test_analyzer.py`
 
 ```python
 class TestFoodAmounts:
@@ -203,19 +203,19 @@ class TestFoodAmounts:
         assert all(foods == [] for foods in self._amounts([]).values())
 ```
 
-- [ ] **Step 2: Run them:** `uv run pytest tests/test_analyzer.py::TestFoodAmounts -v`. Expected: `KeyError: 'food_amounts'`.
+- [x] **Step 2: Run them:** `uv run pytest tests/test_analyzer.py::TestFoodAmounts -v`. Expected: `KeyError: 'food_amounts'`.
 
-- [ ] **Step 3: Implement in `analyzer.py`:**
+- [x] **Step 3: Implement in `analyzer.py`:**
   - `FoodAmount`, and `food_amounts: list[FoodAmount]` in `NutrientResult`, with a comment: food only, unrounded, for vitamin A the amounts behind the target.
   - Remove `food_ul_keys` and both checks of it, so `food_totals` covers every nutrient.
   - `_food_amounts(food_totals: dict[str, float], num_days: int) -> list[FoodAmount]`: total divided by days, not rounded, only amounts above zero, sorted by `(-amount, name)`.
   - Leave `_high_sources` and its rounding as they are. Add the field to `analyze`'s docstring.
 
-- [ ] **Step 4: Run all tests:** `uv run pytest -q`. Expected: all pass, with no change to an existing test.
+- [x] **Step 4: Run all tests:** `uv run pytest -q`. Expected: all pass, with no change to an existing test.
 
-- [ ] **Step 5: Update `CLAUDE.md`:** in the `analyzer.py` part, after `high_sources`, say what `food_amounts` holds and that no report shows it.
+- [x] **Step 5: Update `CLAUDE.md`:** in the `analyzer.py` part, after `high_sources`, say what `food_amounts` holds and that no report shows it.
 
-- [ ] **Step 6: Commit:** `feat: keep the amount per food for every nutrient`
+- [x] **Step 6: Commit:** `feat: keep the amount per food for every nutrient`
 
 ---
 

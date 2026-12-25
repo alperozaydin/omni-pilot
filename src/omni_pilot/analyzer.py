@@ -16,6 +16,11 @@ class HighSource(TypedDict):
     amount: float  # daily amount, in the nutrient's unit (retinol for a "retinol" UL)
 
 
+class FoodAmount(TypedDict):
+    name: str  # a logged food name; a custom food is one food
+    amount: float  # daily amount, in the nutrient's unit, not rounded
+
+
 class NutrientResult(TypedDict):
     name: str
     unit: str
@@ -33,6 +38,9 @@ class NutrientResult(TypedDict):
     is_floor: bool
     # Empty unless status is "high"; largest first, then by name.
     high_sources: list[HighSource]
+    # Food only, unrounded, zero amounts left out; largest first, then by name.
+    # For vitamin A the amounts behind the target (RAE), not the retinol behind the UL.
+    food_amounts: list[FoodAmount]
 
 
 class LowConfidenceFood(TypedDict):
@@ -153,6 +161,15 @@ def _high_sources(
     )
 
 
+def _food_amounts(food_totals: dict[str, float], num_days: int) -> list[FoodAmount]:
+    """The foods behind a nutrient as daily amounts, largest first; zero amounts left out."""
+    amounts = [
+        FoodAmount(name=food_name, amount=total / num_days)
+        for food_name, total in food_totals.items() if total > 0
+    ]
+    return sorted(amounts, key=lambda food: (-food["amount"], food["name"]))
+
+
 def _custom_recipe_uses(
     custom: dict, weights_g: dict[str, float],
 ) -> list[CustomRecipeUse]:
@@ -234,6 +251,9 @@ def analyze(
     average, the supplement alone, or retinol from food plus the supplement.
     A High lists its sources: each logged food name (a custom food as one)
     with its daily amount, and the supplement.
+
+    Every nutrient also has `food_amounts`: the daily amount from each logged
+    food name, without supplements and unrounded. No report shows it.
     """
     total_entries = len(entries)
     mapped_entries = 0
@@ -248,11 +268,6 @@ def analyze(
 
     # Collect all nutrient keys from reference_ranges
     nutrient_keys = list(ref_ranges["nutrients"].keys())
-    # Nutrients whose UL counts food: their totals are also kept per logged food name
-    food_ul_keys = {
-        key for key, info in ref_ranges["nutrients"].items()
-        if info.get("ul") is not None and info.get("ul_applies_to") is None
-    }
 
     # Daily totals: date -> reference nutrient key -> total (components combined)
     daily_totals: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -329,8 +344,7 @@ def analyze(
             measured_weight_g[LOGGED_NUTRIENT] += total_weight_g
             daily_totals[entry_date][LOGGED_NUTRIENT] += logged_fiber_g
             logged_fiber_total_g += logged_fiber_g
-            if LOGGED_NUTRIENT in food_ul_keys:
-                food_totals[LOGGED_NUTRIENT][food_name] += logged_fiber_g
+            food_totals[LOGGED_NUTRIENT][food_name] += logged_fiber_g
 
         for share, food_micros in parts:
             part_weight_g = total_weight_g * share
@@ -353,8 +367,7 @@ def analyze(
                 )
                 amount = contribution * (part_weight_g / 100.0)
                 daily_totals[entry_date][nutrient_key] += amount
-                if nutrient_key in food_ul_keys:
-                    food_totals[nutrient_key][food_name] += amount
+                food_totals[nutrient_key][food_name] += amount
 
     unresolved_on_counted_days_g = sum(
         grams for date, grams in unresolved_weight_by_date_g.items() if date in dates
@@ -446,6 +459,7 @@ def analyze(
             coverage_pct=coverage_pct,
             is_floor=is_floor,
             high_sources=high_sources,
+            food_amounts=_food_amounts(food_totals[nutrient_key], num_days),
         )
 
     low_confidence_foods = sorted(
