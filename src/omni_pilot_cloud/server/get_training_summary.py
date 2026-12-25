@@ -9,7 +9,9 @@ from math import fsum
 from typing import Literal
 
 from omni_pilot_cloud.days import day, day_ranges
+from omni_pilot_cloud.open_problems import Data
 from omni_pilot_cloud.server.answer import MAX_ROWS, Notes, ReadableError, Section, Table, write
+from omni_pilot_cloud.server.data_age import data_age
 from omni_pilot_cloud.server.entries import Entry, entries
 from omni_pilot_cloud.server.formats import clock, km, load
 from omni_pilot_cloud.server.periods import GROUP_COLUMNS, Span, call_again, span_name, spans, whole_period
@@ -24,6 +26,7 @@ from omni_pilot_cloud.server.workouts import (
     nearest_days,
 )
 
+_DATA: tuple[Data, ...] = ("workouts", "strength")  # sessions without a Watch Workout have a line of their own
 _DEFAULT_COUNT = {"week": 4, "month": 6}
 _NOTES = Notes(sections=lambda names: "",
                rows=lambda count: f"… {count} more rows don't fit in this answer. Ask for a shorter period.")
@@ -33,9 +36,11 @@ _MUSCLES = "Working Sets per muscle group, as MacroFactor counts them (a seconda
 def get_training_summary(connection: sqlite3.Connection, today: date, start_date: str | None = None,
                          end_date: str | None = None, group_by: Literal["week", "month"] = "week") -> str:
     """`today` is the Berlin day of the call."""
-    age = age_with_workouts(connection)
+    age_with_workouts(connection, _DATA)
     first_data, last_data = first_and_last_day(connection)
     asked = (start_date, end_date, today, group_by, _DEFAULT_COUNT[group_by])
+    begin_asked, end_asked = whole_period(*asked, latest=last_data)
+    age = data_age(connection, _DATA, begin_asked.isoformat(), end_asked.isoformat())
     rows = spans(*asked, first_data, latest=last_data)
     first, last = rows[0].first.isoformat(), rows[-1].last.isoformat()
     if not in_period(connection, first, last, None):
@@ -64,7 +69,7 @@ def get_training_summary(connection: sqlite3.Connection, today: date, start_date
     left_out = left_out_note(connection, begin, last)
     if left_out:
         notes.append(left_out)
-    if whole_period(*asked, latest=last_data)[0] < first_data:
+    if begin_asked < first_data:
         notes.append(f"No workouts before {day(first_data.isoformat())}.")
     if left:
         notes.append(call_again(left, group_by))

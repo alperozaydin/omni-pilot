@@ -27,14 +27,16 @@ _FIGURES = ("calories_kcal", "protein_g", "fat_g", "carbs_g")
 
 def list_meals(connection: sqlite3.Connection, start_date: str | None = None, end_date: str | None = None) -> str:
     """Without dates: the latest day with meals. One date: that day."""
-    age = data_age(connection)
     latest = last_day_with_meals(connection)
     if latest is None:
-        raise ReadableError("There are no meals in the Health Index yet.", age=age)
-    first, last = _asked(start_date, end_date) or (latest, latest)
+        raise ReadableError("There are no meals in the Health Index yet.", age=data_age(connection, ("nutrition",)))
+    asked = _asked(start_date, end_date)
+    first, last = asked or (latest, latest)
     if (last - first).days >= MAX_DAYS:
         raise ReadableError(f"list_meals shows at most {MAX_DAYS} days. Choose a shorter period.")
 
+    # Without dates, a newer day could be missing.
+    age = data_age(connection, ("nutrition",), first.isoformat(), None if asked is None else last.isoformat())
     days = days_of(first, last)
     logs, meals = days_between(connection, first, last), meals_between(connection, first, last)
     if not meals:

@@ -250,7 +250,7 @@ def test_says_how_to_read_the_answers(app):
     for part in ("Read-only", "Zone 3+ Time", "h:min:s", "not recorded", "MacroFactor", "no food logged",
                  "no data", "partly logged", "up to which day workouts, nutrition and strength sessions have arrived",
                  "keep every row that has a figure", "Working Sets", "e1RM", "Share a new export", "by their exercises",
-                 "sets, load, reps, RIR"):
+                 "sets, load, reps, RIR", 'starts with "Open problem"', "still answer the question"):
         assert part in instructions
 
 

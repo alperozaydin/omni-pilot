@@ -9,6 +9,7 @@ from datetime import date
 from typing import Literal
 
 from omni_pilot_cloud.days import day
+from omni_pilot_cloud.open_problems import Data
 from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import data_age
 from omni_pilot_cloud.server.formats import decimal, kg, whole
@@ -43,6 +44,10 @@ class _Metric:
     unit: str | None = None  # of a metric that comes from Watch Workouts
 
     @property
+    def data(self) -> Data:
+        return "workouts" if self.unit else "nutrition"
+
+    @property
     def title(self) -> str:
         return self.name[0].upper() + self.name[1:]
 
@@ -58,13 +63,13 @@ def get_fitness_trend(connection: sqlite3.Connection, today: date, metrics: list
                       start_date: str | None = None, end_date: str | None = None,
                       group_by: Literal["week", "month"] = "week") -> str:
     """`today` is the Berlin day of the call. An empty list of metrics counts as not given."""
-    age = data_age(connection)
     asked = [name for name in _METRICS if not metrics or name in metrics]
     recorded = {name: _METRICS[name].values(connection, date.min, date.max) for name in asked}
     days = [one for values in recorded.values() for one in values]
     period = (start_date, end_date, today, group_by, _DEFAULT_COUNT[group_by])
     latest = max(days, default=None)
     begin, end = whole_period(*period, latest=latest)
+    age = data_age(connection, {_METRICS[name].data for name in asked}, begin.isoformat(), end.isoformat())
     rows = spans(*period, min(days), latest=latest) if days else []
     first, last = (rows[0].first, rows[-1].last) if rows else (begin, end)
     found = {

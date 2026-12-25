@@ -57,6 +57,8 @@ as lower or upper body), group them by their exercises too.
 When you say how an exercise changed, give load and reps.
 Averages of calories, macros and targets leave out days without food and a partly logged day. The answer names them.
 When you make a table from an answer, keep every row that has a figure, and say so when you leave out rows without one.
+A line that starts with "Open problem" names something that is missing from the data behind this answer. Tell the user \
+in one sentence, and still answer the question.
 The last line of an answer says up to which day workouts, nutrition and strength sessions have arrived. Mention it \
 only when it matters: the data ends before the period the user asked about, or the user asks about today."""
 

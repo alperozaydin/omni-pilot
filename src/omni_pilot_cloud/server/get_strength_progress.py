@@ -7,11 +7,11 @@ from datetime import date, timedelta
 
 from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import GAP, MAX_ROWS, Notes, Section, Table, write
-from omni_pilot_cloud.server.data_age import data_age
 from omni_pilot_cloud.server.formats import kg, one_line
 from omni_pilot_cloud.server.strength import (
     Session,
     Set,
+    age_of_period,
     best_set,
     change_between,
     counted_sessions,
@@ -66,7 +66,8 @@ def get_strength_progress(connection: sqlite3.Connection, today: date, start_dat
                      f"{_day(by_exercise[left[0]][-1][0])} or earlier. get_exercise_history shows any of them.")
     notes += notes_of_period(connection, *asked)
     table = Table(columns, rows, title)
-    return write([Section("strength", [table, "\n".join(notes)] if notes else [table])], data_age(connection), _NOTES)
+    return write([Section("strength", [table, "\n".join(notes)] if notes else [table])],
+                 age_of_period(connection, *asked), _NOTES)
 
 
 def _day(value: date) -> str:

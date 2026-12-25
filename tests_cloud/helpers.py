@@ -18,6 +18,8 @@ from botocore.exceptions import ClientError
 from omni_pilot_cloud import TRIGGER_PREFIXES, health_index
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
+from omni_pilot_cloud.open_problems import Problem
+from omni_pilot_cloud.server.index_copy import IndexConnection
 from omni_pilot_cloud.workout_file import read_workout
 from tests.helpers import FOOD_LOG_HEADERS, MUSCLE_GROUPS, QUICK_EXPORT_HEADERS, WORKOUT_LOG_HEADERS, sheet
 
@@ -547,9 +549,10 @@ def index_file_of(tmp_path: Path, *documents: dict | bytes) -> bytes:
     return _build_index(tmp_path, documents).read_bytes()
 
 
-def connect(tmp_path: Path, *documents: dict | bytes) -> sqlite3.Connection:
-    """The same index, opened with rows as sqlite3.Row."""
-    connection = sqlite3.connect(_build_index(tmp_path, documents))
+def connect(tmp_path: Path, *documents: dict | bytes, problems: tuple[Problem, ...] = ()) -> IndexConnection:
+    """The same index as the server's tools get it: with rows as sqlite3.Row, and with these open problems."""
+    connection = sqlite3.connect(_build_index(tmp_path, documents), factory=IndexConnection)
+    connection.problems = problems
     connection.row_factory = sqlite3.Row
     return connection
 

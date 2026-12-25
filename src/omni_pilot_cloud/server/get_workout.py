@@ -12,7 +12,7 @@ from datetime import datetime
 
 from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import GAP, ReadableError, Section, Table, write
-from omni_pilot_cloud.server.data_age import DataAge
+from omni_pilot_cloud.server.data_age import data_age
 from omni_pilot_cloud.server.entries import Entry, entries, last_times, same_workouts_before
 from omni_pilot_cloud.server.formats import (
     NOT_RECORDED,
@@ -43,8 +43,10 @@ from omni_pilot_cloud.server.workouts import (
     Summary,
     age_with_workouts,
     by_id,
+    data_asked,
     find_kind,
     kind_of,
+    means_strength,
     nearest_days,
     newest,
     number,
@@ -78,20 +80,23 @@ _WHY_MISSING: dict[Missing, str] = {
 def get_workout(connection: sqlite3.Connection, workout_id: str | None = None, date: str | None = None,
                 type: str | None = None) -> str:
     """Without parameters: the workout that started last."""
-    age = age_with_workouts(connection)
-    found = _find(connection, age, workout_id, date, type)
-    return write([_section(connection, entry) for entry in entries(connection, found)], age)
+    age_with_workouts(connection, data_asked(type is not None and means_strength(type)))
+    found = entries(connection, _find(connection, workout_id, date, type))
+    first = found[0].first.date
+    last = first if workout_id is not None or date is not None else None  # a newer workout could be missing
+    with_strength = any(kind_of(entry.first) == STRENGTH for entry in found)
+    return write([_section(connection, entry) for entry in found],
+                 data_age(connection, data_asked(with_strength), first, last))
 
 
-def _find(connection: sqlite3.Connection, age: DataAge, workout_id: str | None, date: str | None,
-          type: str | None) -> list[Summary]:
+def _find(connection: sqlite3.Connection, workout_id: str | None, date: str | None, type: str | None) -> list[Summary]:
     if workout_id is not None:
         if date is not None or type is not None:
             raise ReadableError("workout_id has to stand alone, without date or type.")
         summary = by_id(connection, workout_id)
         if summary is None:
             raise ReadableError(f"No workout has the ID {workout_id[:_LONGEST_ID]}. list_workouts shows the IDs.",
-                                age=age)
+                                age=data_age(connection))
         return [summary]
     kind = None if type is None else find_kind(connection, type)
     if date is None:
@@ -101,7 +106,8 @@ def _find(connection: sqlite3.Connection, age: DataAge, workout_id: str | None, 
     if not found:
         what = "workout" if kind is None else f"workout of the type {kind.label}"
         nearest = " and ".join(day(other) for other in nearest_days(connection, asked, kind) if other)
-        raise ReadableError(f"No {what} on {day(asked)}. Nearest days with one: {nearest}.", age=age)
+        raise ReadableError(f"No {what} on {day(asked)}. Nearest days with one: {nearest}.",
+                            age=data_age(connection, data_asked(kind == STRENGTH), asked, asked))
     return found
 
 

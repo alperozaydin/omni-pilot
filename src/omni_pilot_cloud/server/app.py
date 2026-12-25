@@ -25,6 +25,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.server.index_copy import IndexCopy
 from omni_pilot_cloud.server.login import LoginUnavailable, Tokens
+from omni_pilot_cloud.server.open_problems_copy import OpenProblems
 from omni_pilot_cloud.server.tools import CRASHED, build_server, seen
 from omni_pilot_cloud.store import Store
 
@@ -38,7 +39,7 @@ def start(store: Store, tokens: Tokens, hostname: str, *, folder: Path = Path("/
     for name in _LIBRARIES:
         logger = logging.getLogger(name)
         logger.handlers, logger.propagate = [_LibraryLog(logging.ERROR)], False
-    server = build_server(store, IndexCopy(store, folder), now)
+    server = build_server(store, IndexCopy(store, folder, OpenProblems(store, now).current), now)
     app = server.streamable_http_app(stateless_http=True, json_response=True,
                                      transport_security=TransportSecuritySettings(allowed_hosts=[hostname]))
     loop = asyncio.new_event_loop()

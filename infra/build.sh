@@ -37,4 +37,4 @@ build() {
 mkdir -p "$folder"
 build ingest omni_pilot/{__init__,macrofactor} \
     omni_pilot_cloud/{__init__,days,errors,store,logs,workout_file,workout_links,export_file,archiver,health_index,nutrition_index,strength_index,export_index,aliases,indexer,jobs,repair,open_problems,problems,email_text,ingest_check,handler}
-build server omni_pilot_cloud/{__init__,days,errors,store,logs,workout_file,workout_links,health_index,server}
+build server omni_pilot_cloud/{__init__,days,errors,store,logs,open_problems,workout_file,workout_links,health_index,server}

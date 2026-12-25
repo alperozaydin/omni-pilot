@@ -7,6 +7,7 @@ from datetime import date
 
 from omni_pilot_cloud.days import day
 from omni_pilot_cloud.server.answer import MAX_ROWS, ReadableError, Section, Table, write
+from omni_pilot_cloud.server.data_age import data_age
 from omni_pilot_cloud.server.entries import Entry, entries
 from omni_pilot_cloud.server.formats import clock, km, time_of_day, whole
 from omni_pilot_cloud.server.periods import period
@@ -14,8 +15,11 @@ from omni_pilot_cloud.server.strength import session_name
 from omni_pilot_cloud.server.workouts import (
     STRENGTH,
     age_with_workouts,
+    data_asked,
     find_kind,
     in_period,
+    kind_of,
+    means_strength,
     zone3_cell,
     zone3_notes,
 )
@@ -32,7 +36,7 @@ _CURSOR = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z)/(.+)", re.DOTALL)
 def list_workouts(connection: sqlite3.Connection, today: date, start_date: str | None = None,
                   end_date: str | None = None, type: str | None = None, cursor: str | None = None) -> str:
     """`today` is the Berlin day of the call. The cursor is `<start_utc>/<workout_id>` of the last entry shown."""
-    age = age_with_workouts(connection)
+    age = age_with_workouts(connection, data_asked(type is not None and means_strength(type)))
     newest = date.fromisoformat(age.workouts)
     first, last = period(start_date, end_date, max(today, newest))
     after = None if cursor is None else _parse_cursor(cursor)
@@ -42,7 +46,8 @@ def list_workouts(connection: sqlite3.Connection, today: date, start_date: str |
     found = sorted(entries(connection, in_period(connection, start, end, kind)), key=_place, reverse=True)
     if not found:
         what = "workout" if kind is None else f"workout of the type {kind.label}"
-        raise ReadableError(f"No {what} from {day(start)} to {day(end)}.", age=age)
+        raise ReadableError(f"No {what} from {day(start)} to {day(end)}.",
+                            age=data_age(connection, data_asked(kind == STRENGTH), start, end))
     rest = found if after is None else [entry for entry in found if _place(entry) < after]
     if not rest:
         raise ReadableError("No workout of this period comes after the cursor. "
@@ -57,7 +62,8 @@ def list_workouts(connection: sqlite3.Connection, today: date, start_date: str |
     parts: list[str | Table] = [table, *zone3_notes(page)]
     if left > 0:
         parts.append(_note(left, start, end, kind.label if kind else None, page[-1]))
-    return write([Section("list", parts)], age)
+    with_strength = any(kind_of(entry.first) == STRENGTH for entry in found)
+    return write([Section("list", parts)], data_age(connection, data_asked(with_strength), start, end))
 
 
 def _place(entry: Entry) -> tuple[str, str]:
