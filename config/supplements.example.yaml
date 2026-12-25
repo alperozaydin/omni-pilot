@@ -1,8 +1,16 @@
 # =============================================================================
 # Daily supplement intake matching system units (mcg, mg, g)
 # =============================================================================
-# Uncomment and fill in your average daily supplement intake to have it 
-# included in your micronutrient analysis.
+# Uncomment and fill in your average daily supplement intake to have it
+# included in your micronutrient analysis. If you take no supplements, the whole
+# file is just {}.
+#
+# This is an example. Your own file is in S3, and you edit it with your AWS login:
+#
+#   make edit-config NAME=supplements
+#
+# Until the cloud does the analysis, `make analyze` still reads the local copy,
+# config/supplements.yaml, so change that one too.
 #
 # Examples:
 # vitamin_d_mcg: 25.0
