@@ -3,14 +3,21 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
+from omni_pilot_cloud import INBOX_PREFIXES
+
 BUCKET_NAME = "omni-pilot-data"
 
 # What the app reads and writes (src/omni_pilot/sync.py). Everything else belongs to the cloud backend.
 APP_FILES = ("food_db.json", "food_mappings.yaml", "custom_foods.yaml", "exports/*")
 
+# The one folder the phone may delete in: `My Workouts` removes its own automatic exports there.
+PHONE_DELETES = "workouts/*"
+
 
 class OmniPilotDataStack(Stack):
-    """The app's private data bucket and the limited IAM user that reads and writes it."""
+    """The private data bucket and two limited IAM users: the app's, which reads and writes the app's files, and the
+    phone's, which can only upload to the Upload Inbox and delete its workouts there.
+    """
 
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -49,5 +56,22 @@ class OmniPilotDataStack(Stack):
             )
         )
 
+        phone = iam.User(self, "PhoneUser", user_name="omni-pilot-phone")
+        phone.add_to_policy(
+            iam.PolicyStatement(
+                effect=iam.Effect.ALLOW,
+                actions=["s3:PutObject"],
+                resources=[bucket.arn_for_objects(f"{prefix}*") for prefix in INBOX_PREFIXES],
+            )
+        )
+        phone.add_to_policy(
+            iam.PolicyStatement(
+                effect=iam.Effect.ALLOW,
+                actions=["s3:DeleteObject"],
+                resources=[bucket.arn_for_objects(PHONE_DELETES)],
+            )
+        )
+
         CfnOutput(self, "BucketName", value=bucket.bucket_name)
         CfnOutput(self, "UserName", value=user.user_name)
+        CfnOutput(self, "PhoneUserName", value=phone.user_name)
