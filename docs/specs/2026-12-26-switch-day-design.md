@@ -34,6 +34,11 @@ The old version (`bdab75d`) ran offline over copies of all 55 exports, against a
 | 93 of 99 USDA matches are approved. 24 of them have no match version, 17 of these in the oldest export | The old version may pick these again, the cloud keeps them. This is a known reason, but it has to be shown for each food |
 | Supplements and targets are the same locally and in S3, apart from the Averaging Periods | The old version ignores the periods, so both use the same targets |
 
+**Corrected later the same evening:** the old `analyze` ran for the newest export, as planned under "Before the day". All 5 foods have a lookup text and a match since then, and no older match changed. But the run also fetched all 42 missing ingredients, because `analyze` looks at every recipe, not only at those of its export. So the cloud's first lookup would find nothing to do. This is how the lookups are still tested:
+
+- **Run A starts from a copy of the database without these ingredients.** The old code then asks USDA for each ID alone. The files in S3 have what the current code fetched in groups, and the function uses the same code. Both have to be the same.
+- **What this leaves open** is the function itself: its request to USDA from AWS, with its own key, and the saving. For that, the ingredients would have to be taken out of the database in S3 before the switch, so that the first `make ingest-check` fetches them again. **The user decides this on the switch day.** Without it, the first new food after the switch tests it.
+
 ## Approaches
 
 | Approach | Trade-off |
@@ -53,18 +58,18 @@ Ruled out: a permanent command for the comparison, because it would be used once
 | The one with the most entries in its Food Log | As many foods as possible |
 | The oldest | Foods that the cloud looks up on the switch day |
 
-They are chosen again on the day before. If the oldest export has no missing ingredient by then, the export with the most missing ones takes its place.
+The oldest has missing ingredients in the copy that run A starts from. The three are chosen again when a new export arrives.
 
 ### Four runs per export
 
 | Run | Code | Food files | Food Log |
 | -- | -- | -- | -- |
-| A | old | saved before the switch | the export |
+| A | old | saved before the switch, without the 42 ingredients | the export |
 | B | old | after the cloud's lookup | the export |
 | C | old | after the cloud's lookup | the Health Index, for the days that D counts |
 | D | new | after the cloud's lookup | the Health Index, from the export's first to its last day with food |
 
-- **A runs before the switch** and may ask USDA for what is missing, as the old version always did. It saves only to its own copies.
+- **A runs before the switch** and asks USDA for what is missing, as the old version always did. It saves only to its own copies.
 - **B, C and D run after the first full lookup** and send no request.
 - **D has two parts:** the current code on a copy of the index, and the answer of the function in AWS for the same days. Both have to be the same. So the full figures are compared, and it is proven that the function gives them.
 - For every nutrient, these are compared as the analysis returns them, before any rounding for display: the amount, the figure for the upper limit, the status and the share of USDA data.
@@ -93,8 +98,8 @@ After that, only the display differs: the new status words, and "too few days" w
 ### The script
 
 - It lies in the folder of the switch day and is never committed. It prints per export what differs in each step, with the foods and days behind it.
-- **It is rehearsed before the day** on copies, with the switch off. The cloud looks up nothing then, so the files that A left behind stand in for the cloud's: B and C use them, and the copy of the index gets its Food Catalog from them, with the code that the function uses. C to D has to be zero for all three exports.
-- **It has to notice a mistake too:** in the rehearsal, one changed ingredient, one changed match and one changed day each have to show up in the right step.
+- **It is rehearsed before the day** on copies, with the switch off. The cloud looks up nothing then, so the food files that the old `analyze` left in S3 stand in for the cloud's: B and C use them, and the copy of the index has its Food Catalog from them. C to D has to be zero for all three exports.
+- **It has to notice a mistake too:** in the rehearsal, one changed ingredient, one changed match, one changed day and one changed value in the index's Food Catalog each have to show up in the right step.
 
 ## Before the day
 
@@ -107,7 +112,7 @@ As of 26 Dec 2026:
 | Both API keys are stored, the `Deny` is tested | Done (BAR-191) |
 | Supplements and targets are the same locally and in S3 | Done, checked again on the day |
 | The daily food review has worked since the go-live | To confirm |
-| The old `analyze` has worked since the go-live | Open, see below |
+| The old `analyze` has worked since the go-live | Done, 26 Dec at 23:31 |
 | Both pull requests of BAR-194 are ready | Done. Both merge cleanly with their `main` as of today |
 | The switch's own pull request is ready | Open |
 | The script is rehearsed | Open |
@@ -119,7 +124,7 @@ As of 26 Dec 2026:
 
 1. The user shares a new MacroFactor export, also when it has no new food. It is the check that BAR-191 left open: it gets indexed, nothing is looked up, and no food file changes. The result is noted there.
 2. The checkout on the Mac is brought up to `main`, and `make pull` gets the food files and all exports.
-3. The old `analyze` runs once for the newest export. That is the open run since the go-live, and it gives the new foods their lookup texts and matches. It doesn't run for older exports, so that the missing ingredients are left for the cloud.
+3. The old `analyze` runs once for the newest export. That is the open run since the go-live, and it gives the new foods their lookup texts and matches. Done on 26 Dec, see the correction above.
 4. The food review at 9:00 the next morning judges these matches. What it leaves for the user can stay as it is.
 
 If one of the three exports still has a food without a lookup text, the user sets it with `make update-mapping`.
