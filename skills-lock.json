@@ -1,23 +1,27 @@
 {
-  "version": 1,
   "skills": {
     "omni-pilot-custom-foods": {
-      "source": "alperozaydin/my-skills",
-      "sourceType": "github",
+      "commit": "19f376a26a5bc1db43b0e566fac380b9d1c924e2",
+      "computedHash": "066960feb961950fb645106886ac183146eb0544041b926bc2a58779d4bc3415",
+      "ref": "alozay/bar-194-after-the-switch",
       "skillPath": "skills/omni-pilot-custom-foods/SKILL.md",
-      "computedHash": "902ecab2c305932539c8fd71ce46fede5f3c46f9e160d9dad312691dba6976e9"
+      "source": "alperozaydin/my-skills",
+      "sourceType": "github"
     },
     "omni-pilot-daily-review": {
-      "source": "alperozaydin/my-skills",
-      "sourceType": "github",
+      "commit": "19f376a26a5bc1db43b0e566fac380b9d1c924e2",
+      "computedHash": "7182eb98fc818b11221abd03e810abe47f7760e4c58d07f87d7ea308ea4ac6cb",
+      "ref": "alozay/bar-194-after-the-switch",
       "skillPath": "skills/omni-pilot-daily-review/SKILL.md",
-      "computedHash": "dd0e11ab6e2c9619a2ae990a4adc8a5b7b9320e3f7bbb55f20f1fc2d55601528"
+      "source": "alperozaydin/my-skills",
+      "sourceType": "github"
     },
     "pytest": {
-      "source": "alperozaydin/my-skills",
-      "sourceType": "github",
+      "computedHash": "5dcd7ad8fb5a661f25c268702a0a8aba26c2c3f0c860207ad08a2977a39d10ea",
       "skillPath": "skills/pytest/SKILL.md",
-      "computedHash": "b071b3d1c599d1c68a48a99e7a066eaff9db7aeaf4ce557b070cbb06a04f6579"
+      "source": "alperozaydin/my-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
