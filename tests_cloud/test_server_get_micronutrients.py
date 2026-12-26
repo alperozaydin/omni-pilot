@@ -511,6 +511,18 @@ def test_the_sources_of_a_limit_are_named_once(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(("eaten_mcg", "share"), [(2, "under 1%"), (3, "1%")])  # 0.4% and 0.6%
+def test_a_small_share_of_a_food_is_never_zero(tmp_path, eaten_mcg, share):
+    connection = of_bread(tmp_path, {"b12_cobalamin_mcg": eaten_mcg}, {"b12_cobalamin_mcg": 500})
+    assert f"Vitamin B12 (Cobalamin): most from Test Bread {share}." in get_micronutrients(
+        connection, TODAY, ["Vitamin B12"]).splitlines()
+
+
+def test_a_small_share_of_a_limit_is_never_zero(tmp_path):
+    answer = get_micronutrients(of_bread(tmp_path, {"sodium_mg": 2}, {"sodium_mg": 3000}), TODAY)
+    assert "Most from: supplement 100%, Test Bread under 1%." in answer
+
+
 def test_the_overview_has_no_foods(tmp_path):
     connection = of_bread(tmp_path, {"iron_mg": 1, "sodium_mg": 3000})
     answer = get_micronutrients(connection, TODAY)
@@ -693,6 +705,37 @@ def test_the_amount_keeps_the_decimal_that_was_judged(tmp_path):
     found = rows(get_micronutrients(connection, TODAY, ["Vitamin C", "Sodium"], back(0), back(0)))
     assert found["Vitamin C"][:4] == ["109.9 mg", "110 mg", "99%", "too few days"]
     assert found["Sodium"][:4] == ["2300.1 mg", "1500 mg", "153%", "too few days"]
+
+
+def test_at_least_without_a_status(tmp_path):
+    """Too few days have no verdict, so a gap in the data is named above the target too."""
+    connection = of_foods(tmp_path, {"Test Bread": {"vitamin_a_mcg": 900}, "Test Rice": {}}, *range(28))
+    answer = get_micronutrients(connection, TODAY, ["Vitamin A"], back(0), back(0))
+    assert rows(answer)["Vitamin A"][:4] == [
+        "at least 900 mcg (USDA data: 50%)", "850 mcg", "105%", "too few days"]
+    assert '\n"At least" means that ' in answer
+    # With a status, the same gap changes nothing: the target is reached whatever is missing.
+    for start, end in ((back(27), back(0)), (None, None)):
+        answer = get_micronutrients(connection, TODAY, ["Vitamin A"], start, end)
+        assert rows(answer)["Vitamin A"][:4] == ["900 mcg", "850 mcg", "105%", "ok"]
+        assert "at least" not in answer.lower()
+
+
+def test_no_at_least_without_a_status_when_the_data_is_complete(tmp_path):
+    connection = of_foods(tmp_path, {"Test Bread": {"vitamin_a_mcg": 900}, "Test Rice": {"vitamin_a_mcg": 0}}, 0)
+    answer = get_micronutrients(connection, TODAY, ["Vitamin A"], back(0), back(0))
+    assert rows(answer)["Vitamin A"][:4] == ["900 mcg", "850 mcg", "105%", "too few days"]
+    assert "at least" not in answer.lower()
+
+
+def test_at_least_without_a_status_and_without_any_weight(tmp_path):
+    """The supplement alone reaches the target."""
+    files = food_files({"Test Bread": {"nutrients": {"vitamin_a_mcg": 100}}})
+    connection = connect(tmp_path, export_file(foods=eaten("Test Bread", 0, grams=None)), food=files)
+    replace_config(connection, SUPPLEMENTS_KEY, {"vitamin_a_mcg": 900}, '"e"')
+    answer = get_micronutrients(connection, TODAY, ["Vitamin A"], back(0), back(0))
+    assert rows(answer)["Vitamin A"][:4] == ["at least 900 mcg", "850 mcg", "105%", "too few days"]
+    assert '\n"At least" means that ' in answer
 
 
 def test_the_order_with_named_days(tmp_path):

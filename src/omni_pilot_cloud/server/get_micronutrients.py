@@ -113,7 +113,7 @@ def _overview(found: Micronutrients, first: date | None, last: date, *, with_foo
     needed = sorted({one.needed for one in nutrients if not one.judged})
     if needed:
         notes.append(_too_few_days(needed))
-    if any(one.figures and one.figures["is_floor"] for one in nutrients):
+    if any(map(_is_lower_bound, nutrients)):
         notes.append(_AT_LEAST)
     if supplements != "ok":
         what = "is missing in S3" if supplements == "missing" else "can't be used"
@@ -165,10 +165,21 @@ def _per_day(one: Nutrient) -> str | None:
     if one.figures is None:
         return None
     amount = f"{_amount(_eaten(one.figures))} {one.unit}"
-    if not one.figures["is_floor"]:
+    if not _is_lower_bound(one):
         return amount
     measured = one.figures["coverage_pct"]  # None when no food has a weight
     return f"at least {amount}" + ("" if measured is None else f" (USDA data: {_amount(measured)}%)")
+
+
+def _is_lower_bound(one: Nutrient) -> bool:
+    """Whether the true amount can be higher and the answer has to say so.
+
+    With a status, the analysis decides it: only below target, because a target that is reached stays reached. Without
+    one, the amount is the whole answer, so every gap in the data counts.
+    """
+    if one.figures is None:
+        return False
+    return one.figures["is_floor"] or (not one.judged and one.figures["coverage_pct"] != 100)
 
 
 def _status(one: Nutrient) -> str:
@@ -206,6 +217,12 @@ def _amount(value: float) -> str:
     return f"{round(value, 1):.1f}".removesuffix(".0")
 
 
+def _part(amount: float, total: float) -> str:
+    """What a source has of the whole amount. A source is only named when it has some, so never as 0%."""
+    percent = whole(100 * amount / total)
+    return "under 1%" if percent == "0" else f"{percent}%"
+
+
 def _foods(one: Nutrient, figures: NutrientResult) -> str:
     """The line for the foods with the most of a nutrient. The supplement counts in the shares, and has a column."""
     foods = figures["food_amounts"]
@@ -213,7 +230,7 @@ def _foods(one: Nutrient, figures: NutrientResult) -> str:
         known = "none" if figures["coverage_pct"] == 100 else "no known amount"
         return f"{one_line(one.name)}: {known} from food."
     total = sum(food["amount"] for food in foods) + (one.supplement or 0)
-    shares = ", ".join(f"{one_line(food['name'])} {whole(100 * food['amount'] / total)}%"
+    shares = ", ".join(f"{one_line(food['name'])} {_part(food['amount'], total)}"
                        for food in foods[:_MOST_SOURCES])
     return f"{one_line(one.name)}: most from {shares}."
 
@@ -227,7 +244,7 @@ def _limit(name: str, figures: NutrientResult, with_foods: bool) -> str:
         return f"{amount} a day from supplements {above}, which covers only supplements."
     if figures["ul_applies_to"] is None and with_foods:  # they would be the same foods
         return f"{amount} a day {above}."
-    sources = ", ".join(f"{one_line(source['name'])} {whole(100 * source['amount'] / figures['ul_figure'])}%"
+    sources = ", ".join(f"{one_line(source['name'])} {_part(source['amount'], figures['ul_figure'])}"
                         for source in figures["high_sources"][:_MOST_SOURCES])
     most = f" Most from: {sources}." if sources else ""
     if figures["ul_applies_to"] == "retinol":
