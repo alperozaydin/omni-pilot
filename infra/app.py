@@ -17,8 +17,9 @@ from omni_pilot_cloud import REGION  # noqa: E402
 # away, or the alarm goes off before the first morning.
 CHECK_SWITCHED_ON = True
 
-# The tool get_micronutrients of the MCP server.
+# The tool get_micronutrients of the MCP server, and the lookups of new foods in the ingest function.
 MICRONUTRIENTS_SWITCHED_ON = False
+GEMINI_MODEL = "gemini-3.1-flash-lite"
 
 try:
     values = load_deploy_values(INFRA / "deploy.env")
@@ -35,6 +36,8 @@ OmniPilotIngestStack(
     code_path=str(INFRA / "build" / "ingest"),
     alert_email=values.alert_email,
     check_switched_on=CHECK_SWITCHED_ON,
+    micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON,
+    gemini_model=GEMINI_MODEL,
     env=env,
 )
 OmniPilotServerStack(

@@ -13,28 +13,42 @@ from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
 
-from omni_pilot_cloud import FUNCTION_NAME, IN_PLACE, TRIGGER_PREFIXES
+from omni_pilot_cloud import (
+    FOOD_DB_KEY,
+    FUNCTION_NAME,
+    GEMINI_KEY_PARAMETER,
+    GEMINI_MODEL_SETTING,
+    IN_PLACE,
+    MAPPINGS_KEY,
+    MICRONUTRIENTS_SETTING,
+    TRIGGER_PREFIXES,
+    USDA_KEY_PARAMETER,
+)
 
 _HOURS_WITHOUT_A_CHECK = 26  # one that is late by up to 2 hours sets off no alarm
 
 READABLE = (
     "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", *IN_PLACE,
 )
-WRITABLE = ("archive/*", "exports/*", "index/*")
+# The two food files that the lookups write, never custom_foods.yaml.
+WRITABLE = ("archive/*", "exports/*", "index/*", FOOD_DB_KEY, MAPPINGS_KEY)
 
 
 class OmniPilotIngestStack(Stack):
-    """The function that archives and indexes new files, what starts it, its daily check with the emails and an alarm
-    for when it doesn't run, and a budget for the account.
+    """The function that archives and indexes new files and looks up new foods, what starts it, its daily check with
+    the emails and an alarm for when it doesn't run, and a budget for the account.
 
     The bucket is only referred to by name, so this stack and the data stack can be deployed on their own.
     """
 
     def __init__(
         self, scope: Construct, construct_id: str, *, bucket_name: str, code_path: str, alert_email: str,
-        check_switched_on: bool, **kwargs
+        check_switched_on: bool, micronutrients_switched_on: bool, gemini_model: str, **kwargs
     ) -> None:
-        """`check_switched_on` turns on the schedule and the alarm's emails. The command works either way."""
+        """`check_switched_on` turns on the schedule and the alarm's emails. The command works either way.
+
+        `micronutrients_switched_on` turns on the lookups of new foods; the rights for them are there either way.
+        """
         super().__init__(scope, construct_id, **kwargs)
         bucket = s3.Bucket.from_bucket_name(self, "DataBucket", bucket_name)
 
@@ -60,7 +74,12 @@ class OmniPilotIngestStack(Stack):
             timeout=Duration.minutes(15),
             memory_size=512,
             reserved_concurrent_executions=1,
-            environment={"BUCKET": bucket_name, "TOPIC_ARN": topic.topic_arn},
+            environment={
+                "BUCKET": bucket_name,
+                "TOPIC_ARN": topic.topic_arn,
+                MICRONUTRIENTS_SETTING: "on" if micronutrients_switched_on else "off",
+                GEMINI_MODEL_SETTING: gemini_model,
+            },
             log_group=log_group,
         )
 
@@ -77,6 +96,18 @@ class OmniPilotIngestStack(Stack):
         function.add_to_role_policy(
             iam.PolicyStatement(
                 actions=["s3:PutObject"], resources=[bucket.arn_for_objects(name) for name in WRITABLE]
+            )
+        )
+
+        # The keys are encrypted with SSM's default key (aws/ssm), whose policy lets SSM decrypt for this account, so
+        # the role needs no KMS statement.
+        function.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["ssm:GetParameters"],
+                resources=[
+                    self.format_arn(service="ssm", resource="parameter", resource_name=name.lstrip("/"))
+                    for name in (USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER)
+                ],
             )
         )
 

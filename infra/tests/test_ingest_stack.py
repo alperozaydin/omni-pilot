@@ -9,7 +9,7 @@ from omni_pilot_infra.data_stack import BUCKET_NAME, OmniPilotDataStack
 from omni_pilot_infra.ingest_stack import OmniPilotIngestStack
 from template_helpers import as_list, objects, only, resources
 
-from omni_pilot_cloud import FUNCTION_NAME
+from omni_pilot_cloud import FUNCTION_NAME, GEMINI_KEY_PARAMETER, MICRONUTRIENTS_SETTING, USDA_KEY_PARAMETER
 
 ENV = Environment(account="123456789012", region="eu-central-1")
 BUCKET_ARN = {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":s3:::{BUCKET_NAME}"]]}
@@ -22,9 +22,10 @@ def code(tmp_path_factory):
     return str(folder)
 
 
-def ingest_stack(app: App, code: str, switched_on: bool) -> OmniPilotIngestStack:
+def ingest_stack(app: App, code: str, switched_on: bool, lookups_on: bool = False) -> OmniPilotIngestStack:
     return OmniPilotIngestStack(app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=code,
-                                alert_email="test@example.com", check_switched_on=switched_on, env=ENV)
+                                alert_email="test@example.com", check_switched_on=switched_on,
+                                micronutrients_switched_on=lookups_on, gemini_model="test-model", env=ENV)
 
 
 @pytest.fixture(scope="module")
@@ -48,13 +49,33 @@ def test_function(template):
     functions = resources(template, "AWS::Lambda::Function")
     [helper] = [name for name in functions if name.startswith("BucketNotificationsHandler")]
     [function] = [item for name, item in functions.items() if name != helper]
-    settings = {"BUCKET": BUCKET_NAME, "TOPIC_ARN": {"Ref": only(template, "AWS::SNS::Topic")[0]}}
+    settings = {"BUCKET": BUCKET_NAME, "TOPIC_ARN": {"Ref": only(template, "AWS::SNS::Topic")[0]},
+                "MICRONUTRIENTS": "off", "GEMINI_MODEL": "test-model"}
     expected = {
         "FunctionName": FUNCTION_NAME, "Runtime": "python3.14", "Architectures": ["arm64"],
         "Handler": "omni_pilot_cloud.handler.handler", "Timeout": 900, "MemorySize": 512,
         "ReservedConcurrentExecutions": 1, "Environment": {"Variables": settings},
     }
     assert {key: function[key] for key in expected} == expected
+
+
+def test_the_switch_changes_only_its_variable(template, code):
+    on = Template.from_stack(ingest_stack(App(), code, switched_on=False, lookups_on=True)).to_json()
+    [name] = [name for name, item in on["Resources"].items()
+              if item.get("Properties", {}).get("FunctionName") == FUNCTION_NAME]
+    variables = on["Resources"][name]["Properties"]["Environment"]["Variables"]
+    assert variables[MICRONUTRIENTS_SETTING] == "on"
+    variables[MICRONUTRIENTS_SETTING] = "off"
+    assert on == template.to_json()
+
+
+def test_the_switch_is_off():
+    app = (Path(__file__).parents[1] / "app.py").read_text()
+    assert re.findall(r"^MICRONUTRIENTS_SWITCHED_ON = .*$", app, re.MULTILINE) == ["MICRONUTRIENTS_SWITCHED_ON = False"]
+    assert re.findall(r"^GEMINI_MODEL = .*$", app, re.MULTILINE) == ['GEMINI_MODEL = "gemini-3.1-flash-lite"']
+    assert "micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON," in app
+    assert "gemini_model=GEMINI_MODEL," in app
+    assert app.count("micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON,") == 2
 
 
 def test_logs_are_kept_for_30_days(template):
@@ -95,7 +116,12 @@ def test_role_reads_and_writes_only_what_it_needs(template):
             "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", "exercise_aliases.yaml",
             "supplements.yaml", "reference_ranges.yaml", "custom_foods.yaml", "food_mappings.yaml", "food_db.json",
         )]),
-        "s3:PutObject": [objects(name) for name in ("archive/*", "exports/*", "index/*")],
+        "s3:PutObject": [objects(name) for name in (
+            "archive/*", "exports/*", "index/*", "food_db.json", "food_mappings.yaml")],
+        "ssm:GetParameters": [
+            {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":ssm:eu-central-1:123456789012:parameter{name}"]]}
+            for name in (USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER)
+        ],
     }
 
 
