@@ -72,14 +72,15 @@ The **lookup step** is one function of its own. The handler runs it at most once
 | Unapproved match | Picked again in the same two cases | The same |
 | "Not in USDA" | Asked again after 30 days | The same |
 | Food without a lookup text, no Gemini key | Searched by its own name | Untranslated, never searched |
-| Gemini request | All foods at once | At most 25 foods. A bad answer costs only its own group |
+| Gemini request | All foods at once | At most 25 foods. After an unusable answer, the group is asked again in halves, down to single foods, so that one bad name can't block the others |
 | Missing recipe ingredients | One request each | Up to 20 IDs per request, for all recipes |
 | Rate limit (429) | Wait 5 seconds, try once more | Stop. USDA's limit is per hour, so waiting 5 seconds doesn't help |
 | Damaged match or ingredient | Stops the run | Counts as missing and is looked up again |
 | Not in USDA before, found now | The old record goes, with its defer marks | The marks are kept. They no longer count, but without them the next `make push` would take this for a person's edit and refuse |
 
-- A food without a lookup text whose approved match was found by its own name keeps that match and isn't translated.
 - Foods with a recipe are never translated or matched.
+- A food without a lookup text in both files, but with an approved match, gets the text back from the match, unless it was found by the food's own name. Either way, the match stays and the food isn't translated.
+- When USDA refuses a group of ingredients (4xx other than a limit or a refused key), or one food in the answer can't be used, the affected IDs are asked for alone. Otherwise one bad ID would block up to 19 others.
 - An ingredient that the answer for 20 IDs leaves out is asked for alone. A 404 then means that the ID doesn't exist. That is an answer and no failed lookup, but the recipe's foods stay "lookup failed" in the Food Catalog.
 - The loop prints nothing any more. What `analyze` shows about it is printed by the command.
 - `recipe_tool.py` keeps every name it imports from the app.
@@ -94,10 +95,12 @@ A failed lookup is a food, or a group of ingredients, for which a request to USD
 | 429, or USDA refuses the key (401, 403) | No further USDA request, at once |
 | USDA refuses one request for another reason (other 4xx) | This lookup failed. It doesn't count towards the 3, or three bad lookup texts would block all other foods for good |
 | A Gemini request fails after its 3 tries | No further Gemini request. Foods that have a lookup text are still matched |
-| Gemini gives a wrong number of answers | The foods of this group stay untranslated, and the next group is asked |
+| Gemini gives an answer that can't be used, such as a wrong number of texts | The group is split in halves and asked again. Only a single food without a usable answer stays untranslated |
+| The step has run for 5 minutes | No further request to USDA or Gemini |
+| The step has run for 2 minutes | No further request to Gemini, so that USDA still has its turn |
 | A key is missing in SSM | Like a refused key, but only if something had to be looked up |
 
-A lookup that worked resets the count of 3. Foods answered from the database don't change it. Once stopped, a run stays stopped, also when a conflict makes the loop run again. Everything that wasn't reached counts as failed, so the run fails and is tried again. In the worst case, all this takes about 6 minutes.
+A lookup that worked resets the count of 3. Foods answered from the database don't change it. Once stopped, a run stays stopped, also when a conflict makes the loop run again. Everything that wasn't reached counts as failed, so the run fails and is tried again. The time limits are for all attempts of a step together. Without them, a USDA that is slow or fails now and then could keep a run going until AWS ends it after 15 minutes, with nothing saved.
 
 ## Saving
 
@@ -159,6 +162,17 @@ In this order. AWS changes only after the user has approved the diff.
 | A person's change counts as indexed only after its lookups worked | It is indexed at once, and the retry looks up again whatever is indexed. The result is the same, and a failed lookup doesn't leave the recipes out of date |
 | The run stops after 3 failed lookups in a row | A lookup that fails only because of its own text doesn't count |
 | When a person changed the same food, look at it again next time | In the same run |
+
+## Changed during the build
+
+The user agreed to these four changes on 26 Dec 2026. The text above has them already.
+
+| Approved first | Now |
+| -- | -- |
+| No time limit, "about 6 minutes" in the worst case | 5 minutes for a step, 2 of them for translating |
+| After an unusable Gemini answer, the whole group stays untranslated | The group is split until the bad food is found |
+| A refused group of ingredients fails as a whole | Its IDs are asked for alone |
+| An approved match without a lookup text is kept only under the food's own name | It is kept under any lookup text, and gives that text back |
 
 ## Left to the builder
 
