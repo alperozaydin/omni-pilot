@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import date
 from typing import Any, Literal, TypedDict
@@ -26,6 +26,8 @@ from omni_pilot.analysis_inputs import (
 from omni_pilot.analysis_inputs import CustomFoodMatch as CustomFoodMatch
 from omni_pilot.analysis_inputs import RecipePart as RecipePart
 from omni_pilot.custom_foods import CustomFoods, Recipe, no_custom_foods
+from omni_pilot.food_db_merge import PERSON_MARKS
+from omni_pilot.food_entries import MACROS, is_kept, is_usable_ingredient, is_usable_match, needs_no_lookup_text
 from omni_pilot.matcher import Candidate, LoggedMacros, LoggedTotals, UsdaMacros
 
 logger = logging.getLogger(__name__)
@@ -561,21 +563,21 @@ def backfill_retinol(
 def get_usda_food(fdc_id: int, db: TinyDB, api_key: str, run: UsdaRun | None = None) -> UsdaFood | None:
     """Get a USDA food by ID from the usda_foods cache, fetching it on a miss.
 
-    A cached entry is always reused; one written before retinol was stored gets
-    it filled in (`fill_retinol`). A failed fetch caches nothing, so it is
-    retried on the next run.
+    A cached entry is always reused, unless it is damaged; one written before
+    retinol was stored gets it filled in (`fill_retinol`). A failed fetch
+    caches nothing, so it is retried on the next run.
     """
     table = db.table(USDA_FOODS_TABLE)
     cached = table.search(Query().fdc_id == fdc_id)
-    if cached:
+    if cached and is_usable_ingredient(cached[0]):
         entry = cached[0]
         per_100g, _ = fill_retinol(
             table, Query().fdc_id == fdc_id, entry["per_100g"], fdc_id, api_key, f"FDC {fdc_id}", run
         )
         return UsdaFood(
             fdc_id=entry["fdc_id"],
-            usda_name=entry["usda_name"],
-            usda_dataset=entry["usda_dataset"],
+            usda_name=entry.get("usda_name") or "",
+            usda_dataset=entry.get("usda_dataset") or "",
             per_100g=per_100g,
             usda_macros=entry["usda_macros"],
         )
@@ -600,8 +602,10 @@ def _is_current(entry: dict) -> bool:
     ">=", not "==": a device running older code must not re-pick an entry a
     newer device already stamped (and vice versa after the next version
     bump), or the two would keep rewriting each other's matches forever.
+    What is no number counts as an old version.
     """
-    return entry.get("match_version", 0) >= MATCH_VERSION
+    version = entry.get("match_version")
+    return isinstance(version, (int, float)) and version >= MATCH_VERSION
 
 
 def _is_fresh_not_found(entry: dict) -> bool:
@@ -614,12 +618,14 @@ def _is_fresh_not_found(entry: dict) -> bool:
 
 
 def _match_from_entry(entry: dict, confidence: str | None = None) -> FoodMatch:
+    """A usable cache entry as a match. A single macro it lacks has no value, because matcher.py reads all of them."""
+    macros = entry.get("usda_macros")
     return FoodMatch(
         per_100g=entry["per_100g"],
-        usda_name=entry.get("usda_name", ""),
-        confidence=confidence or entry.get("confidence", ""),
+        usda_name=entry.get("usda_name") or "",
+        confidence=confidence or entry.get("confidence") or "",
         macro_distance=entry.get("macro_distance"),
-        usda_macros=entry.get("usda_macros"),
+        usda_macros=None if macros is None else UsdaMacros(**{key: macros.get(key) for key in MACROS}),
     )
 
 
@@ -639,17 +645,43 @@ def _with_retinol(
     return _match_from_entry({**entry, "per_100g": per_100g}, confidence)
 
 
-def _matched_by(totals: LoggedTotals | None) -> str:
+def _matched_by(weight_is_placeholder: bool) -> str:
     """How a pick is made: by proportions when the logged weight is a placeholder."""
-    return "proportions" if totals is not None else "per_100g"
+    return "proportions" if weight_is_placeholder else "per_100g"
 
 
-def _made_the_same_way(entry: dict, totals: LoggedTotals | None) -> bool:
-    """Whether a cached pick was made the way this run would make it.
+def _cached_entry(food_name: str, db: TinyDB) -> dict | None:
+    cached = db.search(Query().original_name == food_name)
+    return cached[0] if cached else None
 
-    An entry without the field predates it and was made by per-100 g figures.
+
+def _is_reused(entry: dict, matched_by: str) -> bool:
+    """Whether a cache entry for the food's current lookup text answers without asking USDA.
+
+    `matched_by` is how this run would pick a match. An entry without the field
+    predates it and was made by per-100 g figures.
     """
-    return entry.get("matched_by", "per_100g") == _matched_by(totals)
+    if entry.get("not_found"):
+        return _is_fresh_not_found(entry)
+    if not is_usable_match(entry):
+        return False
+    return is_kept(entry) or (_is_current(entry) and entry.get("matched_by", "per_100g") == matched_by)
+
+
+def _write_entry(db: TinyDB, entry: dict, old: dict | None) -> None:
+    """Write a food's cache entry over the `old` one, if any.
+
+    A usable match is updated in place, which keeps the fields the app doesn't
+    write. Of a not-found record or a damaged match only the marks of a person
+    or the daily review stay: a leftover `not_found` or damaged field would
+    count for the new entry too, and a lost mark would read as a person's edit
+    when `push` merges.
+    """
+    cond = Query().original_name == entry["original_name"]
+    if old is not None and (old.get("not_found") or not is_usable_match(old)):
+        db.remove(cond)
+        entry = {**{mark: old[mark] for mark in PERSON_MARKS if mark in old}, **entry}
+    db.upsert(entry, cond)
 
 
 def get_food_match(
@@ -667,7 +699,8 @@ def get_food_match(
     match_version is at least the current one (see `_is_current`). An entry
     picked by older matching logic is re-picked, but kept (as "unverified")
     if the re-pick fails, so a network hiccup never turns a known food into
-    an unresolved one.
+    an unresolved one. An approved match is never re-picked while its query
+    is current. A damaged match counts as none.
 
     A search that ran and found nothing is cached as a not-found record
     (`not_found: True`, no profile) and answered from the cache for
@@ -683,44 +716,34 @@ def get_food_match(
     and an entry made the other way is re-picked like an outdated one: a food
     whose weight was fixed in MacroFactor must not keep a proportions pick.
     """
-    Food = Query()
-    stale_entry = None
-    cached = db.search(Food.original_name == food_name)
-    if cached:
-        entry = cached[0]
-        if entry.get("usda_query") == usda_query:
-            if entry.get("not_found"):
-                if _is_fresh_not_found(entry):
-                    return "not_in_usda"
-            elif _is_current(entry) and _made_the_same_way(entry, totals):
-                return _with_retinol(entry, db, food_name, api_key, run=run)
-            stale_entry = entry
-        else:
-            # Mapping changed: the old entry describes a different query
-            logger.info("Mapping changed for '%s', refetching...", food_name)
-            db.remove(Food.original_name == food_name)
+    matched_by = _matched_by(totals is not None)
+    old = _cached_entry(food_name, db)
+    if old is not None and old.get("usda_query") != usda_query:
+        # Mapping changed: the old entry describes a different query
+        logger.info("Mapping changed for '%s', refetching...", food_name)
+        db.remove(Query().original_name == food_name)
+        old = None
+    was_not_found = old is not None and bool(old.get("not_found"))
+    if old is not None and _is_reused(old, matched_by):
+        return "not_in_usda" if was_not_found else _with_retinol(old, db, food_name, api_key, run=run)
 
     candidates, complete = get_food_candidates(usda_query, api_key, run)
     pick = matcher.pick_best(candidates, usda_query, logged, totals)
     if pick is None:
-        if stale_entry is not None and not stale_entry.get("not_found"):
+        if old is not None and not was_not_found and is_usable_match(old):
             logger.warning("Re-matching '%s' failed; keeping its previous USDA match", food_name)
-            return _with_retinol(stale_entry, db, food_name, api_key, confidence="unverified", run=run)
+            return _with_retinol(old, db, food_name, api_key, confidence="unverified", run=run)
         if not complete:
             # USDA could not be asked; an expired not-found record is still its last answer
-            return "not_in_usda" if stale_entry is not None else "lookup_failed"
-        db.upsert({
+            return "not_in_usda" if was_not_found else "lookup_failed"
+        _write_entry(db, {
             "original_name": food_name,
             "usda_query": usda_query,
             "not_found": True,
             "match_version": MATCH_VERSION,
             "last_updated": str(date.today()),
-        }, Food.original_name == food_name)
+        }, old)
         return "not_in_usda"
-
-    if stale_entry is not None and stale_entry.get("not_found"):
-        # upsert merges fields, so the not_found flag must go with the record
-        db.remove(Food.original_name == food_name)
 
     candidate = pick["candidate"]
     micros = extract_micros_from_usda(candidate["raw"])
@@ -741,7 +764,7 @@ def get_food_match(
         "macro_distance": pick["macro_distance"],
         "usda_macros": usda_macros,
         # Always written: upsert merges, so a stale value would otherwise survive.
-        "matched_by": _matched_by(totals),
+        "matched_by": matched_by,
         "last_updated": str(date.today()),
     }
     if complete:
@@ -750,7 +773,7 @@ def get_food_match(
         logger.warning(
             "Caching an unstamped pick for '%s': the candidate set was incomplete", food_name
         )
-    db.upsert(entry_to_cache, Food.original_name == food_name)
+    _write_entry(db, entry_to_cache, old)
 
     return FoodMatch(
         per_100g=micros,
@@ -764,28 +787,33 @@ def get_food_match(
 def count_outdated_matches(
     food_names: list[str], mappings: dict[str, str], db: TinyDB, weight_unknown: Collection[str] = frozenset(),
 ) -> int:
-    """Count cached foods whose query is current but which get_food_match will re-pick.
+    """Count cached foods whose query is current but which get_food_match will look up again.
 
-    That is an entry whose match_version is outdated, or whose pick was made
-    the other way than its food in `weight_unknown` needs (see get_food_match).
+    `weight_unknown` holds the foods matched by proportions. A food without a
+    lookup text is never looked up, so it doesn't count.
     """
-    Food = Query()
     outdated = 0
     for food_name in food_names:
-        mapping = mappings.get(food_name, "")
-        if mapping == "skip":
+        query = mappings.get(food_name)
+        if not query or query == "skip":
             continue
-        query = mapping if mapping else food_name
-        cached = db.search(Food.original_name == food_name)
-        if not cached or cached[0].get("usda_query") != query:
-            continue
-        entry = cached[0]
-        made_right = entry.get("not_found") or entry.get("matched_by", "per_100g") == (
-            "proportions" if food_name in weight_unknown else "per_100g"
-        )
-        if not _is_current(entry) or not made_right:
-            outdated += 1
+        entry = _cached_entry(food_name, db)
+        if entry is not None and entry.get("usda_query") == query:
+            outdated += not _is_reused(entry, _matched_by(food_name in weight_unknown))
     return outdated
+
+
+def _usda_query(food_name: str, mappings: Mapping[str, str], db: TinyDB) -> str | None:
+    """What to look the food up by; None without a lookup text.
+
+    Its own name would find nothing, or a wrong food. It only names the match
+    that stays because it was found by it and then approved.
+    """
+    query = mappings.get(food_name)
+    if query:
+        return query
+    entry = _cached_entry(food_name, db)
+    return food_name if entry is not None and needs_no_lookup_text(entry) else None
 
 
 def _recipe_ingredients(
@@ -817,7 +845,6 @@ def enrich_all_foods(
     db: TinyDB,
     api_key: str,
     custom_foods: CustomFoods | None = None,
-    untranslated: Collection[str] = frozenset(),
     weight_unknown: dict[str, LoggedTotals] | None = None,
     run: UsdaRun | None = None,
 ) -> EnrichmentResult:
@@ -827,10 +854,10 @@ def enrich_all_foods(
     and goes into custom, whatever its mapping says (even "skip"). Otherwise:
     resolved foods go into profiles, foods mapped to "skip" into skipped,
     foods USDA has no match for into not_in_usda, and foods whose lookup
-    failed into lookup_failed. Foods in `untranslated` (Gemini gave no
-    translation this run) go into untranslated without a USDA search or
-    cache write. Resolved foods whose match is weak are also listed in
-    low_confidence.
+    failed into lookup_failed. Foods without a mapping go into untranslated
+    without a USDA search or cache write, except those whose approved match
+    was found by their own name. Resolved foods whose match is weak are also
+    listed in low_confidence.
 
     A food in `weight_unknown` (every logged weight a placeholder) is matched
     by the proportions of its summed macros instead of `logged_macros`.
@@ -869,20 +896,16 @@ def enrich_all_foods(
                 )
             continue
 
-        if food_name in untranslated:
+        query = _usda_query(food_name, mappings, db)
+        if query is None:
             result["untranslated"].add(food_name)
-            logger.warning("'%s' has no translation — not looked up, retried next run", food_name)
+            logger.warning("'%s' has no lookup text — not looked up, retried next run", food_name)
             continue
-
-        mapping = mappings.get(food_name, "")
-
-        if mapping == "skip":
+        if query == "skip":
             result["skipped"].add(food_name)
             logger.info("Skipping '%s' (mapped to 'skip')", food_name)
             continue
 
-        # Use the mapping if provided, otherwise use the original name
-        query = mapping if mapping else food_name
         with run.lookup(food_name):
             match = get_food_match(
                 food_name, query, logged_macros.get(food_name), db, api_key, weight_unknown.get(food_name), run,

@@ -1,7 +1,7 @@
 """tests/test_food_entries.py"""
 import pytest
 
-from omni_pilot.food_entries import is_approved
+from omni_pilot.food_entries import is_approved, is_kept, is_usable_ingredient, is_usable_match, needs_no_lookup_text
 
 
 @pytest.mark.parametrize(("entry", "approved"), [
@@ -14,3 +14,56 @@ from omni_pilot.food_entries import is_approved
 ])
 def test_a_match_is_approved_while_the_mark_names_it(entry, approved):
     assert is_approved(entry) is approved
+
+
+MACROS = {"protein_g": 7, "fat_g": 1.5, "carbs_g": 0, "fiber_g": None}
+MATCH = {"original_name": "Feta", "usda_query": "Feta", "usda_name": "Cheese, feta", "usda_fdc_id": 5,
+         "per_100g": {"iron_mg": 2.5, "retinol_mcg": None}, "usda_macros": MACROS, "confidence": "good",
+         "macro_distance": 0.1, "reviewed_fdc_id": 5}
+
+DAMAGE = [
+    {"usda_name": 5}, {"per_100g": None}, {"per_100g": []}, {"per_100g": {"iron_mg": "x"}},
+    {"per_100g": {"iron_mg": True}}, {"per_100g": {"iron_mg": float("nan")}}, {"per_100g": {"iron_mg": 10**400}},
+    {"usda_macros": 5}, {"usda_macros": {**MACROS, "fat_g": "x"}},
+]
+ONLY_A_MATCH = [{"usda_fdc_id": "5"}, {"usda_fdc_id": True}, {"confidence": 5}, {"macro_distance": "x"}]
+ONLY_AN_INGREDIENT = [{"usda_macros": None}, {"usda_macros": {"protein_g": 7}}]
+
+
+@pytest.mark.parametrize("damage", DAMAGE + ONLY_A_MATCH, ids=str)
+def test_a_match_with_an_unusable_field_is_damaged(damage):
+    assert not is_usable_match({**MATCH, **damage})
+
+
+@pytest.mark.parametrize("change", [{}, {"usda_name": None}, {"per_100g": {}}, *ONLY_AN_INGREDIENT], ids=str)
+def test_a_match_may_lack_a_name_or_macros(change):
+    assert is_usable_match({**MATCH, **change})
+
+
+def test_an_old_match_with_nothing_but_nutrients_is_usable():
+    assert is_usable_match({"per_100g": {}})
+    assert not is_usable_match({})
+
+
+@pytest.mark.parametrize("damage", DAMAGE + ONLY_AN_INGREDIENT, ids=str)
+def test_an_ingredient_with_an_unusable_field_or_without_a_macro_is_damaged(damage):
+    assert not is_usable_ingredient({**MATCH, **damage})
+
+
+@pytest.mark.parametrize("change", [{}, {"usda_name": None}, *ONLY_A_MATCH], ids=str)
+def test_an_ingredient_needs_only_its_nutrients_and_macros(change):
+    assert is_usable_ingredient({**MATCH, **change})
+
+
+@pytest.mark.parametrize(("change", "kept"), [
+    ({}, True), ({"confidence": "weak", "match_version": 0}, True), ({"reviewed_fdc_id": 6}, False),
+    ({"per_100g": None}, False), ({"not_found": True}, False),
+])
+def test_a_match_is_kept_when_it_is_approved_and_not_damaged(change, kept):
+    assert is_kept({**MATCH, **change}) is kept
+    assert needs_no_lookup_text({**MATCH, **change}) is kept
+
+
+def test_a_kept_match_of_another_text_still_needs_that_text():
+    entry = {**MATCH, "usda_query": "cheese, feta"}
+    assert is_kept(entry) and not needs_no_lookup_text(entry)

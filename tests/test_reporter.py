@@ -323,7 +323,7 @@ class TestMissingFoodWarnings:
             in out
         )
         assert "⚠ Lookup failed (1% of food weight): Himbeeren — retried next run" in out
-        assert "⚠ Not translated (1% of food weight): Braune Linsen — Gemini failed, retried next run" in out
+        assert "⚠ Not translated (1% of food weight): Braune Linsen — no lookup text yet, retried next run" in out
         assert "Unresolved" not in out
 
     def test_terminal_omits_lines_with_no_foods(self, capsys, monkeypatch):
@@ -361,7 +361,7 @@ class TestMissingFoodWarnings:
             in html
         )
         assert "⚠ Lookup failed (1% of food weight): Himbeeren — retried next run" in html
-        assert "⚠ Not translated (1% of food weight): Braune Linsen — Gemini failed, retried next run" in html
+        assert "⚠ Not translated (1% of food weight): Braune Linsen — no lookup text yet, retried next run" in html
         assert "Unresolved" not in html
 
     def test_html_omits_lines_with_no_foods(self, tmp_path):

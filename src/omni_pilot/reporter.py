@@ -80,12 +80,12 @@ def _lookup_failed_line(coverage: dict) -> str | None:
 
 
 def _untranslated_line(coverage: dict) -> str | None:
-    """Name the foods Gemini gave no translation for this run, if any."""
+    """Name the foods that have no lookup text to search USDA with, if any."""
     foods = coverage["untranslated_foods"]
     if not foods:
         return None
     share = coverage["untranslated_weight_pct"]
-    return f"Not translated ({share:.0f}% of food weight): {', '.join(foods)} — Gemini failed, retried next run"
+    return f"Not translated ({share:.0f}% of food weight): {', '.join(foods)} — no lookup text yet, retried next run"
 
 
 def _low_confidence_line(coverage: dict) -> str | None:

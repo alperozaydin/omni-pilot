@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
@@ -20,11 +19,11 @@ import yaml
 
 from omni_pilot.custom_foods import CustomFoods, CustomFoodsError, parse_custom_foods
 from omni_pilot.food_db_merge import INGREDIENTS, MATCHES, TRANSLATIONS, UnmergeableDatabase, read_entries
+from omni_pilot.food_entries import MACROS, is_usable_ingredient, is_usable_match
 from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud.errors import FieldError
 from omni_pilot_cloud.health_index import insert
 
-_MACROS = ("protein_g", "fat_g", "carbs_g", "fiber_g")
 _NOT_VALID = "not valid"
 
 
@@ -136,7 +135,7 @@ def _catalog_row(name: str, files: FoodFiles, usable: Mapping[int, dict]) -> dic
     if text == "skip":
         return {"state": "skipped"}
     entry = files.matches.get(name, {})
-    if entry.get("usda_query") == (text or name):  # without a text, the app searches for the food's own name
+    if entry.get("usda_query") == (text or name):  # a match found by the food's own name needs no text
         if entry.get("not_found"):
             return {"state": "not_in_usda"}
         match = _match(entry)
@@ -151,39 +150,24 @@ def _match(entry: dict) -> dict[str, object] | None:
     A match from before the app stored macros counts, as in the app, without any. A single macro that is missing gets no
     value, because matcher.py reads all of them.
     """
-    found, macros = _usda_food(entry), entry.get("usda_macros")
-    fdc_id, confidence, distance = (entry.get(field) for field in ("usda_fdc_id", "confidence", "macro_distance"))
-    if (found is None or not (macros is None or _are_figures(macros)) or type(fdc_id) not in (int, type(None))
-            or not isinstance(confidence, str | None) or not _is_figure(distance)):
+    if not is_usable_match(entry):
         return None
-    if macros is not None:
-        found["macros_json"] = json.dumps({**dict.fromkeys(_MACROS), **macros})
-    return {**found, "usda_fdc_id": fdc_id, "confidence": confidence, "macro_distance": distance}
+    found = _usda_food(entry) | {field: entry.get(field) for field in ("usda_fdc_id", "confidence", "macro_distance")}
+    if entry.get("usda_macros") is not None:
+        found["macros_json"] = json.dumps({**dict.fromkeys(MACROS), **entry["usda_macros"]})
+    return found
 
 
 def _ingredient(entry: dict) -> dict[str, object] | None:
     """The columns of an ingredient. None when they aren't usable, or a macro is missing: a recipe needs all four."""
-    found, macros = _usda_food(entry), entry.get("usda_macros")
-    if found is None or not _are_figures(macros) or not macros.keys() >= set(_MACROS):
+    if not is_usable_ingredient(entry):
         return None
-    return {**found, "macros_json": json.dumps(macros)}
+    return {**_usda_food(entry), "macros_json": json.dumps(entry["usda_macros"])}
 
 
-def _usda_food(entry: dict) -> dict[str, object] | None:
-    """The name and nutrients of a match or an ingredient. None when they aren't usable."""
-    name, nutrients = entry.get("usda_name"), entry.get("per_100g")
-    if not (isinstance(name, str | None) and _are_figures(nutrients)):
-        return None
-    return {"usda_name": name, "per_100g_json": json.dumps(nutrients)}
-
-
-def _are_figures(value: object) -> bool:
-    return isinstance(value, dict) and all(map(_is_figure, value.values()))
-
-
-def _is_figure(value: object) -> bool:
-    """Whether it is a finite number, or None: USDA has no value."""
-    return value is None or type(value) in (int, float) and abs(value) <= sys.float_info.max
+def _usda_food(entry: dict) -> dict[str, object]:
+    """The name and nutrients of a match or an ingredient."""
+    return {"usda_name": entry.get("usda_name"), "per_100g_json": json.dumps(entry["per_100g"])}
 
 
 def _recipes(body: bytes) -> CustomFoods:

@@ -481,7 +481,7 @@ class TestTranslatingNewFoods:
     @pytest.mark.parametrize("settings", [WITH_KEY, {}])
     def test_a_match_approved_under_its_own_name_is_not_translated(self, settings):
         self.write_db(matches=[
-            {"original_name": "Feta", "usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5},
+            {"original_name": "Feta", "usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5, "per_100g": {}},
         ])
 
         mappings, untranslated = self.resolve(["Feta"], settings)
@@ -490,9 +490,10 @@ class TestTranslatingNewFoods:
         assert mappings == {}
 
     @pytest.mark.parametrize("match", [
-        {"usda_query": "Feta", "usda_fdc_id": 5},
-        {"usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 6},
-        {"usda_query": "cheese, feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5},
+        {"usda_query": "Feta", "usda_fdc_id": 5, "per_100g": {}},
+        {"usda_query": "Feta", "usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 6},
+        {"usda_query": "cheese, feta", "usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 5},
+        {"usda_query": "Feta", "usda_fdc_id": 5, "per_100g": {"iron_mg": "x"}, "reviewed_fdc_id": 5},  # damaged
     ])
     def test_any_other_match_without_a_lookup_text_is_translated(self, match):
         self.write_db(matches=[{"original_name": "Feta", **match}])
@@ -528,7 +529,8 @@ class TestTranslatingNewFoods:
     def test_a_run_with_nothing_new_leaves_both_files_as_they_are(self, mappings, settings):
         self.write_mappings(mappings)
         texts = load_food_mappings(self.mappings_path)
-        approved = {"original_name": "Feta", "usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5}
+        approved = {"original_name": "Feta", "usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5,
+                    "per_100g": {}}
         with open(self.db_path, "w") as f:
             json.dump({
                 "_default": {"1": approved},

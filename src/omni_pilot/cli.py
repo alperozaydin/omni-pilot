@@ -335,13 +335,11 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     # Placeholder weights (photo-logged meals) are left out of the per-100 g figures;
     # foods with nothing else are matched by their macro proportions.
     logged = logged_macros_for_matching(entries)
-    outdated = count_outdated_matches(
-        [f for f in translatable if f not in untranslated], mappings, db, weight_unknown=logged["weight_unknown"],
-    )
+    outdated = count_outdated_matches(translatable, mappings, db, weight_unknown=logged["weight_unknown"])
     if outdated:
-        print(f"  Re-matching {outdated} cached foods with updated USDA matching...")
+        print(f"  Looking up {outdated} cached foods again...")
     enrichment = enrich_all_foods(
-        food_names, mappings, logged["per_100g"], db, api_key, custom_foods=custom_foods, untranslated=untranslated,
+        food_names, mappings, logged["per_100g"], db, api_key, custom_foods=custom_foods,
         weight_unknown=logged["weight_unknown"],
     )
     resolved = len(enrichment["profiles"]) + len(enrichment["custom"])
@@ -357,7 +355,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
             failures.append(f"{len(enrichment['untranslated'])} foods not translated")
         print(
             f"Error: no food resolved and {' and '.join(failures)} — "
-            "the errors above say why. No report written."
+            "the messages above say why. No report written."
         )
         sys.exit(1)
 

@@ -302,24 +302,6 @@ class TestCLIAnalyze:
         assert "1 of 2 new foods translated." in out
         assert "make update-mapping" not in out
 
-    def test_analyze_passes_untranslated_foods_to_enrichment(self, mocker, tmp_path):
-        _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
-        mocker.patch(
-            "omni_pilot.cli.parse_food_log", return_value=[food_entry("Reis"), food_entry("Braune Linsen")],
-        )
-        mocker.patch(
-            "omni_pilot.cli.resolve_and_sync_mappings",
-            return_value=({"Reis": "rice, cooked"}, {"Braune Linsen"}),
-        )
-        mock_enrich = mocker.patch(
-            "omni_pilot.cli.enrich_all_foods",
-            return_value=enrichment({"Reis": {}}, untranslated={"Braune Linsen"}),
-        )
-
-        self._run(mocker, settings_path, ref_ranges_path)
-
-        assert mock_enrich.call_args.kwargs["untranslated"] == {"Braune Linsen"}
-
     def test_analyze_still_reports_when_no_food_resolved_but_no_lookup_failed(self, mocker, tmp_path):
         """Nothing in USDA is an answer, not a failure: the report names those foods."""
         _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Apfel": "apple"})
@@ -501,7 +483,7 @@ class TestCLIAnalyze:
 
         self._run(mocker, settings_path, ref_ranges_path)
 
-        assert "Re-matching 1 cached foods with updated USDA matching..." in capsys.readouterr().out
+        assert "Looking up 1 cached foods again..." in capsys.readouterr().out
 
     def test_analyze_is_silent_when_cache_is_current(self, mocker, tmp_path, capsys):
         _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
@@ -510,7 +492,7 @@ class TestCLIAnalyze:
 
         self._run(mocker, settings_path, ref_ranges_path)
 
-        assert "Re-matching" not in capsys.readouterr().out
+        assert "cached foods again" not in capsys.readouterr().out
 
     def test_analyze_keeps_custom_foods_out_of_translation(self, mocker, tmp_path, capsys):
         _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
@@ -587,7 +569,7 @@ class TestCLIAnalyze:
 
         self._run(mocker, settings_path, ref_ranges_path)
 
-        assert "Re-matching" not in capsys.readouterr().out
+        assert "cached foods again" not in capsys.readouterr().out
 
     def test_analyze_counts_custom_foods_as_resolved(self, mocker, tmp_path, capsys):
         _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
@@ -907,7 +889,7 @@ class TestCLIAnalyzeS3:
         self.mock_html = mocker.patch("omni_pilot.cli.generate_html_report", side_effect=self._write_html)
         self.enrichment = enrichment({"Apple": {}})
 
-    def _enrich(self, food_names, mappings, logged_macros, db, api_key, custom_foods, untranslated, weight_unknown):
+    def _enrich(self, food_names, mappings, logged_macros, db, api_key, custom_foods, weight_unknown):
         db.insert({"original_name": "Apple", "usda_query": "apple", "per_100g": {}})  # the run changes the database
         return self.enrichment
 
