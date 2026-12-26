@@ -96,6 +96,7 @@ Otherwise the old habit would print figures for other days than the file's, with
 | -- | -- |
 | Pushed to S3 | "The cloud looks it up now, which can take a few minutes. `make pull` then brings the new match." |
 | Pushed, with `skip` | "The cloud leaves it out now, which can take a few minutes." |
+| Pushed, but `custom_foods.yaml` is invalid | "This has no effect in the cloud until custom_foods.yaml is corrected." (added in the review: the cloud uses no food file while one is broken) |
 | S3 isn't configured | "Only the local files have changed." |
 
 A food in a recipe keeps today's note that the lookup text has no effect, without a line from this table.
@@ -144,10 +145,10 @@ A food in a recipe keeps today's note that the lookup text has no effect, withou
 **New or changed:**
 
 - `make analyze` with `FILE=` stops with the text and starts nothing. With `START=` and `END=` it passes both on.
-- The texts of `update-mapping` for the three cases, and for a food in a recipe.
+- The texts of `update-mapping` for the four cases, and for a food in a recipe.
 - The messages of `recipe_tool.py`.
 
-**All of these pass on the branch:** `make test`, `make test-cloud`, `make lint`. A search for `a-Shell`, `sync-iphone`, `requirements.txt`, `jinja`, `latest.html`, `analyze-cloud`, `prefer_ipv4` and `next analyze` finds nothing outside `docs/` and `uv.lock`, where `moto` still brings `jinja2` for the tests.
+**All of these pass on the branch:** `make test`, `make test-cloud`, `make lint`. A search for `a-Shell`, `sync-iphone`, `requirements.txt`, `jinja`, `latest.html`, `analyze-cloud`, `prefer_ipv4` and `next analyze` finds nothing outside `docs/`.
 
 **Tried by hand before the ticket is done:**
 
