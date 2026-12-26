@@ -167,7 +167,7 @@ class FullAnalysis(TypedDict):
 - `uncertain` is every food of `Doubts`, joined by name with `low_confidence_foods`, `estimated_weights` and `custom_recipes` of the same period's coverage. A food that isn't in these lists keeps `None` and `[]`.
 - A period without a counted day has `result is None`: empty lists and 0 for the shares. Its nutrients have `amount`, `share`, `usda_data`, `limit` and `above` `None`, and the status "no data".
 
-- [ ] **Step 1: Failing tests,** with `connect`, `export_file`, `food_files` as in `test_micronutrients.py`:
+- [x] **Step 1: Failing tests,** with `connect`, `export_file`, `food_files` as in `test_micronutrients.py`:
   - `test_all_nutrients_by_category`: 35 rows, `[row["category"] …]` grouped in the order of `NUTRIENT_CATEGORIES`, names in its order too.
   - `test_the_answer_survives_json`: `json.loads(json.dumps(found))` equals `found` with tuples as lists, for an index with a recipe, a weak match, a placeholder and a left-out day.
   - `test_every_doubt_has_its_detail`: a weak match (`usda_name`, `match_off == 0.4`), a placeholder with a fit and one without (`estimated_g is None`), a recipe that fits poorly, at 2% of the calories. Whole `Uncertain` dicts by `==`.
@@ -177,10 +177,10 @@ class FullAnalysis(TypedDict):
   - `test_above_a_limit`: the three kinds of limit, `sources` with percents that add up, at most 3. With too few named days `above is None`.
   - `test_named_days`: one period, `wanted is None`, `no_data_before` and `partly_logged` as in `Days`.
   - `test_no_figures_is_raised`: missing ranges → `NoFigures` with `reason == "no_targets"`.
-- [ ] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_full_analysis.py`, expect FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** again, expect PASS.
-- [ ] **Step 5: Commit** `feat: give the whole micronutrient analysis as data (BAR-193)`
+- [x] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_full_analysis.py`, expect FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** again, expect PASS.
+- [x] **Step 5: Commit** `feat: give the whole micronutrient analysis as data (BAR-193)`
 
 ---
 
