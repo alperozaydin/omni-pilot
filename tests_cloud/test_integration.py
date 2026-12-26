@@ -712,20 +712,25 @@ def test_a_shared_export_is_enough(store, lookups, services, usda_foods, ask_mic
     assert services.requests == [("gemini", ["Test Corn"]), ("search", "corn, raw"), ("search", "corn")]
 
 
+@pytest.mark.parametrize(("service", "status", "state"), [
+    ("usda", "timeout", "lookup_failed"), ("gemini", "timeout", "untranslated"), ("gemini", 500, "untranslated")])
 def test_calories_arrive_during_an_outage_and_the_retry_completes_the_figures(
-        store, lookups, services, usda_foods, ask_micronutrients):
+        store, lookups, services, usda_foods, ask_micronutrients, service, status, state):
+    """So do the sets of a Strength Session."""
     store_config(store)
-    services.usda = "timeout"
+    setattr(services, service, status)
     with pytest.raises(IngestError, match="lookups failed"):
-        share(store, eaten("Test Beans"), lookups=lookups)
+        share(store, eaten("Test Beans", sets=(strength_set("2026-01-05", "Test Row", 20, 10),)), lookups=lookups)
     assert calories(store) == {"2026-01-05": 2000}
-    assert catalog(store) == {"Test Beans": "lookup_failed"}
+    [one] = index_rows(store)["strength_sets"]
+    assert (one["exercise"], one["weight_kg"], one["reps"]) == ("Test Row", 20, 10)
+    assert catalog(store) == {"Test Beans": state}
 
     [export] = store.list_keys("exports/")
     event = event_of(store, export)
     with pytest.raises(IngestError, match="lookups failed"):
         run(event, store, lookups=lookups)
-    services.usda = 200
+    setattr(services, service, 200)
     assert run(event, store, lookups=lookups) == {"processed": 1}  # the export itself is "unchanged"
     assert catalog(store) == {"Test Beans": "usda"}
     assert shown(ask_micronutrients())[0] == "25 mg"
