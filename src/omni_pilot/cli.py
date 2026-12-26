@@ -117,18 +117,13 @@ PUSH_CONFLICT_HINT = "Run `make pull` (it replaces your local changes), redo the
 PUSH_AGAIN_HINT = "Your local changes are kept. Run `make push` again."
 
 
-def _push_or_exit(
-    client: S3Client, files: list[DataFile], state_file: str, conflict_hint: str = PUSH_CONFLICT_HINT
-) -> list[str]:
-    """Push the data files that changed; a failure ends the command with exit code 1.
-
-    `conflict_hint` is what a refused push (S3 changed meanwhile, and it can't be merged) tells the user to do.
-    """
+def _push_or_exit(client: S3Client, files: list[DataFile], state_file: str) -> list[str]:
+    """Push the data files that changed; a failure ends the command with exit code 1."""
     try:
         return push(client, files, state_file)
     except (S3Error, SyncError) as e:
         if isinstance(e, S3Error) and e.kind == "conflict":
-            print(f"Error: {e} {conflict_hint}")
+            print(f"Error: {e} {PUSH_CONFLICT_HINT}")
         elif isinstance(e, StillChangingError):
             print(f"Error: {e} {PUSH_AGAIN_HINT}")
         else:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import date
 from typing import Any, Literal, TypedDict
@@ -788,25 +788,6 @@ def get_food_match(
         macro_distance=pick["macro_distance"],
         usda_macros=usda_macros,
     )
-
-
-def count_outdated_matches(
-    food_names: list[str], mappings: dict[str, str], db: TinyDB, weight_unknown: Collection[str] = frozenset(),
-) -> int:
-    """Count cached foods whose query is current but which get_food_match will look up again.
-
-    `weight_unknown` holds the foods matched by proportions. A food without a
-    lookup text is never looked up, so it doesn't count.
-    """
-    outdated = 0
-    for food_name in food_names:
-        query = mappings.get(food_name)
-        if not query or query == "skip":
-            continue
-        entry = _cached_entry(food_name, db)
-        if entry is not None and entry.get("usda_query") == query:
-            outdated += not _is_reused(entry, _matched_by(food_name in weight_unknown))
-    return outdated
 
 
 def _usda_query(food_name: str, mappings: Mapping[str, str], db: TinyDB) -> str | None:

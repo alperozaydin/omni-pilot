@@ -77,7 +77,6 @@ class WeightEstimate(TypedDict):
 
     logged_g: float
     estimated_g: float | None  # None: nothing to fit against
-    macro_distance: float | None
 
 
 class Candidate(TypedDict):
@@ -219,15 +218,10 @@ def estimate_weights(entries: list[dict], matched_macros: dict[str, UsdaMacros])
         )
         macros = matched_macros.get(entry["food_name"])
         grams = fit_grams(logged, macros) if macros is not None else None
-        estimate = WeightEstimate(
-            logged_g=entry["total_weight_g"],
-            estimated_g=grams,
-            macro_distance=fitted_distance(logged, macros) if grams is not None else None,
-        )
         estimated.append({
             **entry,
             "total_weight_g": grams if grams is not None else entry["total_weight_g"],
-            "weight_estimate": estimate,
+            "weight_estimate": WeightEstimate(logged_g=entry["total_weight_g"], estimated_g=grams),
         })
     return estimated
 

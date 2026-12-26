@@ -197,9 +197,9 @@ def cached_food_names(db_path: str) -> set[str]:
 def set_mapping(food: str, query: str, db_path: str, mappings_path: str) -> None:
     """Store a food's lookup text in the database and the YAML, and drop its USDA cache entry.
 
-    The cache entry goes now rather than on the next analyze, because the daily
-    review reads the cache without analyzing and would keep reviewing the old
-    match. Its review and defer marks go with it: they judged that match.
+    The cache entry goes now, because the daily review would keep reviewing the
+    old match until the cloud has looked the food up. Its review and defer marks
+    go with it: they judged that match.
     """
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     with TinyDB(db_path) as db:
@@ -208,12 +208,6 @@ def set_mapping(food: str, query: str, db_path: str, mappings_path: str) -> None
     mappings = load_food_mappings(mappings_path)
     mappings[food] = query
     generate_food_mappings([], mappings, mappings_path)
-
-
-def gemini_key(settings: dict) -> str | None:
-    """The Gemini key in the settings; None when it is missing or still the example's placeholder."""
-    key = settings.get("gemini_api_key")
-    return key if key and key != "YOUR_GEMINI_API_KEY_HERE" else None
 
 
 def _translated_groups(
@@ -285,7 +279,7 @@ def resolve_and_sync_mappings(
         lost = {entry.get("original_name"): text for entry in entries if (text := text_of_kept_match(entry))}
         known_mappings.update({f: lost[f] for f in foods if f in lost and f not in known_mappings})
         new_foods = [f for f in foods if f not in known_mappings and f not in needs_none]
-        api_key = gemini_key(settings)
+        api_key = settings.get("gemini_api_key")
         if api_key:
             model = settings.get("gemini_model", "gemini-flash-latest")
             for texts in _translated_groups(new_foods, api_key, model, time_is_up, run):

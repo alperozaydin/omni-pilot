@@ -84,7 +84,6 @@ class TestAnalyze:
         result = analyze(entries, enrichment(enriched), ref_ranges)
 
         assert result["period"]["days"] == 2
-        assert result["period"]["left_out_day"] is None
         # 200g of eggs per day -> 149 * (200/100) = 298 mcg vitamin A per day
         # Average over 2 days = 298
         vit_a = result["nutrients"]["vitamin_a_mcg"]
@@ -103,8 +102,8 @@ class TestAnalyze:
         ref_ranges = self._make_ref_ranges()
         result = analyze(entries, enrichment(enriched, skipped={"Quick Add"}), ref_ranges)
 
-        assert result["coverage"]["mapped_entries"] == 1
-        assert result["coverage"]["skipped_entries"] == 1
+        assert result["coverage"]["skipped_foods"] == ["Quick Add"]
+        assert result["nutrients"]["vitamin_a_mcg"]["daily_avg"] == pytest.approx(298.0)
 
     def test_missing_and_failed_foods_are_reported_apart_from_skipped(self):
         entries = [
@@ -128,12 +127,8 @@ class TestAnalyze:
         coverage = result["coverage"]
         # "You told it to ignore this", "USDA has no such food" and "USDA could
         # not be asked" are different report lines.
-        assert coverage["mapped_entries"] == 1
-        assert coverage["skipped_entries"] == 1
         assert coverage["skipped_foods"] == ["Water"]
-        assert coverage["not_in_usda_entries"] == 1
         assert coverage["not_in_usda_foods"] == ["Braun Linsen"]
-        assert coverage["lookup_failed_entries"] == 2
         assert coverage["lookup_failed_foods"] == ["Lachs"]
         # On the one counted day, Lachs and Braun Linsen are unmeasured beside
         # Eggs (200 of 580 g); the 14th has no resolved food and is not counted.
@@ -381,9 +376,9 @@ class TestUpperLimitScope:
         custom = {"Leberknödel": {
             "recipe": "leberknoedel", "macro_distance": 0.1,
             "parts": [
-                {"share": 0.5, "fdc_id": 1, "usda_name": "Beef liver",
+                {"share": 0.5, "usda_name": "Beef liver",
                  "per_100g": {"vitamin_a_mcg": 5000.0, "retinol_mcg": 4968.0}},
-                {"share": 0.5, "fdc_id": 2, "usda_name": "Bread crumbs",
+                {"share": 0.5, "usda_name": "Bread crumbs",
                  "per_100g": {"vitamin_a_mcg": 0.0}},
             ],
         }}
@@ -436,8 +431,8 @@ class TestUpperLimitScope:
         custom = {"Salat Caprese": {
             "recipe": "caprese", "macro_distance": 0.1,
             "parts": [
-                {"share": 0.75, "fdc_id": 1, "usda_name": "Tomatoes", "per_100g": {"sodium_mg": 200.0}},
-                {"share": 0.25, "fdc_id": 2, "usda_name": "Mozzarella", "per_100g": {"sodium_mg": 2000.0}},
+                {"share": 0.75, "usda_name": "Tomatoes", "per_100g": {"sodium_mg": 200.0}},
+                {"share": 0.25, "usda_name": "Mozzarella", "per_100g": {"sodium_mg": 2000.0}},
             ],
         }}
         entries = [food_entry("Salat Caprese", 400.0), food_entry("Brot")]
@@ -604,7 +599,7 @@ class TestCoverageAccounting:
         vit_a = result["nutrients"]["vitamin_a_mcg"]
         # A logged glass of water must not read as "unmeasured vitamin A".
         assert vit_a["coverage_pct"] == 100.0
-        assert result["coverage"]["skipped_entries"] == 1
+        assert result["coverage"]["skipped_foods"] == ["Quick Add"]
 
     def test_coverage_none_when_no_resolved_entries(self):
         entries = [{"date": "2026-08-09", "food_name": "Quick Add", "total_weight_g": 100.0}]
@@ -714,12 +709,11 @@ class TestUnresolvedFoodCoverage:
             self.REF_RANGES,
         )
         coverage = result["coverage"]
-        assert coverage["untranslated_entries"] == 1
         assert coverage["untranslated_foods"] == ["Braune Linsen"]
         assert coverage["untranslated_weight_pct"] == 20.0
         assert coverage["not_in_usda_foods"] == ["Salmon"]
         assert coverage["not_in_usda_weight_pct"] == 20.0
-        assert coverage["lookup_failed_entries"] == 0
+        assert coverage["lookup_failed_foods"] == []
         # Eggs is 300 of the day's 500 g
         assert result["nutrients"]["choline_mg"]["coverage_pct"] == 60.0
 
@@ -893,8 +887,6 @@ class TestLowConfidenceCoverage:
             {"name": "Feta Salat", "usda_name": "Cheese, feta", "macro_distance": None, "grams": 500.0},
             {"name": "Caprese", "usda_name": "Fish, tuna salad", "macro_distance": 1.5, "grams": 200.0},
         ]
-        # 700 g of 1000 g analysed
-        assert coverage["low_confidence_weight_pct"] == 70.0
 
     def test_weak_foods_still_count_toward_nutrients(self):
         entries = [{"date": "2026-08-09", "food_name": "Caprese", "total_weight_g": 200.0}]
@@ -908,31 +900,10 @@ class TestLowConfidenceCoverage:
 
         assert result["nutrients"]["vitamin_a_mcg"]["daily_avg"] == pytest.approx(20.0)
 
-    def test_denominator_excludes_skipped_and_lookup_failed_weight(self):
-        entries = [
-            {"date": "2026-08-09", "food_name": "Caprese", "total_weight_g": 100.0},
-            {"date": "2026-08-09", "food_name": "Eggs", "total_weight_g": 100.0},
-            {"date": "2026-08-09", "food_name": "Water", "total_weight_g": 500.0},
-            {"date": "2026-08-09", "food_name": "Lachs", "total_weight_g": 300.0},
-        ]
-        low_confidence = {"Caprese": {"usda_name": "Fish, tuna salad", "macro_distance": 1.5}}
-
-        result = analyze(
-            entries,
-            enrichment(
-                {"Caprese": {"vitamin_a_mcg": 10.0}, "Eggs": {"vitamin_a_mcg": 10.0}},
-                skipped={"Water"}, lookup_failed={"Lachs"}, low_confidence=low_confidence,
-            ),
-            self.REF_RANGES,
-        )
-
-        assert result["coverage"]["low_confidence_weight_pct"] == 50.0
-
     def test_no_weak_foods_and_no_analysed_weight(self):
         entries = [{"date": "2026-08-09", "food_name": "Water", "total_weight_g": 500.0}]
         result = analyze(entries, enrichment(skipped={"Water"}), self.REF_RANGES)
         assert result["coverage"]["low_confidence_foods"] == []
-        assert result["coverage"]["low_confidence_weight_pct"] == 0.0
 
     def test_weak_food_with_only_zero_weight_entries_is_not_listed(self):
         # A weak food logged with 0 g (e.g. a "Quick Add" style zero entry)
@@ -955,9 +926,9 @@ def _caprese(macro_distance: float | None = 0.1) -> dict:
         "recipe": "caprese",
         "macro_distance": macro_distance,
         "parts": [
-            {"share": 0.75, "fdc_id": 170457, "usda_name": "Tomatoes",
+            {"share": 0.75, "usda_name": "Tomatoes",
              "per_100g": {"vitamin_k_mcg": 8.0, "omega3_epa_mg": 0.0, "omega3_dha_mg": 0.0}},
-            {"share": 0.25, "fdc_id": 170845, "usda_name": "Mozzarella",
+            {"share": 0.25, "usda_name": "Mozzarella",
              "per_100g": {"vitamin_k_mcg": None, "omega3_epa_mg": 0.01, "omega3_dha_mg": 0.02}},
         ],
     }
@@ -992,6 +963,7 @@ class TestCustomFoods:
         entries = [
             {"date": "2026-08-09", "food_name": "Salat Caprese", "total_weight_g": 200.0},
             {"date": "2026-08-09", "food_name": "Feta Salat", "total_weight_g": 200.0},
+            {"date": "2026-08-09", "food_name": "Salmon", "total_weight_g": 100.0},
         ]
         low_confidence = {"Feta Salat": {"usda_name": "Cheese, feta", "macro_distance": 3.9}}
 
@@ -1001,22 +973,22 @@ class TestCustomFoods:
                 {"Feta Salat": {"vitamin_k_mcg": 1.0}},
                 low_confidence=low_confidence,
                 custom={"Salat Caprese": _caprese()},
+                not_in_usda={"Salmon"},
             ),
             self.REF_RANGES,
         )
 
         coverage = result["coverage"]
-        assert coverage["mapped_entries"] == 2
-        assert coverage["not_in_usda_entries"] == 0
-        assert coverage["lookup_failed_entries"] == 0
-        # The custom food's weight is in the analysed-weight denominator
-        assert coverage["low_confidence_weight_pct"] == 50.0
+        assert coverage["not_in_usda_foods"] == ["Salmon"]
+        assert coverage["lookup_failed_foods"] == []
+        # The custom food's weight is part of the food weight: 100 of 500 g
+        assert coverage["not_in_usda_weight_pct"] == 20.0
 
     def test_custom_recipes_group_foods_by_recipe(self):
         green_salad = {
             "recipe": "green_salad",
             "macro_distance": None,
-            "parts": [{"share": 1.0, "fdc_id": 169249, "usda_name": "Lettuce", "per_100g": {"vitamin_k_mcg": 126.0}}],
+            "parts": [{"share": 1.0, "usda_name": "Lettuce", "per_100g": {"vitamin_k_mcg": 126.0}}],
         }
         entries = [
             {"date": "2026-08-09", "food_name": "Salat Caprese", "total_weight_g": 264.0},
@@ -1037,12 +1009,12 @@ class TestCustomFoods:
         recipes = result["coverage"]["custom_recipes"]
         assert [r["recipe"] for r in recipes] == ["green_salad", "caprese"]  # 620 g before 264 g
         assert recipes[0]["foods"] == [
-            {"name": "Misch Salat Rohkost", "grams": 500.0, "macro_distance": 0.12, "fitted": False},
-            {"name": "Salat Manhattan", "grams": 120.0, "macro_distance": None, "fitted": False},
+            {"name": "Misch Salat Rohkost", "grams": 500.0, "macro_distance": 0.12},
+            {"name": "Salat Manhattan", "grams": 120.0, "macro_distance": None},
         ]  # the 0 g food is left out
         assert recipes[1]["ingredients"] == [
-            {"fdc_id": 170457, "usda_name": "Tomatoes", "share_pct": 75.0},
-            {"fdc_id": 170845, "usda_name": "Mozzarella", "share_pct": 25.0},
+            {"usda_name": "Tomatoes", "share_pct": 75.0},
+            {"usda_name": "Mozzarella", "share_pct": 25.0},
         ]
 
     def test_no_custom_foods_gives_empty_list(self):
@@ -1097,8 +1069,8 @@ class TestLoggedFiber:
         custom = {"Salat": {
             "recipe": "salat", "macro_distance": 0.1,
             "parts": [
-                {"share": 0.75, "fdc_id": 1, "usda_name": "Tomatoes", "per_100g": {"fiber_g": 1.2}},
-                {"share": 0.25, "fdc_id": 2, "usda_name": "Mozzarella", "per_100g": {"fiber_g": None}},
+                {"share": 0.75, "usda_name": "Tomatoes", "per_100g": {"fiber_g": 1.2}},
+                {"share": 0.25, "usda_name": "Mozzarella", "per_100g": {"fiber_g": None}},
             ],
         }}
 
@@ -1140,22 +1112,13 @@ class TestLoggedFiber:
         assert result["coverage"]["logged_fiber_pct"] is None
 
 
-class TestLeftOutDay:
-    def test_left_out_day_is_kept_in_the_period(self):
-        left_out = {"date": "2026-08-09", "logged_kcal": 1196.0, "expenditure_kcal": 2570.0, "partial": True}
-        entries = [{"date": "2026-08-08", "time": "12:00", "food_name": "Eggs", "total_weight_g": 100.0}]
-        result = analyze(entries, enrichment({"Eggs": {}}), {"nutrients": {}}, left_out_day=left_out)
-        assert result["period"]["left_out_day"] == left_out
-
-
-def _estimated(food_name: str, logged_g: float, estimated_g: float | None, distance: float | None = None,
-               kcal: float = 930.0) -> dict:
+def _estimated(food_name: str, logged_g: float, estimated_g: float | None) -> dict:
     """A placeholder entry as matcher.estimate_weights leaves it."""
     return {
         "date": "2026-10-11", "food_name": food_name,
         "total_weight_g": estimated_g if estimated_g is not None else logged_g,
-        "calories_kcal": kcal, "weight_is_placeholder": True,
-        "weight_estimate": {"logged_g": logged_g, "estimated_g": estimated_g, "macro_distance": distance},
+        "calories_kcal": 930.0, "weight_is_placeholder": True,
+        "weight_estimate": {"logged_g": logged_g, "estimated_g": estimated_g},
     }
 
 
@@ -1166,14 +1129,14 @@ class TestEstimatedWeights:
     }
 
     def test_nutrients_scale_with_estimated_grams(self):
-        entries = [_estimated("King's", 100.0, 335.0, 0.04)]
+        entries = [_estimated("King's", 100.0, 335.0)]
         result = analyze(entries, enrichment({"King's": {"vitamin_a_mcg": 10.0}}), self.REF_RANGES)
         assert result["nutrients"]["vitamin_a_mcg"]["daily_avg"] == pytest.approx(33.5)
 
     def test_estimated_weights_listed_for_resolved_and_unresolved_foods(self):
         entries = [
-            _estimated("King's", 100.0, 335.0, 0.04),
-            _estimated("King's", 100.0, 335.0, 0.04),
+            _estimated("King's", 100.0, 335.0),
+            _estimated("King's", 100.0, 335.0),
             _estimated("Mystery Bowl", 100.0, None),
             {"date": "2026-10-11", "food_name": "Eggs", "total_weight_g": 120.0, "calories_kcal": 170.0},
         ]
@@ -1182,16 +1145,16 @@ class TestEstimatedWeights:
         )
         assert result["coverage"]["estimated_weights"] == [
             {"name": "King's", "estimates": [
-                {"logged_g": 100.0, "estimated_g": 335.0, "macro_distance": 0.04},
-                {"logged_g": 100.0, "estimated_g": 335.0, "macro_distance": 0.04},
+                {"logged_g": 100.0, "estimated_g": 335.0},
+                {"logged_g": 100.0, "estimated_g": 335.0},
             ]},
             {"name": "Mystery Bowl", "estimates": [
-                {"logged_g": 100.0, "estimated_g": None, "macro_distance": None},
+                {"logged_g": 100.0, "estimated_g": None},
             ]},
         ]
 
     def test_skipped_placeholder_is_not_listed(self):
-        entries = [_estimated("Quick Add", 100.0, None, kcal=1746.0)]
+        entries = [_estimated("Quick Add", 100.0, None)]
         result = analyze(entries, enrichment(skipped={"Quick Add"}), self.REF_RANGES)
         assert result["coverage"]["estimated_weights"] == []
 
@@ -1199,34 +1162,6 @@ class TestEstimatedWeights:
         entries = [{"date": "2026-10-11", "food_name": "Eggs", "total_weight_g": 120.0}]
         result = analyze(entries, enrichment({"Eggs": {}}), self.REF_RANGES)
         assert result["coverage"]["estimated_weights"] == []
-
-    def test_low_confidence_kcal_pct(self):
-        entries = [
-            _estimated("Chicken and Rice", 100.0, 456.0, 0.19, kcal=930.0),
-            {"date": "2026-10-11", "food_name": "Eggs", "total_weight_g": 500.0, "calories_kcal": 1070.0},
-            {"date": "2026-10-11", "food_name": "Water", "total_weight_g": 500.0, "calories_kcal": 0.0},
-        ]
-        low_confidence = {"Chicken and Rice": {"usda_name": "Chicken tenders", "macro_distance": 0.19}}
-        result = analyze(
-            entries,
-            enrichment({"Chicken and Rice": {}, "Eggs": {}}, skipped={"Water"}, low_confidence=low_confidence),
-            self.REF_RANGES,
-        )
-        assert result["coverage"]["low_confidence_kcal_pct"] == 46.5
-
-    def test_low_confidence_kcal_pct_without_calories(self):
-        entries = [{"date": "2026-10-11", "food_name": "Eggs", "total_weight_g": 100.0}]
-        result = analyze(entries, enrichment({"Eggs": {}}), self.REF_RANGES)
-        assert result["coverage"]["low_confidence_kcal_pct"] == 0.0
-
-    def test_custom_food_use_carries_fitted(self):
-        entries = [_estimated("Salat Caprese", 100.0, 400.0, 0.05)]
-        result = analyze(
-            entries, enrichment(custom={"Salat Caprese": {**_caprese(0.05), "weight_unknown": True}}),
-            self.REF_RANGES,
-        )
-        [recipe] = result["coverage"]["custom_recipes"]
-        assert recipe["foods"] == [{"name": "Salat Caprese", "grams": 400.0, "macro_distance": 0.05, "fitted": True}]
 
 
 class TestFoodAmounts:
@@ -1266,8 +1201,8 @@ class TestFoodAmounts:
 
     def test_a_custom_food_is_one_food(self):
         custom = {"Salat Caprese": {"recipe": "caprese", "macro_distance": 0.1, "parts": [
-            {"share": 0.75, "fdc_id": 1, "usda_name": "Tomatoes", "per_100g": {"vitamin_k_mcg": 8.0}},
-            {"share": 0.25, "fdc_id": 2, "usda_name": "Mozzarella", "per_100g": {"vitamin_k_mcg": 4.0}},
+            {"share": 0.75, "usda_name": "Tomatoes", "per_100g": {"vitamin_k_mcg": 8.0}},
+            {"share": 0.25, "usda_name": "Mozzarella", "per_100g": {"vitamin_k_mcg": 4.0}},
         ]}}
         amounts = self._amounts([food_entry("Salat Caprese", 400.0)], custom=custom)
         assert amounts["vitamin_k_mcg"] == [("Salat Caprese", pytest.approx(28.0))]

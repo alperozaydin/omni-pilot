@@ -21,7 +21,6 @@ from omni_pilot.enricher import (
     UsdaRun,
     _ask_usda,
     clean_query,
-    count_outdated_matches,
     enrich_all_foods,
     extract_micros_from_usda,
     fetch_missing_ingredients,
@@ -97,6 +96,11 @@ ABRIDGED_TOMATO = {
         {"number": "418", "name": "Vitamin B-12", "unitName": "UG"},
     ],
 }
+
+
+def looked_up_again(food: str, db: TinyDB, *, weight_unknown: bool = False) -> bool:
+    """Whether the next lookup of the food picks a new match, although its lookup text is the same."""
+    return not enricher._is_reused(enricher._cached_entry(food, db), enricher._matched_by(weight_unknown))
 
 
 class TestFetchUsdaFood:
@@ -466,7 +470,7 @@ class TestGetFoodMatch:
         assert match["usda_name"] == "Lentils, sprouted, raw"
         [entry] = db.all()
         assert "match_version" not in entry
-        assert count_outdated_matches(["Linsen"], {"Linsen": "lentils, sprouted, raw"}, db) == 1
+        assert looked_up_again("Linsen", db) is True
 
     def test_a_later_complete_pick_stamps_a_previously_incomplete_entry(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
@@ -483,7 +487,17 @@ class TestGetFoodMatch:
         assert match["usda_name"] == "Lentils, cooked, boiled, without salt"
         [entry] = db.all()
         assert entry["match_version"] == MATCH_VERSION
-        assert count_outdated_matches(["Linsen"], {"Linsen": "lentils, sprouted, raw"}, db) == 0
+        assert looked_up_again("Linsen", db) is False
+
+    def test_an_entry_stamped_newer_than_current_is_not_outdated(self, tmp_path):
+        # A device running newer matching code may stamp match_version ahead
+        # of this build's MATCH_VERSION; a lagging device must not re-pick it.
+        db = TinyDB(str(tmp_path / "test_db.json"))
+        db.insert({
+            "original_name": "Newer", "usda_query": "egg", "per_100g": {},
+            "match_version": MATCH_VERSION + 1,
+        })
+        assert looked_up_again("Newer", db) is False
 
 
 class TestNotFoundCache:
@@ -641,41 +655,17 @@ class TestNotFoundCache:
         mock_get.assert_not_called()
         assert db.all()[0]["not_found"] is True
 
-    def test_outdated_not_found_record_is_counted(self, tmp_path):
+    def test_outdated_not_found_record_is_looked_up_again(self, tmp_path):
         db = self._db(tmp_path, self._not_found(match_version=MATCH_VERSION - 1))
-        assert count_outdated_matches([self.FOOD], {self.FOOD: self.QUERY}, db) == 1
+        assert looked_up_again(self.FOOD, db) is True
 
-    def test_expired_not_found_record_is_counted(self, tmp_path):
+    def test_expired_not_found_record_is_looked_up_again(self, tmp_path):
         db = self._db(tmp_path, self._not_found(days_old=NOT_FOUND_TTL_DAYS))
-        assert count_outdated_matches([self.FOOD], {self.FOOD: self.QUERY}, db) == 1
+        assert looked_up_again(self.FOOD, db) is True
 
-    def test_fresh_not_found_record_is_not_counted(self, tmp_path):
+    def test_fresh_not_found_record_is_reused(self, tmp_path):
         db = self._db(tmp_path, self._not_found())
-        assert count_outdated_matches([self.FOOD], {self.FOOD: self.QUERY}, db) == 0
-
-
-class TestCountOutdatedMatches:
-    def test_counts_only_same_query_entries_from_older_versions(self, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        db.insert({"original_name": "Legacy", "usda_query": "egg", "per_100g": {}})
-        db.insert({"original_name": "Current", "usda_query": "milk", "per_100g": {}, "match_version": MATCH_VERSION})
-        db.insert({"original_name": "Remapped", "usda_query": "old query", "per_100g": {}})
-        mappings = {"Legacy": "egg", "Current": "milk", "Remapped": "new query", "Water": "skip"}
-
-        count = count_outdated_matches(["Legacy", "Current", "Remapped", "Water", "New"], mappings, db)
-
-        assert count == 1
-
-    def test_an_entry_stamped_newer_than_current_is_not_outdated(self, tmp_path):
-        # A device running newer matching code may stamp match_version ahead
-        # of this build's MATCH_VERSION; a lagging device must not re-pick it.
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        db.insert({
-            "original_name": "Newer", "usda_query": "egg", "per_100g": {},
-            "match_version": MATCH_VERSION + 1,
-        })
-        count = count_outdated_matches(["Newer"], {"Newer": "egg"}, db)
-        assert count == 0
+        assert looked_up_again(self.FOOD, db) is False
 
 
 class TestEnrichAllFoods:
@@ -747,7 +737,6 @@ class TestEnrichAllFoods:
 
         assert (result["untranslated"], result["profiles"], usda.sent) == ({"Test Beans"}, {}, [])
         assert db.all() == before
-        assert count_outdated_matches(["Test Beans"], {}, db) == 0
 
     def test_an_approved_match_of_its_own_name_needs_no_lookup_text(self, usda, db):
         db.insert({
@@ -759,7 +748,6 @@ class TestEnrichAllFoods:
 
         assert result["profiles"] == {"Test Beans": {"iron_mg": 2.0, "retinol_mcg": None}}
         assert (result["untranslated"], usda.sent) == (set(), [])
-        assert count_outdated_matches(["Test Beans"], {}, db) == 0
 
     def test_skip_wins_over_a_not_found_record(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
@@ -859,9 +847,9 @@ class TestEnrichCustomFoods:
         assert result["profiles"] == {}
         match = result["custom"]["Salat Caprese"]
         assert match["recipe"] == "caprese"
-        assert [(p["share"], p["fdc_id"], p["usda_name"]) for p in match["parts"]] == [
-            (0.75, 1, "Tomatoes, red, ripe, raw"),
-            (0.25, 2, "Cheese, mozzarella, whole milk"),
+        assert [(p["share"], p["usda_name"]) for p in match["parts"]] == [
+            (0.75, "Tomatoes, red, ripe, raw"),
+            (0.25, "Cheese, mozzarella, whole milk"),
         ]
         assert match["parts"][1]["per_100g"]["vitamin_a_mcg"] == 179.0
         mock_search.assert_not_called()
@@ -1052,12 +1040,11 @@ class TestPlaceholderMatching:
         [entry] = db.all()
         assert (entry["matched_by"], entry["reviewed_fdc_id"]) == ("proportions", 6)
 
-    def test_count_outdated_counts_mode_mismatch(self, tmp_path):
+    def test_a_match_made_the_other_way_is_looked_up_again(self, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
         db.insert(self._entry())
-        mappings = {"King's": KINGS_QUERY}
-        assert count_outdated_matches(["King's"], mappings, db) == 0
-        assert count_outdated_matches(["King's"], mappings, db, weight_unknown={"King's"}) == 1
+        assert looked_up_again("King's", db) is False
+        assert looked_up_again("King's", db, weight_unknown=True) is True
 
     def test_enrich_passes_totals_and_exposes_matched_macros(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
@@ -1519,14 +1506,14 @@ class TestUsdaRun:
         [entry] = db.all()
         assert (entry["usda_fdc_id"], entry["matched_by"], entry["left_over"]) == (501, "proportions", 1)
         assert "match_version" not in entry and run.failed == {"A"}
-        assert count_outdated_matches(["A"], texts, db, weight_unknown) == 1
+        assert looked_up_again("A", db, weight_unknown=True) is True
 
         usda.answers, usda.sent = {}, []
         enrich_all_foods(["A"], texts, {}, db, "key", weight_unknown=weight_unknown, run=run)
 
         assert (usda.sent, run.failed) == (["beans, raw", "bean"], set())
         assert db.all()[0]["match_version"] == MATCH_VERSION
-        assert count_outdated_matches(["A"], texts, db, weight_unknown) == 0
+        assert looked_up_again("A", db, weight_unknown=True) is False
 
     def test_retinol_that_could_not_be_filled_counts_as_failed(self, usda, db, run):
         db.insert(_old_match("A", per_100g={"iron_mg": 1.0}))
@@ -1650,17 +1637,17 @@ class TestApprovedMatches:
         assert match["usda_name"] == "Old match"
         assert match["confidence"] == old.get("confidence", "good")  # not "unverified"
         assert (usda.sent, db.all()) == ([], before)
-        assert count_outdated_matches(["A"], TEXTS, db) == 0
+        assert looked_up_again("A", db) is False
 
     def test_an_approved_match_stays_when_every_weight_becomes_a_placeholder(self, usda, db):
         db.insert(self._approved())
-        assert count_outdated_matches(["A"], TEXTS, db, weight_unknown={"A"}) == 0
+        assert looked_up_again("A", db, weight_unknown=True) is False
         assert get_food_match("A", "apple", None, db, "key", totals=KINGS)["usda_name"] == "Old match"
         assert usda.sent == []
 
     def test_a_mark_for_another_match_does_not_protect(self, usda, db):
         db.insert(_old_match("A", usda_fdc_id=2, reviewed_fdc_id=1, match_version=0))
-        assert count_outdated_matches(["A"], TEXTS, db) == 1
+        assert looked_up_again("A", db) is True
 
         assert get_food_match("A", "apple", None, db, "key")["usda_name"] == "Apple, raw"
         assert usda.sent == ["apple"]
@@ -1693,7 +1680,7 @@ class TestDamagedEntries:
     @pytest.mark.parametrize("damage", DAMAGE, ids=str)
     def test_a_damaged_match_is_looked_up_again(self, usda, db, damage):
         db.insert(_old_match("A", **damage, left_over=1, deferred_fdc_id=601))
-        assert count_outdated_matches(["A"], TEXTS, db) == 1
+        assert looked_up_again("A", db) is True
 
         result = enrich_all_foods(["A"], TEXTS, {}, db, "key")
 
@@ -1701,7 +1688,7 @@ class TestDamagedEntries:
         [entry] = db.all()
         assert (entry["usda_name"], entry["usda_fdc_id"], entry["deferred_fdc_id"]) == ("Apple, raw", 501, 601)
         assert "left_over" not in entry
-        assert is_usable_match(entry) and count_outdated_matches(["A"], TEXTS, db) == 0
+        assert is_usable_match(entry) and looked_up_again("A", db) is False
 
     @pytest.mark.parametrize("damage", DAMAGE, ids=str)
     def test_a_damaged_match_is_no_answer_when_the_lookup_fails(self, usda, db, damage):
@@ -1726,7 +1713,7 @@ class TestDamagedEntries:
 
     def test_an_approved_match_that_is_damaged_is_looked_up_again(self, usda, db):
         db.insert(_old_match("A", per_100g=None, reviewed_fdc_id=601))
-        assert count_outdated_matches(["A"], TEXTS, db) == 1
+        assert looked_up_again("A", db) is True
         assert get_food_match("A", "apple", None, db, "key")["usda_name"] == "Apple, raw"
         assert db.all()[0]["reviewed_fdc_id"] == 601  # a mark for another match by now
 
@@ -1734,13 +1721,13 @@ class TestDamagedEntries:
         db.insert(_old_match("A", usda_query="beans, raw", per_100g=None))
         usda.answers = {"bean": 500}
         get_food_match("A", "beans, raw", None, db, "key")
-        assert count_outdated_matches(["A"], {"A": "beans, raw"}, db) == 1
+        assert looked_up_again("A", db) is True
 
     @pytest.mark.parametrize("version", ["x", None, [1]])
     def test_a_match_version_that_is_no_number_is_an_old_one(self, usda, db, version):
         entry = _old_match("A", match_version=version)
         db.insert(entry)
-        assert count_outdated_matches(["A"], TEXTS, db) == 1
+        assert looked_up_again("A", db) is True
 
         usda.default = 500
         match = get_food_match("A", "apple", None, db, "key")
@@ -1786,7 +1773,7 @@ class TestDamagedEntries:
         result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11))
 
         [part] = result["custom"]["A"]["parts"]
-        assert (part["fdc_id"], part["usda_name"], usda.sent) == (11, "", [])
+        assert (part["usda_name"], usda.sent) == ("", [])
 
 
 class TestFetchMissingIngredients:

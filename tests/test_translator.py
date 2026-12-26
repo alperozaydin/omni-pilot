@@ -494,9 +494,7 @@ class TestTranslatingNewFoods:
 
         assert mappings == self.stored() == {"Quick Add": "skip"}
 
-    @pytest.mark.parametrize("settings", [
-        {}, {"gemini_api_key": None}, {"gemini_api_key": ""}, {"gemini_api_key": "YOUR_GEMINI_API_KEY_HERE"},
-    ])
+    @pytest.mark.parametrize("settings", [{}, {"gemini_api_key": None}, {"gemini_api_key": ""}])
     def test_without_a_key_every_new_food_is_untranslated(self, settings, capsys):
         self.write_mappings("mappings:\n  Test Tea: tea\n")
 
