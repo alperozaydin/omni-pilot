@@ -1,8 +1,8 @@
 # The switch to cloud micronutrients
 
-BAR-195, part of BAR-185 ("Launch order", "The comparison"). Written on 26 Dec 2026. The user chose the third export and the way to compare. The design isn't approved yet.
+BAR-195, part of BAR-185 ("Launch order", "The comparison"). Approach and design approved on 26 Dec 2026, and checked again the same day against the finished pull requests of BAR-194.
 
-It uses the command of BAR-193 (`2026-12-26-analyze-in-the-cloud-design.md`) and the removal prepared in BAR-194 (`2026-12-26-remove-the-old-analyze-design.md`, on its own branch until the switch day). Terms are the ones in `CONTEXT.md`. This repo is public, so foods, figures and the names of exports stay out of this document. They stay in the folder of the switch day, and BAR-195 gets counts only.
+It uses the command of BAR-193 (`2026-12-26-analyze-in-the-cloud-design.md`) and the removal prepared in BAR-194 (`2026-12-26-remove-the-old-analyze-design.md`, on its own branch until the switch day). Its pull requests are omni-pilot #56 and my-skills #12, both drafts. Terms are the ones in `CONTEXT.md`. This repo is public, so foods, figures and the names of exports stay out of this document. They stay in the folder of the switch day, and BAR-195 gets counts only.
 
 ## Why
 
@@ -108,13 +108,13 @@ As of 26 Dec 2026:
 | Supplements and targets are the same locally and in S3 | Done, checked again on the day |
 | The daily food review has worked since the go-live | To confirm |
 | The old `analyze` has worked since the go-live | Open, see below |
-| Both pull requests of BAR-194 are ready | Open |
+| Both pull requests of BAR-194 are ready | Done. Both merge cleanly with their `main` as of today |
 | The switch's own pull request is ready | Open |
 | The script is rehearsed | Open |
 | **Enough logged food** | Open: 7 fully logged days within the last 14 |
 
 - **Why enough food:** 29 of the 35 nutrients look back at most 14 days. With fewer days, the first overview on the iPhone would look broken, although it is right.
-- **The switch's pull request** changes `MICRONUTRIENTS_SWITCHED_ON` to `True`, the two tests that expect `False`, and their name where `CLAUDE.md` mentions it. All other texts are in BAR-194. It is a draft and says that it isn't merged before the switch day.
+- **The switch's pull request** changes `MICRONUTRIENTS_SWITCHED_ON` to `True` and the two tests that expect `False`, which are then called `test_the_switch_is_on`. It changes no text, also not in `CLAUDE.md`: #56 already describes the switch as on and no longer names these tests. It is a draft and says that it isn't merged before the switch day.
 
 **The day before,** in this order:
 
@@ -158,9 +158,10 @@ One sitting after the 9:00 review and before the next check at 8:00. Until the e
 **5. Remove the old way,** in the order of BAR-194 ("What the switch day gets from this")
 
 1. Save the output of `make analyze-cloud`: with `END=` yesterday, and for the days of one compared export. Repeat it first if a run looked up foods.
-2. Merge the switch, then the pull request in `my-skills`.
-3. Install both skills from `my-skills` on the branch of BAR-194, bring it up to `main`, run all tests, and merge it.
-4. Show `make infra-diff`, and deploy both functions after the user's go-ahead.
+2. Merge the switch, then my-skills #12. Drafts are marked as ready first.
+3. Install both skills from `my-skills` on the branch of #56, with the command and the checks in BAR-195. Bring the branch up to `main`, run all tests, and merge it.
+   - **This gives a conflict in `infra/app.py`,** because #56 changes the comment right above the switch. The comment comes from #56, the `True` from `main`. With the `False` of #56, the second deploy would turn everything off again. `test_the_switch_is_on` fails then.
+4. Show `make infra-diff`, and deploy both functions after the user's go-ahead. It may show only new code for the two functions. If it shows `MICRONUTRIENTS`, the conflict was solved wrongly.
 5. Run the two commands again, now as `make analyze`. The output has to be the same, line by line.
 
 **6. Finish**
@@ -169,7 +170,8 @@ One sitting after the 9:00 review and before the next check at 8:00. Until the e
 - The user deletes the Shortcut and stops sharing its link.
 - `make analyze`, `make pull`, `make push` and `recipe_tool.py check` work from `main`.
 - BAR-196 gets its due date: two weeks later, and never later than 30 days after the switch.
-- Everything in `~/omni-pilot-switch/` except `saved/` is deleted, also the settings file with the USDA key.
+- Everything in `~/omni-pilot-switch/` except `saved/` is deleted, also the saved outputs and the settings file with the USDA key.
+- BAR-194 is set to Done.
 
 **The next morning,** the check at 8:00 has finished and the review at 9:00 has worked with its new texts. Then BAR-195 is done.
 
@@ -179,8 +181,8 @@ One sitting after the 9:00 review and before the next check at 8:00. Until the e
 | -- | -- |
 | Before the deploy | Stop. Nothing has changed |
 | After the deploy, before the first merge | **Back to the old way,** see below |
-| The output differs after the second deploy | Deploy the commit before BAR-194's merge again. The switch stays on, because its figures were already compared |
-| The old way is needed after the merge, on the same day | Revert the merge of BAR-194 and the one of the switch, then go back to the old way |
+| The output differs after the second deploy | Deploy the commit before the merge of #56 again. The switch stays on, because its figures were already compared |
+| The old way is needed after the merge, on the same day | Revert the merge of #56 and the one of the switch, then go back to the old way. The revert also brings back the old skill texts and `config/reference_ranges.yaml`, which the merge deletes on the Mac |
 | Later | The switch can go off with one deploy at any time. The saved files aren't restored any more, because that would undo the reviews since then. Single foods are corrected with the custom-foods skill |
 
 **Back to the old way:**
