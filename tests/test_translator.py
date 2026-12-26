@@ -435,7 +435,7 @@ class TestTranslatingNewFoods:
 
         assert stored == [set(), set(foods[:25])]
 
-    @pytest.mark.parametrize("answer", [None, 7, ["beans"], "", "  ", "ERROR", " ERROR "])
+    @pytest.mark.parametrize("answer", [None, 7, ["beans"], "", "  ", "ERROR", " ERROR ", "beans \ud83e"])
     def test_an_answer_that_is_no_text_leaves_only_this_food_untranslated(self, answer):
         self.translate.side_effect = [["beans", answer, "tea"]]
 

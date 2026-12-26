@@ -243,6 +243,16 @@ def test_what_worked_is_saved_when_usda_stops(store, services):
     assert searches(services) == ["beans, raw", "bean", "corn, raw"]
 
 
+def test_a_text_with_half_a_character_costs_only_its_own_food(store, services):
+    """One from Gemini isn't taken. One that is already stored can't be sent to USDA."""
+    log(store, BEANS, CORN, OATS)
+    put_all(store, food_files({OATS: {"text": "oats \ud83e"}}))
+    services.texts[CORN] = "corn \ud83e"
+    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"translated": 1, "matched": 1}, None, None)
+    assert database(store).matches.keys() == {BEANS}
+    assert mappings(store) == {BEANS: "beans, raw", OATS: "oats \ud83e"}
+
+
 def test_without_a_usda_key(store, services):
     keys = Keys(None, "gemini-key")
     log(store, BEANS)
@@ -330,11 +340,27 @@ def test_a_conflict_on_the_mappings_after_the_database_was_saved(store, services
             set_text(store, tmp_path, CORN, "maize, raw")
 
     tried = before_put(store, monkeypatch, edit, times=2)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 2, "matched": 3, "kept": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 2, "matched": 3}, None, None)
     assert tried == [FOOD_DB_KEY, MAPPINGS_KEY] * 2
     assert searches(services) == ["beans, raw", "bean", "corn, raw", "corn", "maize, raw", "maize"]
     assert {name: match["usda_fdc_id"] for name, match in database(store).matches.items()} == {BEANS: 501, CORN: 504}
     assert mappings(store) == {BEANS: "beans, raw", CORN: "maize, raw"}
+
+
+def test_a_database_put_back_after_it_was_saved_is_looked_up_anew(store, services, monkeypatch):
+    """What was saved once is not written again as if it were still to be saved."""
+    log(store, BEANS)
+    before = food_files({CORN: {"text": "corn, raw", **MATCH}})
+
+    def put_back():
+        if tried == [FOOD_DB_KEY, MAPPINGS_KEY]:
+            services.texts[BEANS] = "maize, raw"
+            put_all(store, before)
+
+    tried = before_put(store, monkeypatch, put_back, times=2)
+    look_up_foods(store, KEYS, "model")
+    assert database(store).matches[BEANS]["usda_fdc_id"] == 504
+    assert mappings(store) == {BEANS: "maize, raw", CORN: "corn, raw"}
 
 
 def test_four_conflicts_in_a_row(store, services, monkeypatch):
@@ -423,3 +449,10 @@ def test_the_keys_are_read_from_ssm(ssm):
     assert lookups.keys() == KEYS
     ssm.put_parameter(Name=USDA_KEY_PARAMETER, Value=" ", Type="SecureString", Overwrite=True)
     assert lookups.keys() == Keys(None, "gemini-key")
+
+
+@pytest.mark.parametrize("key", ["usda\u2013key", "usda key", "usda\tkey", "ключ"])
+def test_a_key_that_cannot_be_sent_counts_as_missing(ssm, key):
+    ssm.put_parameter(Name=USDA_KEY_PARAMETER, Value=key, Type="SecureString")
+    ssm.put_parameter(Name=GEMINI_KEY_PARAMETER, Value="gemini-key", Type="SecureString")
+    assert Lookups(ssm, "model").keys() == Keys(None, "gemini-key")

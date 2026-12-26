@@ -17,7 +17,7 @@ from tenacity import (
 from tinydb import Query, TinyDB
 
 from omni_pilot.config import load_food_mappings
-from omni_pilot.food_entries import needs_no_lookup_text
+from omni_pilot.food_entries import is_storable_text, needs_no_lookup_text
 from omni_pilot.parser import generate_food_mappings
 
 logger = logging.getLogger(__name__)
@@ -202,7 +202,7 @@ def _translated_groups(foods: list[str], api_key: str, model: str) -> Iterator[d
         if not isinstance(answers, list) or len(answers) != len(group):
             logger.warning("Gemini's answer for %d foods is no list of as many translations.", len(group))
             continue
-        texts = {food: normalise_query(answer) for food, answer in zip(group, answers) if isinstance(answer, str)}
+        texts = {food: normalise_query(answer) for food, answer in zip(group, answers) if is_storable_text(answer)}
         yield {food: text for food, text in texts.items() if text and text != "ERROR"}
 
 

@@ -41,6 +41,17 @@ def is_usable_ingredient(entry: dict) -> bool:
     return _has_usable_nutrients(entry) and _are_figures(macros) and macros.keys() >= set(MACROS)
 
 
+def is_storable_text(value: object) -> bool:
+    """Whether it is a text without half characters: no request can send one, and SQLite refuses it."""
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _has_usable_nutrients(entry: dict) -> bool:
     return isinstance(entry.get("usda_name"), str | None) and _are_figures(entry.get("per_100g"))
 

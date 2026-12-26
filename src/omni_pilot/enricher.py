@@ -28,7 +28,14 @@ from omni_pilot.analysis_inputs import CustomFoodMatch as CustomFoodMatch
 from omni_pilot.analysis_inputs import RecipePart as RecipePart
 from omni_pilot.custom_foods import CustomFoods, Recipe, no_custom_foods
 from omni_pilot.food_db_merge import PERSON_MARKS
-from omni_pilot.food_entries import MACROS, is_kept, is_usable_ingredient, is_usable_match, needs_no_lookup_text
+from omni_pilot.food_entries import (
+    MACROS,
+    is_kept,
+    is_storable_text,
+    is_usable_ingredient,
+    is_usable_match,
+    needs_no_lookup_text,
+)
 from omni_pilot.matcher import Candidate, LoggedMacros, LoggedTotals, UsdaMacros
 
 logger = logging.getLogger(__name__)
@@ -193,17 +200,23 @@ def _ask_usda(
     `send` is `_SESSION.get` with `params` as the question, or `_SESSION.post` with `json`.
     A rate limit (429) is not tried again: USDA counts per hour. The key goes in a
     header, not the query string: requests includes the URL in its error messages,
-    which are logged.
+    which are logged. An encoding error holds the lookup text or the key too, so it
+    never leaves here.
     """
     run = run or UsdaRun()
     if run.stopped is not None:
         run.note("refused")
         raise requests.RequestException(f"not sent, the run has stopped ({run.stopped})")
+    resp = None
     try:
         resp = send(url, headers={"X-Api-Key": api_key}, timeout=USDA_TIMEOUT, **question)
     except requests.RequestException:
         run.note("unavailable")
         raise
+    except UnicodeError:  # raised again below, without it as the context
+        run.note("refused")
+    if resp is None:
+        raise requests.RequestException("not sent, the request has a character that can't be encoded")
     status = resp.status_code
     # Asked for foods by their IDs, a 404 says that USDA doesn't have them
     if status < 400 or (status == 404 and url != USDA_SEARCH_URL):
@@ -249,7 +262,7 @@ def _is_food(raw: Any, amount_field: str) -> bool:
     fdc_id, nutrients = raw.get("fdcId"), raw.get("foodNutrients", [])
     return (
         isinstance(fdc_id, int) and not isinstance(fdc_id, bool)
-        and all(isinstance(raw.get(field, ""), str) for field in ("description", "dataType"))
+        and all(is_storable_text(raw.get(field, "")) for field in ("description", "dataType"))
         and isinstance(nutrients, list)
         and all(isinstance(n, dict) and _is_amount(n.get(amount_field)) for n in nutrients)
     )

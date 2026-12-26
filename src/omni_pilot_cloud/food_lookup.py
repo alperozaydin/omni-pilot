@@ -8,6 +8,7 @@ No error here names a food, a recipe, a lookup text or a key.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping
@@ -63,10 +64,14 @@ class Lookups:
         self.gemini_model = gemini_model
 
     def keys(self) -> Keys:
-        """Read both keys from SSM, every time, so a new one works at once. A missing or empty one is None."""
+        """Read both keys from SSM, every time, so a new one works at once.
+
+        A key is None when it is missing, empty, or has a space or a character that no request could send.
+        """
         found = self._ssm.get_parameters(Names=[USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER], WithDecryption=True)
         values = {parameter["Name"]: parameter["Value"].strip() for parameter in found["Parameters"]}
-        return Keys(values.get(USDA_KEY_PARAMETER) or None, values.get(GEMINI_KEY_PARAMETER) or None)
+        usable = {name: key for name, key in values.items() if re.fullmatch("[!-~]+", key)}
+        return Keys(usable.get(USDA_KEY_PARAMETER), usable.get(GEMINI_KEY_PARAMETER))
 
 
 class LookedUp(NamedTuple):
@@ -92,7 +97,7 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
     usda = UsdaRun(stopped=None if keys.usda else "no_key")  # for all attempts: once stopped, it stays stopped
     counts: Counter[str] = Counter()
     kept: set[str | int] = set()
-    base = mine = None  # the database as the last attempt read it, and as it left it
+    base = mine = None  # the database as it was in S3 last, and with what was found since
 
     def answer(untranslated: int = 0, broken: str | None = None) -> LookedUp:
         happened = {**counts, "gone": len(usda.gone), "kept": len(kept)}
@@ -124,6 +129,7 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
             if saved != theirs:
                 _put(store, FOOD_DB_KEY, saved, found)
                 counts.update(_changes(files, saved))
+                base = mine = saved  # or it would be written again after a person takes it back
             if new_mappings != mappings:
                 _put(store, MAPPINGS_KEY, new_mappings, found)
         except WriteConflict:

@@ -19,6 +19,7 @@ from omni_pilot.enricher import (
     USDA_SEARCH_URL,
     USDA_TIMEOUT,
     UsdaRun,
+    _ask_usda,
     backfill_retinol,
     clean_query,
     count_outdated_matches,
@@ -1588,6 +1589,19 @@ class TestUsdaRun:
         assert (run.stopped, run.failed) == (None, {"A", "B", "C"})
         assert set(result["profiles"]) == {"D", "E"}
 
+    def test_a_request_that_cannot_be_encoded_fails_only_its_own_food(self, usda, db, run):
+        usda.answers = dict.fromkeys(["apple", "bread", "cheese"], UnicodeEncodeError("latin-1", "SECRET", 0, 1, "no"))
+        result = enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, run.failed) == (None, {"A", "B", "C"})
+        assert set(result["profiles"]) == {"D", "E"}
+
+    def test_the_error_of_a_request_that_cannot_be_encoded_holds_nothing_of_it(self, usda, run):
+        usda.default = UnicodeEncodeError("latin-1", "SECRET", 0, 1, "no")
+        with pytest.raises(requests.RequestException) as error:
+            _ask_usda(usda.get, USDA_SEARCH_URL, "key", run, params={"query": "SECRET"})
+        assert "SECRET" not in str(error.value)
+        assert (error.value.__cause__, error.value.__context__) == (None, None)
+
     def test_a_refused_lookup_text_does_not_change_the_count(self, usda, db, run):
         usda.answers = {"apple": 500, "bread": 500, "cheese": 400, "dates": 500}
         enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
@@ -1640,6 +1654,7 @@ class TestUsdaRun:
         # One unusable hit is enough
         *({"foods": [_usda_hit(501, "Apple, raw"), {**_usda_hit(502, "Apple, dried"), **wrong}]} for wrong in (
             {"fdcId": None}, {"fdcId": [502]}, {"fdcId": True}, {"description": None}, {"dataType": 5},
+            {"description": "Apple \ud83e"},
             *({"foodNutrients": [{"nutrientNumber": "303", "value": value}]} for value in UNUSABLE_AMOUNTS),
         )),
         pytest.param('{"foods": [{"fdcId": ' + "9" * 5000 + "}]}", id="a number too long to read"),

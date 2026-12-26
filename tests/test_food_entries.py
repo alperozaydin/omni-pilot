@@ -1,7 +1,14 @@
 """tests/test_food_entries.py"""
 import pytest
 
-from omni_pilot.food_entries import is_approved, is_kept, is_usable_ingredient, is_usable_match, needs_no_lookup_text
+from omni_pilot.food_entries import (
+    is_approved,
+    is_kept,
+    is_storable_text,
+    is_usable_ingredient,
+    is_usable_match,
+    needs_no_lookup_text,
+)
 
 
 @pytest.mark.parametrize(("entry", "approved"), [
@@ -14,6 +21,13 @@ from omni_pilot.food_entries import is_approved, is_kept, is_usable_ingredient, 
 ])
 def test_a_match_is_approved_while_the_mark_names_it(entry, approved):
     assert is_approved(entry) is approved
+
+
+@pytest.mark.parametrize(("value", "storable"), [
+    ("Müsli 🥣", True), ("", True), ("half a character \ud83e", False), (None, False), (7, False),
+])
+def test_a_text_with_half_a_character_cannot_be_stored(value, storable):
+    assert is_storable_text(value) is storable
 
 
 MACROS = {"protein_g": 7, "fat_g": 1.5, "carbs_g": 0, "fiber_g": None}
