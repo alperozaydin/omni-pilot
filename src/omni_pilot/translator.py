@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections import deque
 from collections.abc import Iterator
 
 import requests
@@ -33,8 +34,7 @@ logger = logging.getLogger(__name__)
 GEMINI_TIMEOUT = (5, 30)
 GEMINI_ATTEMPTS = 3
 
-# Foods per request: a bad answer costs only its own group, and a long one could
-# run into the read timeout.
+# Foods per request: a long answer could run into the read timeout.
 GEMINI_GROUP = 25
 
 # gemini-flash-latest thinks for 30-60s at its default level before sending a
@@ -187,23 +187,32 @@ def _translated_groups(foods: list[str], api_key: str, model: str) -> Iterator[d
     """Ask Gemini for the foods' lookup texts, GEMINI_GROUP at a time, and yield each group's usable ones.
 
     A request that failed ends it, because the next one would most likely fail
-    too, after waiting as long. An answer that can't be read costs only its group.
+    too, after waiting as long. A group whose answer can't be used is asked for
+    again in halves, after all others: a single bad name must not keep the other
+    foods from being translated, now and in every run after this one.
     """
-    for start in range(0, len(foods), GEMINI_GROUP):
-        group = foods[start:start + GEMINI_GROUP]
+    groups = deque(foods[start:start + GEMINI_GROUP] for start in range(0, len(foods), GEMINI_GROUP))
+    while groups:
+        group = groups.popleft()
         try:
             answers = translate_new_foods(group, api_key, model=model)
-        except requests.RequestException as e:  # first, because its JSONDecodeError is a ValueError too
-            # Only this one quotes the key; the others name the URL or the status
-            reason = type(e).__name__ if isinstance(e, requests.exceptions.InvalidHeader) else e
-            logger.warning("Gemini request failed: %s. No more foods are translated in this run.", reason)
+        # First, because requests' JSONDecodeError and a key that can't be encoded are ValueErrors too
+        except (requests.RequestException, UnicodeError) as e:
+            # Only these two quote the key; the others name the URL or the status
+            quotes_key = isinstance(e, (requests.exceptions.InvalidHeader, UnicodeError))
+            logger.warning("Gemini request failed: %s. No more foods are translated in this run.",
+                           type(e).__name__ if quotes_key else e)
             return
         except (ValueError, KeyError, IndexError, TypeError) as e:
-            # Without its text: a key that can't be encoded ends up here too, and is in it
-            logger.warning("No usable answer from Gemini for %d foods: %s", len(group), type(e).__name__)
-            continue
-        if not isinstance(answers, list) or len(answers) != len(group):
-            logger.warning("Gemini's answer for %d foods is no list of as many translations.", len(group))
+            problem = type(e).__name__
+        else:
+            usable = isinstance(answers, list) and len(answers) == len(group)
+            problem = None if usable else "no list of as many translations"
+        if problem:
+            logger.warning("No usable answer from Gemini for %d foods: %s", len(group), problem)
+            if len(group) > 1:
+                half = (len(group) + 1) // 2
+                groups += group[:half], group[half:]
             continue
         texts = {food: normalise_query(answer) for food, answer in zip(group, answers) if is_storable_text(answer)}
         yield {food: text for food, text in texts.items() if text and text != "ERROR"}

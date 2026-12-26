@@ -207,7 +207,7 @@ def test_resolve_and_sync_mappings_reports_foods_gemini_left_untranslated(mocker
 def test_resolve_and_sync_mappings_wrong_answer_count_leaves_all_untranslated(mocker, tmp_path):
     db_path = str(tmp_path / "food_db.json")
     mappings_path = str(tmp_path / "food_mappings.yaml")
-    mocker.patch("omni_pilot.translator.translate_new_foods", return_value=["lentils, raw"])
+    mocker.patch("omni_pilot.translator.translate_new_foods", return_value=["lentils, raw"] * 3)
 
     mappings, untranslated = resolve_and_sync_mappings(
         ["Braune Linsen", "Tee"], db_path, mappings_path, {"gemini_api_key": "valid_key"},
@@ -388,29 +388,52 @@ class TestTranslatingNewFoods:
         assert untranslated == set()
         assert mappings == self.stored() == {food: f"{food}, raw" for food in foods}
 
-    def test_a_bad_answer_costs_only_its_own_group(self):
-        foods = [f"Food {n:02}" for n in range(60)]
-        self.translate.side_effect = [["beans"] * 25, ["beans"] * 24, ["beans"] * 10]
-
-        _, untranslated = self.resolve(foods)
-
-        assert untranslated == set(foods[25:50])
-        assert self.stored().keys() == set(foods[:25] + foods[50:])
-
-    @pytest.mark.parametrize("error", [
+    @pytest.mark.parametrize("bad", [
+        ["beans"], None, {"a": "b"}, "beans",
         json.JSONDecodeError("no JSON", "", 0), ValueError(), KeyError("candidates"), IndexError(), TypeError(),
     ])
-    def test_an_answer_that_cannot_be_read_costs_only_its_own_group(self, error):
+    def test_a_bad_answer_costs_only_the_food_behind_it(self, bad):
+        """The rest of its group is asked for again in halves, after all other groups."""
         foods = [f"Food {n:02}" for n in range(60)]
-        self.translate.side_effect = [["beans"] * 25, error, ["beans"] * 10]
+
+        def translate(group, *args, **kwargs):
+            if "Food 30" not in group:
+                return ["beans"] * len(group)
+            if isinstance(bad, Exception):
+                raise bad
+            return [] if len(group) == 1 and isinstance(bad, list) else bad
+
+        self.translate.side_effect = translate
+        _, untranslated = self.resolve(foods)
+
+        assert untranslated == {"Food 30"}
+        assert self.stored().keys() == set(foods) - untranslated
+        asked = [call.args[0] for call in self.translate.call_args_list]
+        assert asked[:5] == [foods[:25], foods[25:50], foods[50:], foods[25:38], foods[38:50]]
+        assert [len(group) for group in asked[5:]] == [7, 6, 4, 3, 2, 1, 1, 1]
+
+    def test_when_every_answer_is_bad_each_food_is_asked_for_alone_once(self):
+        self.translate.side_effect = lambda *args, **kwargs: []
+        foods = ["A", "B", "C", "D", "E"]
 
         _, untranslated = self.resolve(foods)
 
-        assert untranslated == set(foods[25:50])
+        assert untranslated == set(foods)
+        alone = [call.args[0] for call in self.translate.call_args_list if len(call.args[0]) == 1]
+        assert sorted(alone) == [["A"], ["B"], ["C"], ["D"], ["E"]]
+        assert self.translate.call_count == 9
+
+    def test_a_request_that_fails_after_a_bad_answer_ends_the_translating(self):
+        self.translate.side_effect = [["beans"], ["beans"], requests.Timeout()]
+
+        _, untranslated = self.resolve(["A", "B", "C"])
+
+        assert self.translate.call_count == 3 and untranslated == {"A", "B", "C"}
 
     @pytest.mark.parametrize("error", [
         requests.ConnectionError(), requests.Timeout(), requests.HTTPError("403"),
         requests.JSONDecodeError("no JSON", "", 0),  # a ValueError too
+        UnicodeEncodeError("latin-1", "key", 0, 1, "no"),  # the key can't be sent, in no other request either
     ])
     def test_a_failed_request_ends_the_translating_and_keeps_what_worked(self, error):
         foods = [f"Food {n:02}" for n in range(60)]
@@ -447,7 +470,7 @@ class TestTranslatingNewFoods:
     @pytest.mark.parametrize("answer", [None, {"a": "b"}, "beans"])
     def test_an_answer_that_is_no_list_leaves_the_group_untranslated(self, answer):
         foods = ["A", "B", "C", "D", "E"][:len(answer or "A")]  # as many as the answer has items, or its length tells
-        self.translate.side_effect = [answer]
+        self.translate.side_effect = lambda *args, **kwargs: answer
 
         _, untranslated = self.resolve(foods)
 

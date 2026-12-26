@@ -255,6 +255,21 @@ def test_a_text_with_half_a_character_costs_only_its_own_food(store, services):
     assert mappings(store) == {BEANS: "beans, raw", OATS: "oats \ud83e"}
 
 
+def test_a_name_that_gemini_cannot_answer_costs_only_its_own_food(store, services, monkeypatch):
+    """Its next run asks for it alone. A conflict in the first run doesn't make it ask again."""
+    log(store, BEANS, CORN, OATS)
+    services.answered_twice = {CORN}
+    before_put(store, monkeypatch, lambda: put_all(store, food_files({})))
+    assert look_up_foods(store, KEYS, "model") == LookedUp(1, {"translated": 2, "matched": 2}, None, None, saved=True)
+    gemini = [("gemini", foods) for foods in ([BEANS, CORN, OATS], [BEANS, CORN], [OATS], [BEANS], [CORN])]
+    assert [request for request in services.requests if request[0] == "gemini"] == gemini
+    assert mappings(store) == {BEANS: "beans, raw", OATS: "oats, dry"}
+
+    services.requests.clear()
+    assert look_up_foods(store, KEYS, "model") == LookedUp(1, {}, None, None)
+    assert services.requests == [("gemini", [CORN])]
+
+
 def test_without_a_usda_key(store, services):
     keys = Keys(None, "gemini-key")
     log(store, BEANS)

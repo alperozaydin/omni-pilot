@@ -28,6 +28,7 @@ class FoodServices:
     def __init__(self, send_to_aws: Callable[..., requests.Response]):
         self._send_to_aws = send_to_aws
         self.texts: dict[str, str] = {}  # food -> Gemini's answer; "ERROR" for any other food
+        self.answered_twice: set[str] = set()  # foods that Gemini gives two answers for
         self.foods: dict[int, dict] = {}  # USDA ID -> what `usda_food` returns
         # For every request: another status, "timeout", "unreachable", or "no json" for a page that repeats the question
         self.usda: int | str = 200
@@ -77,8 +78,8 @@ class FoodServices:
         return response
 
     def _translations(self, foods: list[str]) -> dict:
-        texts = json.dumps([self.texts.get(food, "ERROR") for food in foods])
-        return {"candidates": [{"content": {"parts": [{"text": texts}]}}]}
+        answers = [self.texts.get(food, "ERROR") for food in foods for _ in range(1 + (food in self.answered_twice))]
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps(answers)}]}}]}
 
     def _hits(self, text: str) -> dict:
         first_word = re.match(r"\w*", text)[0].lower()
