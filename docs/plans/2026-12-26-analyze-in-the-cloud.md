@@ -321,7 +321,7 @@ A refusal prints its text instead of all this. After either come the failed look
 - `KeyboardInterrupt` anywhere in the call or the waiting: `Stopped waiting. If the function has started, it goes on, and what it finds is saved.`, exit code 1.
 - `Makefile`: target `analyze-cloud` with `$(if $(value START),--start=$(call shell_quote,START))` and the same for `END`, in `.PHONY` and in the help: `make analyze-cloud       - Print all nutrients over the archived history (START= and END= for certain days; switched off for now)`.
 
-- [ ] **Step 1: Failing tests.** `FakeLambda` also takes a list of answers, and time is faked by patching `commands.time` (`sleep` moves `monotonic`):
+- [x] **Step 1: Failing tests.** `FakeLambda` also takes a list of answers, and time is faked by patching `commands.time` (`sleep` moves `monotonic`):
   - `test_analyze`: the payload is `{"command": "analyze", "first": None, "last": "2026-01-05"}`, the table is printed, 0; a refusal, 1.
   - `test_the_dates`, parametrized: both, only start, only end, an end in the future (today), empty and blank texts.
   - `test_wrong_dates_call_nothing`: `5.1.2026`, a start in the future, a start after the end; no `start_date` or `end_date` in the output; 1.
@@ -331,10 +331,10 @@ A refusal prints its text instead of all this. After either come the failed look
   - `test_the_other_commands_do_not_wait`: `rebuild_index` and `ingest_check` on a busy function → one call.
   - `test_ctrl_c`: `KeyboardInterrupt` from `invoke` and from `sleep`.
   - `test_main_analyzes`: `--start=2026-01-01` reaches `analyze`.
-- [ ] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_commands.py`, expect the new tests to FAIL.
-- [ ] **Step 3: Implement.** Check the Makefile with `make -n analyze-cloud START=2026-01-01`, `make -n analyze-cloud START=` and `make -n analyze-cloud`.
-- [ ] **Step 4: Run** the cloud tests, expect PASS.
-- [ ] **Step 5: Commit** `feat: add make analyze-cloud (BAR-193)`
+- [x] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_commands.py`, expect the new tests to FAIL.
+- [x] **Step 3: Implement.** Check the Makefile with `make -n analyze-cloud START=2026-01-01`, `make -n analyze-cloud START=` and `make -n analyze-cloud`.
+- [x] **Step 4: Run** the cloud tests, expect PASS.
+- [x] **Step 5: Commit** `feat: add make analyze-cloud (BAR-193)`
 
 ---
 
