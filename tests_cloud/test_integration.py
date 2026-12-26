@@ -581,6 +581,12 @@ def test_from_the_food_files_to_the_answer(store, ask_micronutrients):
     answer = ask_micronutrients()
     assert shown(answer) == ["75 mg", "110 mg", "68%", "below target"]
     assert not_counted(answer) is None
+    day = {"start_date": "2026-01-05", "end_date": "2026-01-05"}
+    answer = ask_micronutrients(nutrients=["vitamin c"], **day)
+    assert answer.startswith("1 nutrient from food and supplements, per day, on Mon 5 Jan 2026.\n")
+    assert shown(answer) == ["75 mg", "110 mg", "68%", "too few days"]
+    assert "Vitamin C: most from Test Salad 67%, Test Porridge 33%." in answer.splitlines()
+    assert shown(ask_micronutrients(**day)) == shown(answer)
 
     arrive_foods(store, {**OATS, "Test Porridge": {"text": "oat bran", **vitamin_c(18)}}, SALAD)
     assert shown(ask_micronutrients()) == ["95 mg", "110 mg", "86%", "below target"]

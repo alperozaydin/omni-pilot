@@ -595,6 +595,14 @@ def test_each_period_has_its_own_doubts(tmp_path):
     assert long.doubts == Doubts(30, (DoubtfulFood("Test Feta", 300, ("weak match",)),))
 
 
+def test_a_small_share_is_given_too(tmp_path):
+    """The tool leaves it out below 10%, `make analyze` won't."""
+    files = food_files({"Test Bread": BREAD, "Test Feta": WEAK})
+    foods = [*bread(0, kcal=980), food(TODAY.isoformat(), "Test Feta", 20)]
+    period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]
+    assert period.doubts == Doubts(2, (DoubtfulFood("Test Feta", 20, ("weak match",)),))
+
+
 def test_entries_without_calories(tmp_path):
     export = export_file(foods=[food(TODAY.isoformat(), "Test Feta", None)])
     period = analyze_periods(connect(tmp_path, export, food=food_files({"Test Feta": WEAK})), TODAY).periods[0]

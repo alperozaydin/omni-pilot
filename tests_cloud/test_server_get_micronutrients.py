@@ -7,6 +7,7 @@ from datetime import date, timedelta
 
 import pytest
 
+from omni_pilot.enricher import USDA_NUTRIENT_MAP
 from omni_pilot_cloud import RANGES_KEY, RECIPES_KEY, SUPPLEMENTS_KEY
 from omni_pilot_cloud.config_files import refuse_config, replace_config
 from omni_pilot_cloud.micronutrients import analyze_periods
@@ -61,14 +62,16 @@ def of_bread(tmp_path, nutrients: dict[str, float], supplements: dict | None = N
 
 def rows(answer: str) -> dict[str, list[str]]:
     """The cells after the name, by nutrient, in the order of the answer."""
-    lines = answer.split("\n\n")[0].splitlines()[3:]
-    cells = [[cell.strip() for cell in line.split("|")] for line in lines]
+    lines = answer.split("\n\n")[0].splitlines()
+    [header] = [number for number, line in enumerate(lines) if line.startswith("Nutrient ")]  # the title has 1 or 2
+    cells = [[cell.strip() for cell in line.split("|")] for line in lines[header + 1:]]
     return {name: rest for name, *rest in cells}
 
 
-def readable_error(connection: sqlite3.Connection, nutrients: list[str] | None = None) -> ReadableError:
+def readable_error(connection: sqlite3.Connection, nutrients: list[str] | None = None, start: str | None = None,
+                   end: str | None = None) -> ReadableError:
     with pytest.raises(ReadableError) as raised:
-        get_micronutrients(connection, TODAY, nutrients)
+        get_micronutrients(connection, TODAY, nutrients, start, end)
     return raised.value
 
 
@@ -462,12 +465,22 @@ def test_a_custom_food_is_one_food(tmp_path):
         connection, TODAY, ["Iron"]).splitlines()
 
 
-@pytest.mark.parametrize("supplements", [{}, {"vitamin_d_mcg": 5}])
-@pytest.mark.parametrize("nutrients", [{}, {"vitamin_d_mcg": 0}])
-def test_a_nutrient_that_no_food_has(tmp_path, nutrients, supplements):
+@pytest.mark.parametrize("supplements", [{}, {"vitamin_d_mcg": 5}, {"vitamin_d_mcg": 20}])
+@pytest.mark.parametrize(("nutrients", "line"), [
+    ({}, "Vitamin D: no known amount from food."), ({"vitamin_d_mcg": 0}, "Vitamin D: none from food.")])
+def test_a_nutrient_that_no_food_has(tmp_path, nutrients, line, supplements):
+    """A value that USDA lacks isn't zero, also when the supplement alone reaches the target."""
     answer = get_micronutrients(of_bread(tmp_path, nutrients, supplements), TODAY, ["Vitamin D"])
-    assert "Vitamin D: none from food." in answer.splitlines()
-    assert "most from" not in answer
+    assert line in answer.splitlines()
+    assert "most from" not in answer and answer.count("from food.") == 1
+
+
+@pytest.mark.parametrize("grams", [100, None], ids=["one food without a value", "no food has a weight"])
+def test_no_known_amount_when_the_data_is_incomplete(tmp_path, grams):
+    files = food_files({"Test Bread": {"nutrients": {"vitamin_d_mcg": 0}}, "Test Tea": {"nutrients": {}}})
+    log = [row for name in ("Test Bread", "Test Tea") for row in eaten(name, 0, grams=grams)]
+    answer = get_micronutrients(connect(tmp_path, export_file(foods=log), food=files), TODAY, ["Vitamin D"])
+    assert "Vitamin D: no known amount from food." in answer.splitlines()
 
 
 def test_a_nutrient_without_a_counted_day_has_no_line_about_foods(tmp_path):
@@ -492,7 +505,7 @@ def test_the_sources_of_a_limit_are_named_once(tmp_path):
         "Sodium: 2900 mg a day is above the limit of 2300 mg.",
         "Vitamin A: 3200 mcg of retinol a day is above the limit of 3000 mcg, which covers only retinol. "
         "Most from: Test Bread 94%, supplement 6%.",
-        "Magnesium: none from food.",
+        "Magnesium: no known amount from food.",
         "Sodium: most from Test Bread 79%.",
         "Vitamin A: most from Test Bread 96%.",
     ]
@@ -501,7 +514,7 @@ def test_the_sources_of_a_limit_are_named_once(tmp_path):
 def test_the_overview_has_no_foods(tmp_path):
     connection = of_bread(tmp_path, {"iron_mg": 1, "sodium_mg": 3000})
     answer = get_micronutrients(connection, TODAY)
-    assert "most from" not in answer and "from food." not in answer
+    assert "most from" not in answer and "from food." not in answer  # neither "none" nor "no known amount"
     assert "Sodium: 3000 mg a day is above the limit of 2300 mg. Most from: Test Bread 100%." in answer
     assert get_micronutrients(connection, TODAY, []) == answer  # an empty list counts as not given
 
@@ -558,6 +571,249 @@ def test_a_food_name_with_a_bar_or_a_line_break_keeps_its_cell(tmp_path):
     assert "Not counted: Test Cake (not translated), " in answer
     assert "Zi nc or not" in rows(answer)
     assert len(rows(answer)) == 35 and all(len(cells) == 6 for cells in rows(answer).values())
+
+
+# Certain days
+
+
+def of_foods(tmp_path, foods: dict[str, dict[str, float]], *days: int, supplements: dict | None = None,
+             more: tuple[dict, ...] = ()) -> sqlite3.Connection:
+    """100 g of each food, with these nutrients, on each of these days. `more` are other rows of the Food Log."""
+    files = food_files({name: {"nutrients": nutrients} for name, nutrients in foods.items()})
+    log = [row for name in foods for row in eaten(name, *days)]
+    connection = connect(tmp_path, export_file(foods=[*log, *more]), food=files)
+    replace_config(connection, SUPPLEMENTS_KEY, supplements or {}, '"e"')
+    return connection
+
+
+def partly_logged(tmp_path, *days: int) -> sqlite3.Connection:
+    """300 of 2400 kcal on each of these days. Only the last one counts as partly logged."""
+    export = export_file([quick_day(back(one), expenditure=2400) for one in days], eaten("Test Bread", *days))
+    return connect(tmp_path, export, food=food_files({"Test Bread": {"nutrients": {"iron_mg": 1}}}))
+
+
+def test_the_answer_for_one_day(tmp_path):
+    foods = {"carrots": {"vitamin_a_mcg": 480, "retinol_mcg": 0}, "eggs": {"vitamin_a_mcg": 210, "retinol_mcg": 200},
+             "feta": {"vitamin_a_mcg": 90, "retinol_mcg": 90, "vitamin_d_mcg": 1}}
+    connection = of_foods(tmp_path, foods, *range(3), supplements={"vitamin_d_mcg": 5})
+    day = back(1)
+    assert get_micronutrients(connection, TODAY, ["vitamin a", "vitamin d"], day, day) == """\
+2 nutrients from food and supplements, per day, on Sun 4 Jan 2026.
+Nutrient  | Per day                           | Target  | Share | Status       | Limit                   | Supplement
+Vitamin D | at least 6 mcg (USDA data: 33.3%) | 20 mcg  | 30%   | too few days | 100 mcg                 | 5 mcg
+Vitamin A | 780 mcg                           | 850 mcg | 91%   | too few days | 3000 mcg (retinol only) |
+
+Vitamin D: most from feta 17%.
+Vitamin A: most from carrots 62%, eggs 27%, feta 12%.
+"Too few days": a status needs 28 fully logged days. Fewer don't show whether intake is enough.
+"At least" means that some of the foods eaten weren't counted or that USDA has no value for them, so the true amount \
+can only be higher. "USDA data" is the share of the food, by weight, that has a value.
+
+Data has arrived up to: nutrition Mon 5 Jan 2026, no workouts yet, no strength sessions yet."""
+
+
+def test_the_title_of_named_days(tmp_path):
+    def title(connection: sqlite3.Connection, start: int, end: int) -> str:
+        return get_micronutrients(connection, TODAY, None, back(start), back(end)).splitlines()[0]
+
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, 0, 1, 2, 5)
+    every = "35 nutrients from food and supplements, per day, "
+    assert title(connection, 2, 0) == (
+        f"{every}average of 3 fully logged days from Sat 3 Jan 2026 to Mon 5 Jan 2026.")
+    assert title(connection, 5, 3) == (  # the days asked for, not only the one that counts
+        f"{every}average of 1 fully logged day from Wed 31 Dec 2025 to Fri 2 Jan 2026.")
+    assert title(connection, 1, 1) == f"{every}on Sun 4 Jan 2026."
+
+    connection = partly_logged(tmp_path, 0, 1)
+    assert title(connection, 0, 0) == f"{every}on Mon 5 Jan 2026 (partly logged)."
+    assert title(connection, 1, 0) == (
+        f"{every}average of 1 fully logged day from Sun 4 Jan 2026 to Mon 5 Jan 2026.")
+    assert "\nLeft out: Mon 5 Jan 2026 (partly logged)." in get_micronutrients(
+        connection, TODAY, None, back(1), back(0))
+
+
+@pytest.mark.parametrize(("days", "vitamin_c", "iron"), [
+    (6, "too few days", "too few days"), (7, "ok", "too few days"), (28, "ok", "far below target")])
+def test_exactly_enough_days_give_a_status(tmp_path, days, vitamin_c, iron):
+    connection = of_foods(tmp_path, {"Test Bread": {"vitamin_c_mg": 110, "iron_mg": 1}}, *range(40))
+    answer = get_micronutrients(connection, TODAY, None, back(days - 1), back(0))
+    found = rows(answer)
+    assert (found["Vitamin C"][3], found["Iron"][3]) == (vitamin_c, iron)
+    assert ("too few days" in answer.lower()) is (days < 28)
+
+
+def test_a_partly_logged_day_alone_has_no_status(tmp_path):
+    """Not even with an Averaging Period of one day, because a status needs fully logged ones."""
+    connection = partly_logged(tmp_path, 0, 1)
+    set_ranges(connection, ("iron_mg",), iron_mg={"averaging_period_days": 1})
+    sentence = '"Too few days": a status needs 1 fully logged day. Fewer don\'t show whether intake is enough.'
+    answer = get_micronutrients(connection, TODAY, None, back(0), back(0))
+    assert rows(answer)["Iron"][3] == "too few days" and sentence in answer.splitlines()
+    answer = get_micronutrients(connection, TODAY, None, back(1), back(1))
+    assert rows(answer)["Iron"][3] == "below target" and "too few days" not in answer.lower()
+
+
+@pytest.mark.parametrize(("changes", "nutrients", "days", "needed"), [
+    ({}, None, 1, "7 or 28 fully logged days, depending on the nutrient"),
+    ({"zinc_mg": {"averaging_period_days": 14}}, None, 1, "7, 14 or 28 fully logged days, depending on the nutrient"),
+    ({}, None, 7, "28 fully logged days"),  # those of 7 days have a status
+    ({}, ["Zinc"], 1, "7 fully logged days"),
+], ids=["two lengths", "three lengths", "only one without a status", "only the nutrients asked for"])
+def test_the_sentence_about_too_few_days(tmp_path, changes, nutrients, days, needed):
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, *range(10))
+    set_ranges(connection, **changes)
+    answer = get_micronutrients(connection, TODAY, nutrients, back(days - 1), back(0))
+    assert (f'"Too few days": a status needs {needed}. Fewer don\'t show whether intake is enough.'
+            in answer.splitlines())
+
+
+def test_the_three_kinds_of_limit_in_the_column(tmp_path):
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, 0)
+    set_ranges(connection, magnesium_mg={"ul": 250})
+    found = rows(get_micronutrients(connection, TODAY, None, back(0), back(0)))
+    assert {name: found[name][4] for name in ("Sodium", "Magnesium", "Vitamin A", "Vitamin K")} == {
+        "Sodium": "2300 mg", "Magnesium": "250 mg (supplements only)", "Vitamin A": "3000 mcg (retinol only)",
+        "Vitamin K": "none"}
+
+
+@pytest.mark.parametrize("nutrients", [None, ["Sodium"]])
+def test_too_few_days_have_no_line_about_a_limit(tmp_path, nutrients):
+    connection = of_foods(tmp_path, {"Test Bread": {"sodium_mg": 9000}}, *range(10))
+    answer = get_micronutrients(connection, TODAY, nutrients, back(0), back(0))
+    assert rows(answer)["Sodium"][:4] == ["9000 mg", "1500 mg", "600%", "too few days"]
+    assert "is above the limit" not in answer
+    # Enough days have the line.
+    assert "Sodium: 9000 mg a day is above the limit of 2300 mg." in get_micronutrients(
+        connection, TODAY, nutrients, back(6), back(0))
+
+
+def test_the_amount_keeps_the_decimal_that_was_judged(tmp_path):
+    """Just below the target and just above the limit. They would read as 110 and 2300."""
+    connection = of_foods(tmp_path, {"Test Bread": {"vitamin_c_mg": 109.9499, "sodium_mg": 2300.0502}}, 0)
+    found = rows(get_micronutrients(connection, TODAY, ["Vitamin C", "Sodium"], back(0), back(0)))
+    assert found["Vitamin C"][:4] == ["109.9 mg", "110 mg", "99%", "too few days"]
+    assert found["Sodium"][:4] == ["2300.1 mg", "1500 mg", "153%", "too few days"]
+
+
+def test_the_order_with_named_days(tmp_path):
+    connection = of_foods(tmp_path, {"Test Bread": {
+        "sodium_mg": 3000, "vitamin_c_mg": 11, "calcium_mg": 900, "zinc_mg": 28, "potassium_mg": 4000,
+        "iron_mg": 22, "vitamin_a_mcg": 85, "vitamin_d_mcg": 10}}, *range(10))
+    asked = ["Iron", "Vitamin A", "Vitamin D", "Potassium", "Zinc", "Calcium", "Vitamin C", "Sodium"]
+    found = rows(get_micronutrients(connection, TODAY, asked, back(6), back(0)))
+    assert [(name, cells[2], cells[3]) for name, cells in found.items()] == [
+        ("Sodium", "200%", "above limit"), ("Vitamin C", "10%", "far below target"),
+        ("Calcium", "90%", "below target"), ("Potassium", "100%", "ok"), ("Zinc", "200%", "ok"),
+        ("Vitamin A", "10%", "too few days"), ("Vitamin D", "50%", "too few days"), ("Iron", "200%", "too few days")]
+
+
+def test_the_notes_on_named_days(tmp_path):
+    files = food_files({"Test Bread": {"nutrients": {"iron_mg": 1}},
+                        "Test Feta": {"nutrients": {"iron_mg": 1}, "confidence": "weak"}})
+    log = [*eaten("Test Bread", 0, 2, 4), *eaten("Test Feta", 0), *eaten("Test Cake", 0)]  # data since 1 Jan
+    connection = connect(tmp_path, export_file(foods=log), food=files)
+    answer = get_micronutrients(connection, TODAY, None, back(10), back(0))
+    [_, _, section, _] = answer.split("\n\n")
+    assert section.splitlines() == [
+        "No data before Thu 1 Jan 2026.",
+        "Left out: Fri 2 Jan 2026, Sun 4 Jan 2026 (no data).",
+        "Not counted: Test Cake (not translated), 20% of the food by weight.",
+        "Uncertain: 25% of the calories, most from Test Feta (weak match).",
+    ]
+    [table, notes, _] = get_micronutrients(connection, TODAY, None, back(4), back(4)).split("\n\n")
+    assert table.startswith("35 nutrients ") and notes.startswith('"Too few days"')
+
+
+def test_only_an_end_date(tmp_path):
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1, "vitamin_c_mg": 1}}, *range(3, 40), 1, 0)
+    answer = get_micronutrients(connection, TODAY, end_date=back(2))
+    assert answer == get_micronutrients(connection, date.fromisoformat(back(2)))
+    assert answer.startswith("35 nutrients from food and supplements, per day, up to Sat 3 Jan 2026.\n"
+                             "Each is averaged over its own number of fully logged days.\n")
+    assert rows(answer)["Vitamin C"][3:] == ["far below target", "7 days"]
+    [short] = [part for part in answer.split("\n\n") if part.startswith("7 days: ")]
+    assert short.splitlines() == ["7 days: Sat 27 Dec 2025 to Fri 2 Jan 2026.", "Left out: Sat 3 Jan 2026 (no data)."]
+
+
+def test_only_a_start_date(tmp_path):
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, *range(10))
+    answer = get_micronutrients(connection, TODAY, start_date=back(3))
+    assert answer == get_micronutrients(connection, TODAY, None, back(3), back(0))
+    assert "average of 4 fully logged days from Fri 2 Jan 2026 to Mon 5 Jan 2026.\n" in answer
+
+
+@pytest.mark.parametrize("start", [None, back(3), back(0)])
+def test_an_end_date_in_the_future_is_today(tmp_path, start):
+    planned = tuple(eaten("Test Bread", -1))  # food that is planned for tomorrow
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, *range(10), more=planned)
+    expected = get_micronutrients(connection, TODAY, None, start)
+    assert get_micronutrients(connection, TODAY, None, start, back(-1)) == expected
+    assert get_micronutrients(connection, TODAY, None, start, "9999-12-31") == expected
+
+
+@pytest.mark.parametrize(("start", "end", "text"), [
+    (None, "5 Jan 2026", "end_date has to be a day in the form 2026-01-05."),
+    ("20260104", back(0), "start_date has to be a day in the form 2026-01-05."),
+    (back(-1), None, "start_date 2026-01-06 is in the future. Use an earlier day."),
+    (back(1), back(3), "start_date 2026-01-04 is after end_date 2026-01-02. Change one of them, or leave end_date out "
+     "for up to today."),
+])
+def test_wrong_dates(tmp_path, start, end, text):
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, 0)
+    assert str(readable_error(connection, None, start, end)) == text
+
+
+def test_a_day_without_data_names_the_nearest(tmp_path):
+    error = readable_error(of_foods(tmp_path, {"Test Bread": {"iron_mg": 1}}, 0, 2), None, back(1), back(1))
+    assert str(error) == ("There are no figures for Sun 4 Jan 2026: no data. Nearest days that can be counted: "
+                          f"Sat 3 Jan 2026 and Mon 5 Jan 2026.\n{ARRIVED}")
+    assert error.reason == "no_days"
+
+
+def test_two_partly_logged_days_can_be_asked_for_alone(tmp_path):
+    """Yesterday's export ended on it, and today's has only today."""
+    exports = [export_file([quick_day(back(one), expenditure=2400)], eaten("Test Bread", one),
+                           made=f"{back(one)}T12:00:00") for one in (1, 0)]
+    connection = connect(tmp_path, *exports, food=food_files({"Test Bread": {"nutrients": {"iron_mg": 1}}}))
+    text = str(readable_error(connection, None, back(1), back(0)))
+    assert ("Left out: Sun 4 Jan 2026 to Mon 5 Jan 2026 (partly logged). "
+            "A partly logged day is shown when it is the only day asked for.") in text
+    for day in (back(1), back(0)):
+        assert " (partly logged).\n" in get_micronutrients(connection, TODAY, None, day, day)
+
+
+def test_all_parameters_together(tmp_path):
+    connection = of_foods(tmp_path, {"Test Bread": {"iron_mg": 6, "vitamin_c_mg": 88}, "Test Tea": {
+        "iron_mg": 0, "vitamin_c_mg": 22}}, *range(1, 30), supplements={"zinc_mg": 5})
+    assert get_micronutrients(connection, TODAY, ["iron", "vitamin c"], back(7), back(1)) == f"""\
+2 nutrients from food and supplements, per day, average of 7 fully logged days from Mon 29 Dec 2025 to Sun 4 Jan 2026.
+Nutrient  | Per day | Target | Share | Status       | Limit
+Vitamin C | 110 mg  | 110 mg | 100%  | ok           | 2000 mg
+Iron      | 6 mg    | 11 mg  | 54%   | too few days | 45 mg
+
+Vitamin C: most from Test Bread 80%, Test Tea 20%.
+Iron: most from Test Bread 100%.
+"Too few days": a status needs 28 fully logged days. Fewer don't show whether intake is enough.
+
+{ARRIVED.replace("Mon 5", "Sun 4")}"""
+
+
+def test_the_longest_answer_fits(tmp_path):
+    names = [f"{number} ".ljust(120, "x") for number in range(4)]
+    amounts = dict.fromkeys(USDA_NUTRIENT_MAP, 5000)  # each nutrient has a line with 3 foods, most a limit
+    files = food_files({name: {"nutrients": amounts, "confidence": "weak" if number < 2 else "good"}
+                        for number, name in enumerate(names)})
+    log = [row for name in names for row in eaten(name, *range(0, 400, 2))]
+    connection = connect(tmp_path, export_file(foods=log), food=files)
+    asked = [one["name"] for one in ranges_of(connection)["nutrients"].values()]
+    answer = get_micronutrients(connection, TODAY, asked, "0001-01-01")
+    assert len(answer) <= MAX_CHARACTERS
+    assert len(rows(answer)) == 35
+    assert "average of 200 fully logged days from Mon 1 Jan 1 to Mon 5 Jan 2026." in answer
+    assert "\nNo data before Tue 3 Dec 2024.\nLeft out: " in answer and " and 149 more (no data).\n" in answer
+    assert "\nUncertain: 50% of the calories, most from " in answer
+    assert answer.count(": most from ") == 35
+    assert "fit in this answer" not in answer and answer.endswith(f"\n\n{ARRIVED}")
 
 
 def config_problem(key: str) -> Problem:
