@@ -22,7 +22,15 @@ from omni_pilot.parser import check_last_day, extract_unique_foods, parse_daily_
 from omni_pilot.translator import stored_mappings
 from omni_pilot_cloud import FOOD_DB_KEY, MAPPINGS_KEY, RANGES_KEY, RECIPES_KEY, SUPPLEMENTS_KEY, micronutrients
 from omni_pilot_cloud.config_files import refuse_config, replace_config
-from omni_pilot_cloud.micronutrients import Days, Micronutrients, NoFigures, Nutrient, analyze_periods, choose_days
+from omni_pilot_cloud.micronutrients import (
+    Days,
+    Micronutrients,
+    NoFigures,
+    Nutrient,
+    analyze_periods,
+    choose_days,
+    nutrient_names,
+)
 from tests_cloud.helpers import VALID_CONFIG, connect, export_file, food, food_files, quick_day
 
 ROOT = Path(__file__).parents[1]
@@ -357,7 +365,7 @@ BROKEN = {**FILES, RECIPES_KEY: b"a: 5"}
     (export_file(foods=bread(0)), BROKEN, None, "no_catalog",
      "The foods can't be looked at until a file is fixed: custom_foods.yaml: recipe 1 isn't valid."),
     (None, FILES, None, "no_data", "There is no nutrition data in the Health Index yet."),
-    (export_file(foods=bread(-1)), FILES, None, "no_data", "There is no nutrition data in the Health Index yet."),
+    (export_file(foods=bread(-1)), FILES, None, "no_data", "There is no nutrition data up to Mon 5 Jan 2026."),
     (export_file([quick_day("2026-01-02", 2000)], [food("2026-01-04", "Water"), food("2026-01-01", "Water")]), FILES,
      None, "no_days",
      "No day from Thu 1 Jan 2026 to Mon 5 Jan 2026 has foods that can be counted, so there are no figures. Left out: "
@@ -383,6 +391,148 @@ def test_a_broken_file_keeps_the_last_catalog_in_use(tmp_path):
     connection = connect(tmp_path, export_file(foods=bread(0)), food=FILES)
     connection.execute("UPDATE food_files SET state = 'invalid', reason = 'food_db.json: not valid'")
     assert by_key(analyze_periods(connection, TODAY))["vitamin_c_mg"].figures["daily_avg"] == 2
+
+
+# Certain days and certain nutrients
+
+
+def test_exactly_the_named_days(tmp_path):
+    connection = connect(tmp_path, export_file(foods=bread(*range(10))), food=FILES)
+    [period] = analyze_periods(connection, back(1), first=back(3)).periods
+    assert period.days == Days(None, (back(3), back(2), back(1)), {}, 3)
+    assert period.result["period"]["days"] == 3
+
+
+@pytest.mark.parametrize(("begin", "judged"), [(5, False), (6, True), (8, True)])
+def test_a_status_needs_as_many_days_as_the_averaging_period(tmp_path, begin, judged):
+    connection = connect(tmp_path, export_file(foods=bread(*range(40))), food=FILES)
+    found = by_key(analyze_periods(connection, TODAY, first=back(begin)))
+    assert (found["vitamin_c_mg"].judged, found["vitamin_c_mg"].needed) == (judged, 7)
+    assert (found["iron_mg"].judged, found["iron_mg"].needed) == (False, 28)
+    assert all(one.judged for one in analyze_periods(connection, TODAY).nutrients)
+
+
+def test_only_days_that_count_make_a_status(tmp_path):
+    connection = connect(tmp_path, export_file(foods=bread(0, 1, 2, 4, 5, 6)), food=FILES)
+    found = analyze_periods(connection, TODAY, first=back(6))  # 7 calendar days, 6 with food
+    assert found.periods[0].days.left_out == {"no data": (back(3),)}
+    assert not by_key(found)["vitamin_c_mg"].judged
+
+
+def test_named_days_have_the_figures_of_the_same_default_period(tmp_path):
+    foods = [row for one in range(10) for row in bread(one, kcal=300 + one)]
+    connection = connect(tmp_path, export_file(foods=foods), food=FILES)
+    default, named = analyze_periods(connection, TODAY), analyze_periods(connection, TODAY, first=back(6))
+    assert named.periods[0].result == default.periods[0].result
+
+
+def test_the_default_periods_up_to_an_earlier_day(tmp_path):
+    connection = connect(tmp_path, export_file(foods=bread(*range(40))), food=FILES)
+    short, long = analyze_periods(connection, back(5)).periods
+    assert (short.days.counted[0], short.days.counted[-1]) == (back(11), back(5))
+    assert (long.days.counted[0], long.days.counted[-1]) == (back(32), back(5))
+
+
+def test_only_the_periods_of_the_nutrients_asked_for(tmp_path):
+    connection = connect(tmp_path, export_file(foods=bread(*range(40))), food=FILES)
+    found = analyze_periods(connection, TODAY, keys={"vitamin_c_mg", "calcium_mg"})
+    assert [one.key for one in found.nutrients] == ["vitamin_c_mg", "calcium_mg"]
+    assert [one.days.wanted for one in found.periods] == [7]
+
+
+def partly_logged_today(tmp_path, *days: int, **cells: object) -> sqlite3.Connection:
+    """300 of 2400 kcal on each of these days. Only the last one counts as partly logged."""
+    export = export_file([quick_day(back(one).isoformat(), expenditure=2400) for one in days],
+                         bread(*days, kcal=300, **cells))
+    return connect(tmp_path, export, food=FILES)
+
+
+def test_a_partly_logged_day_alone_and_among_others(tmp_path):
+    connection = partly_logged_today(tmp_path, 0, 1)
+    alone = analyze_periods(connection, TODAY, first=TODAY).periods[0]
+    assert alone.days == Days(None, (TODAY,), {}, 1, partly_logged=True)
+    assert alone.result["period"]["days"] == 1
+    both = analyze_periods(connection, TODAY, first=back(1)).periods[0]
+    assert both.days == Days(None, (back(1),), {"partly logged": (TODAY,)}, 2)
+
+
+def test_named_days_before_the_first_data_are_not_listed(tmp_path):
+    connection = connect(tmp_path, export_file(foods=bread(0, 2)), food=FILES)
+    [period] = analyze_periods(connection, TODAY, first=date.min).periods
+    assert period.days == Days(None, (back(2), TODAY), {"no data": (back(1),)}, 3, no_data_before=back(2))
+
+
+@pytest.mark.parametrize(("first", "last", "reason", "text"), [
+    (back(1), back(1), "no_days", "There are no figures for Sun 4 Jan 2026: no data. "
+     "Nearest days that can be counted: Sat 3 Jan 2026 and Mon 5 Jan 2026."),
+    (back(4), back(3), "no_days", "No day from Thu 1 Jan 2026 to Fri 2 Jan 2026 has foods that can be counted, so "
+     "there are no figures. Left out: Thu 1 Jan 2026 (no data), Fri 2 Jan 2026 (none of its foods could be counted). "
+     "Nearest days that can be counted: Tue 30 Dec 2025 and Sat 3 Jan 2026."),
+    (back(9), back(8), "no_data", "There is no nutrition data up to Sun 28 Dec 2025. "
+     "Nearest day that can be counted: Tue 30 Dec 2025."),
+    (None, back(8), "no_data", "There is no nutrition data up to Sun 28 Dec 2025. "
+     "Nearest day that can be counted: Tue 30 Dec 2025."),
+])
+def test_no_figures_for_named_days(tmp_path, first, last, reason, text):
+    foods = [*bread(0, 2, 6), food(back(3).isoformat(), "Water")]
+    with pytest.raises(NoFigures) as raised:
+        analyze_periods(connect(tmp_path, export_file(foods=foods), food=FILES), last, first=first)
+    assert (str(raised.value), raised.value.reason) == (text, reason)
+
+
+def test_several_partly_logged_days_can_be_asked_for_alone(tmp_path):
+    connection = partly_logged_today(tmp_path, 0)
+    with pytest.raises(NoFigures) as raised:
+        analyze_periods(connection, TODAY, first=back(1))
+    assert str(raised.value).endswith("Mon 5 Jan 2026 (partly logged). A partly logged day is shown when it is the "
+                                      "only day asked for.")
+
+
+def test_a_partly_logged_day_without_a_usable_food(tmp_path):
+    export = export_file([quick_day("2026-01-05", expenditure=2400)], [food("2026-01-05", "Water", 300)])
+    with pytest.raises(NoFigures, match="no figures for Mon 5 Jan 2026: none of its foods could be counted"):
+        analyze_periods(connect(tmp_path, export, food=FILES), TODAY, first=TODAY)
+
+
+def test_nutrient_names(tmp_path):
+    connection = connect(tmp_path, food=FILES)
+    names = nutrient_names(connection)
+    assert (len(names), names["b12_cobalamin_mcg"]) == (35, "Vitamin B12 (Cobalamin)")
+    set_missing(connection, RANGES_KEY)
+    with pytest.raises(NoFigures, match="reference_ranges.yaml is missing"):
+        nutrient_names(connection)
+
+
+def test_a_partly_logged_day_gives_no_status(tmp_path):
+    """Also for a nutrient that is averaged over a single day: a status needs fully logged days."""
+    connection = partly_logged_today(tmp_path, 0, 1)
+    set_ranges(connection, iron_mg=1)
+    assert not by_key(analyze_periods(connection, TODAY, first=TODAY))["iron_mg"].judged
+    assert by_key(analyze_periods(connection, back(1), first=back(1)))["iron_mg"].judged
+
+
+def test_no_figures_says_from_which_day_there_is_data(tmp_path):
+    export = export_file(foods=[food(back(1).isoformat(), "Water"), *bread(-1)], made="2026-01-07T12:00:00")
+    with pytest.raises(NoFigures) as raised:
+        analyze_periods(connect(tmp_path, export, food=FILES), TODAY, first=back(4))
+    assert str(raised.value) == (
+        "No day from Thu 1 Jan 2026 to Mon 5 Jan 2026 has foods that can be counted, so there are no figures. "
+        "No data before Sun 4 Jan 2026. Left out: Mon 5 Jan 2026 (no data), "
+        "Sun 4 Jan 2026 (none of its foods could be counted). Nearest day that can be counted: Tue 6 Jan 2026.")
+
+
+@pytest.mark.parametrize(("foods", "files", "change"), [
+    ([], FILES, None), (bread(0), FILES, None), ([food("2026-01-03", "Water")], FILES, None),
+    (bread(1), FILES, _no_ranges), (bread(1), FILES, _bad_ranges), (bread(1), BROKEN, None),
+], ids=["no export", "only later data", "no day counts", "ranges missing", "ranges invalid", "no catalog"])
+def test_no_figures_has_the_first_day_asked_for(tmp_path, foods, files, change):
+    """The open problems of the asked days are looked up with it."""
+    connection = connect(tmp_path, *([export_file(foods=foods)] if foods else []), food=files)
+    if change:
+        change(connection)
+    with pytest.raises(NoFigures) as raised:
+        analyze_periods(connection, back(1), first=back(3))
+    assert raised.value.first == back(3)
 
 
 def test_it_needs_neither_an_installed_package_nor_the_server():

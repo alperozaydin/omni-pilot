@@ -1,4 +1,5 @@
-"""The Micronutrient Analysis from the Health Index: every nutrient over its own Averaging Period. No S3.
+"""The Micronutrient Analysis from the Health Index: every nutrient over its own Averaging Period, or over exactly the
+days that a question names. No S3.
 
 It picks the days, puts together what the app's Food Enrichment would have found for the foods eaten on them, and runs
 the app's own analysis once per period length. Nothing is looked up at USDA. Every connection has rows of sqlite3.Row.
@@ -9,8 +10,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import Literal, get_args
 
@@ -36,7 +37,8 @@ _EDIT_RANGES = f"Run make edit-config NAME={RANGES_KEY.removesuffix('.yaml')} in
 # These may be empty in an export. The analysis needs a number, and an empty fiber stays empty: it means "unknown".
 _NUMBERS = ("total_weight_g", "calories_kcal", "protein_g", "fat_g", "carbs_g")
 
-# Of every day that an export covers, NULL for one that counts. Two rules need a word:
+# Of every day that an export covers: whether it is partly logged, and any other reason it doesn't count, NULL for none.
+# They are apart because a partly logged day is shown when it is the only one asked for. Two rules need a word:
 # - The day's figures and its foods can come from different exports, and a newer one may only have the whole day's
 #   calories. So the export with the foods has to call the day finished too, by the same marks. They miss a day that
 #   was exported in the evening, when 70% of its expenditure or more was already eaten: what came later is then missing
@@ -44,9 +46,8 @@ _NUMBERS = ("total_weight_g", "calories_kcal", "protein_g", "fat_g", "carbs_g")
 # - The analysis averages over the days that have a food with nutrients, whatever it weighs. So the last rule has to be
 #   the same, or the days named here wouldn't be the ones the figures are for.
 _WHY_NOT = """
-SELECT date, CASE
+SELECT date, partly_logged OR partial_day = date OR date > made_on AS partly, CASE
     WHEN macros_source IS NULL THEN 'no food logged'
-    WHEN partly_logged OR partial_day = date OR date > made_on THEN 'partly logged'
     WHEN source_key IS NULL THEN 'only its total is known'
     WHEN NOT food_log_complete THEN 'its export lacks a column'
     WHEN NOT EXISTS (
@@ -55,7 +56,7 @@ SELECT date, CASE
     ) THEN 'none of its foods could be counted'
 END AS reason
 FROM daily_nutrition_logs LEFT JOIN food_log_days USING (date) LEFT JOIN macrofactor_exports USING (source_key)
-WHERE date BETWEEN ? AND ?
+WHERE date BETWEEN ? AND ? ORDER BY date
 """
 
 
@@ -65,17 +66,19 @@ class NoFigures(Exception):
     def __init__(self, text: str, reason: str, first: date | None = None) -> None:
         super().__init__(text)
         self.reason = reason  # a fixed word for the log
-        self.first = first  # the first day looked at, None when no day was
+        self.first = first  # the first day asked for or else looked at, None when no day was
 
 
 @dataclass(frozen=True)
 class Days:
-    """The days of an Averaging Period, oldest first."""
+    """The days of an Averaging Period or the ones a question names, oldest first."""
 
-    wanted: int
+    wanted: int | None  # None for named days
     counted: tuple[date, ...]
     left_out: dict[Reason, tuple[date, ...]]  # from the first day looked at, only reasons that a day has
-    searched: int  # calendar days looked at, up to today
+    searched: int  # calendar days looked at, for named days from the first one with data
+    partly_logged: bool = False  # the only day asked for isn't finished, and counted all the same
+    no_data_before: date | None = None  # the first day with data, when earlier days were asked for
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,13 @@ class Nutrient:
     supplement: float | None  # None when supplements.yaml doesn't list it
     period: Period
     figures: NutrientResult | None  # None without a counted day
+    needed: int  # the days of its Averaging Period
+
+    @property
+    def judged(self) -> bool:
+        """Whether its status can be shown. Over named days it needs as many full ones as its Averaging Period has."""
+        days = self.period.days
+        return days.wanted is not None or (not days.partly_logged and len(days.counted) >= self.needed)
 
 
 @dataclass(frozen=True)
@@ -107,10 +117,71 @@ def choose_days(why_not: Mapping[date, Reason | None], first_data: date, last: d
 
     In `why_not`, None means that the day counts, and a day that isn't in it has no data.
     """
+    return _sort_days(why_not, _back_from(last, first_data, wanted), wanted)
+
+
+def nutrient_names(connection: sqlite3.Connection) -> dict[str, str]:
+    """The name of every nutrient in the Reference Ranges, by its key. Raises NoFigures."""
+    ranges = _ranges(_configs(connection), None)
+    return {key: nutrient["name"] for key, nutrient in ranges["nutrients"].items()}
+
+
+def analyze_periods(connection: sqlite3.Connection, last: date, *, first: date | None = None,
+                    keys: Collection[str] | None = None) -> Micronutrients:
+    """The nutrients of the Reference Ranges, or only those of `keys`. Raises NoFigures.
+
+    Each is averaged over its own number of days up to `last`. With `first`, all are averaged over the days from
+    `first` to `last` instead, which are then the only period.
+    """
+    configs = _configs(connection)
+    ranges = _ranges(configs, first)
+    _check_catalog(connection, first)
+    first_data = _first_data(connection, first, last)
+
+    needed = {key: nutrient["averaging_period_days"] for key, nutrient in ranges["nutrients"].items()
+              if keys is None or key in keys}
+    if first is None:
+        lengths = sorted(set(needed.values()))
+        *_, begin = _back_from(last, first_data, lengths[-1])
+        why_not = _why_not(connection, begin, last)
+        chosen = [choose_days(why_not, first_data, last, wanted) for wanted in lengths]
+    else:
+        begin = max(first, first_data)
+        chosen = [_named_days(connection, first, begin, last)]
+    if not chosen[-1].counted:  # the longest one has all days of the others
+        raise _no_day_counts(connection, chosen[-1], first, begin, last)
+
+    supplements = json.loads(configs[SUPPLEMENTS_KEY]["content_json"] or "{}")  # only a valid file has content
+    entries = _entries(connection, begin.isoformat(), last.isoformat())
+    # The analysis always gets the full ranges: it treats fiber differently when they don't have it.
+    periods = {days.wanted: Period(days, _result(connection, entries, days, ranges, supplements)) for days in chosen}
+    nutrients = []
+    for key, length in needed.items():
+        nutrient = ranges["nutrients"][key]
+        period = periods[length if first is None else None]
+        target, _, _ = get_nutrient_target(key, ranges)
+        nutrients.append(Nutrient(key, nutrient["name"], nutrient["unit"], target, supplements.get(key), period,
+                                  period.result["nutrients"][key] if period.result else None, length))
+    return Micronutrients(tuple(nutrients), tuple(periods.values()),
+                          {key: row["state"] for key, row in configs.items()})
+
+
+def _named_days(connection: sqlite3.Connection, first: date, begin: date, last: date) -> Days:
+    """All days from `first` to `last`. `begin` is the first of them that isn't before the first data."""
+    why_not = _why_not(connection, begin, last)
+    partly_logged = first == last and why_not.get(last) == "partly logged"
+    if partly_logged:
+        why_not = _why_not(connection, last, last, with_partly_logged=True)
+    days = _sort_days(why_not, _back_from(last, begin, (last - begin).days + 1), None)
+    return replace(days, partly_logged=partly_logged, no_data_before=None if first == begin else begin)
+
+
+def _sort_days(why_not: Mapping[date, Reason | None], looked_at: Iterable[date], wanted: int | None) -> Days:
+    """Which of these days count, and why the others don't. The latest comes first, and `wanted` days are enough."""
     counted: list[date] = []
     left_out: dict[Reason, list[date]] = {reason: [] for reason in get_args(Reason)}
     searched = 0
-    for one in _back_from(last, first_data, wanted):
+    for one in looked_at:
         searched += 1
         reason = why_not.get(one, "no data")
         if reason is not None:
@@ -123,63 +194,87 @@ def choose_days(why_not: Mapping[date, Reason | None], first_data: date, last: d
                 {reason: tuple(reversed(days)) for reason, days in left_out.items() if days}, searched)
 
 
-def analyze_periods(connection: sqlite3.Connection, today: date) -> Micronutrients:
-    """Every nutrient of the Reference Ranges, averaged over its own number of days up to today. Raises NoFigures."""
-    configs = {row["source_key"]: row for row in connection.execute("SELECT * FROM config_files")}
-    ranges = _ranges(configs[RANGES_KEY])
-    _check_catalog(connection)
-    [first] = connection.execute("SELECT MIN(date) FROM daily_nutrition_logs WHERE date <= ?",
-                                 (today.isoformat(),)).fetchone()
-    if first is None:
-        raise NoFigures("There is no nutrition data in the Health Index yet.", "no_data")
-    first_data = date.fromisoformat(first)
-
-    lengths = sorted({nutrient["averaging_period_days"] for nutrient in ranges["nutrients"].values()})
-    *_, begin = _back_from(today, first_data, lengths[-1])
-    stretch = (begin.isoformat(), today.isoformat())
-    why_not = {date.fromisoformat(row["date"]): row["reason"] for row in connection.execute(_WHY_NOT, stretch)}
-    chosen = [choose_days(why_not, first_data, today, wanted) for wanted in lengths]
-    if not chosen[-1].counted:  # the longest one has all days of the others
-        left_out = ", ".join(f"{day_ranges(list(days))} ({reason})" for reason, days in chosen[-1].left_out.items())
-        raise NoFigures(f"No day from {day(stretch[0])} to {day(stretch[1])} has foods that can be counted, "
-                        f"so there are no figures. Left out: {left_out}.", "no_days", begin)
-
-    supplements = json.loads(configs[SUPPLEMENTS_KEY]["content_json"] or "{}")  # only a valid file has content
-    entries = _entries(connection, *stretch)
-    periods = {days.wanted: Period(days, _result(connection, entries, days, ranges, supplements)) for days in chosen}
-    nutrients = []
-    for key, nutrient in ranges["nutrients"].items():
-        period = periods[nutrient["averaging_period_days"]]
-        target, _, _ = get_nutrient_target(key, ranges)
-        nutrients.append(Nutrient(key, nutrient["name"], nutrient["unit"], target, supplements.get(key), period,
-                                  period.result["nutrients"][key] if period.result else None))
-    return Micronutrients(tuple(nutrients), tuple(periods.values()),
-                          {key: row["state"] for key, row in configs.items()})
-
-
 def _back_from(last: date, first_data: date, wanted: int) -> Iterator[date]:
     """The days that may be looked at, `last` first. No date is worked out from `wanted`, which may be any number."""
     for back in range(min(2 * wanted, (last - first_data).days + 1)):
         yield last - timedelta(days=back)
 
 
-def _ranges(row: sqlite3.Row) -> dict:
+def _why_not(connection: sqlite3.Connection, first: date, last: date, *,
+             with_partly_logged: bool = False) -> dict[date, Reason | None]:
+    """For `choose_days`, in order. A partly logged day counts only `with_partly_logged`."""
+    found: dict[date, Reason | None] = {}
+    for row in connection.execute(_WHY_NOT, (first.isoformat(), last.isoformat())):
+        partly = row["partly"] and not with_partly_logged and row["reason"] != "no food logged"
+        found[date.fromisoformat(row["date"])] = "partly logged" if partly else row["reason"]
+    return found
+
+
+def _first_data(connection: sqlite3.Connection, first: date | None, last: date) -> date:
+    [found] = connection.execute("SELECT MIN(date) FROM daily_nutrition_logs").fetchone()
+    if found is None:
+        raise NoFigures("There is no nutrition data in the Health Index yet.", "no_data", first)
+    first_data = date.fromisoformat(found)
+    if first_data > last:
+        raise NoFigures(f"There is no nutrition data up to {day(last.isoformat())}."
+                        f"{_nearest_days(connection, last, last)}", "no_data", first)
+    return first_data
+
+
+def _no_day_counts(connection: sqlite3.Connection, days: Days, first: date | None, begin: date,
+                   last: date) -> NoFigures:
+    """`first` is the day asked for, `begin` the first one looked at."""
+    asked = first or begin
+    if first == last:
+        [reason] = days.left_out
+        text = f"There are no figures for {day(last.isoformat())}: {reason}."
+    else:
+        text = (f"No day from {day(asked.isoformat())} to {day(last.isoformat())} has foods that can be counted, "
+                "so there are no figures.")
+        if days.no_data_before:
+            text += f" No data before {day(days.no_data_before.isoformat())}."
+        left_out = ", ".join(f"{day_ranges(list(those))} ({reason})" for reason, those in days.left_out.items())
+        text += f" Left out: {left_out}."
+        if first is not None and "partly logged" in days.left_out:
+            text += " A partly logged day is shown when it is the only day asked for."
+    return NoFigures(text + _nearest_days(connection, begin, last), "no_days", asked)
+
+
+def _nearest_days(connection: sqlite3.Connection, first: date, last: date) -> str:
+    """A sentence with the last day before these and the first one after them that count, empty without any."""
+    counting = [one for one, reason in _why_not(connection, date.min, date.max).items() if reason is None]
+    nearest = [one for one in counting if one < first][-1:] + [one for one in counting if one > last][:1]
+    if not nearest:
+        return ""
+    names = " and ".join(day(one.isoformat()) for one in nearest)
+    return f" Nearest day{'' if len(nearest) == 1 else 's'} that can be counted: {names}."
+
+
+def _configs(connection: sqlite3.Connection) -> dict[str, sqlite3.Row]:
+    return {row["source_key"]: row for row in connection.execute("SELECT * FROM config_files")}
+
+
+def _ranges(configs: Mapping[str, sqlite3.Row], first: date | None) -> dict:
+    """`first` is the first day asked for, for the error."""
+    row = configs[RANGES_KEY]
     if row["state"] == "missing":
-        raise NoFigures(f"{RANGES_KEY} is missing in S3, so there are no targets. {_EDIT_RANGES}", "no_targets")
+        raise NoFigures(f"{RANGES_KEY} is missing in S3, so there are no targets. {_EDIT_RANGES}", "no_targets", first)
     if row["state"] == "invalid":
         raise NoFigures(f"{RANGES_KEY} can't be used ({row['reason']}), so there are no targets. {_EDIT_RANGES}",
-                        "no_targets")
+                        "no_targets", first)
     return json.loads(row["content_json"])
 
 
-def _check_catalog(connection: sqlite3.Connection) -> None:
+def _check_catalog(connection: sqlite3.Connection, first: date | None) -> None:
     """A broken food file keeps the last valid catalog in use, but after a rebuild there is none.
 
-    The rows of the files are in the order of FOOD_FILES, so the reason is the first one, as in the log.
+    The rows of the files are in the order of FOOD_FILES, so the reason is the first one, as in the log. `first` is the
+    first day asked for, for the error.
     """
     broken = connection.execute("SELECT reason FROM food_files WHERE state = 'invalid' ORDER BY rowid").fetchone()
     if broken is not None and connection.execute("SELECT 1 FROM food_catalog").fetchone() is None:
-        raise NoFigures(f"The foods can't be looked at until a file is fixed: {broken['reason']}.", "no_catalog")
+        raise NoFigures(f"The foods can't be looked at until a file is fixed: {broken['reason']}.", "no_catalog",
+                        first)
 
 
 def _entries(connection: sqlite3.Connection, first: str, last: str) -> list[dict]:
