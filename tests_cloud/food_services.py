@@ -28,6 +28,7 @@ class FoodServices:
     def __init__(self, send_to_aws: Callable[..., requests.Response]):
         self._send_to_aws = send_to_aws
         self.texts: dict[str, str] = {}  # food -> Gemini's answer; "ERROR" for any other food
+        self.no_candidates = False  # whether Gemini's answers have no content
         self.answered_twice: set[str] = set()  # foods that Gemini gives two answers for
         self.foods: dict[int, dict] = {}  # USDA ID -> what `usda_food` returns
         # For every request: another status, "timeout", "unreachable", or "no json" for a page that repeats the question
@@ -78,6 +79,8 @@ class FoodServices:
         return response
 
     def _translations(self, foods: list[str]) -> dict:
+        if self.no_candidates:
+            return {}
         answers = [self.texts.get(food, "ERROR") for food in foods for _ in range(1 + (food in self.answered_twice))]
         return {"candidates": [{"content": {"parts": [{"text": json.dumps(answers)}]}}]}
 

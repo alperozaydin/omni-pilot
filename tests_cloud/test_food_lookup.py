@@ -484,16 +484,52 @@ def test_a_flaky_usda_stops_the_lookups_at_the_time_limit(store, services, clock
     assert searches(services) == [text for name, text in texts.items() if name[-1] not in "CF"]
 
 
-@pytest.mark.parametrize(("text", "failed"), [("skip", 10), ("beans, raw", 60)])
-def test_translating_ends_at_the_time_limit_too(store, services, clock, text, failed):
-    """The log says why, also when USDA had nothing to answer."""
+@pytest.mark.parametrize(("text", "matched"), [("skip", {}), ("beans", {"matched": 50})])
+def test_translating_has_a_shorter_limit(store, services, clock, text, matched):
+    """USDA still has its turn. The log says why foods have no text, whether USDA was asked or not."""
     foods = [f"Test {number}" for number in range(10, 70)]
     log(store, *foods)
     services.texts = dict.fromkeys(foods, text)
-    slow(services, clock, 200)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(failed, {"translated": 50}, "time", None, saved=True)
-    assert services.requests == [("gemini", foods[:25]), ("gemini", foods[25:50])]
+    services.on_request = lambda: setattr(clock, "now", clock.now + (60 if len(services.requests) <= 2 else 1))
+    assert look_up_foods(store, KEYS, "model") == LookedUp(10, {"translated": 50, **matched}, "time", None, saved=True)
+    assert [request for request in services.requests if request[0] == "gemini"] \
+        == [("gemini", foods[:25]), ("gemini", foods[25:50])]
     assert mappings(store).keys() == set(foods[:50])
+
+
+@pytest.mark.parametrize(("status", "failed", "matched", "stopped"), [
+    (200, 10, 1, "time"),
+    (400, 11, 0, "time"),  # a refused lookup alone stops nothing, so it must not hide the reason
+    (429, 11, 0, "rate_limited"),
+])
+def test_without_a_usable_answer_from_gemini_usda_is_still_asked(store, services, clock, status, failed, matched,
+                                                                 stopped):
+    foods = [f"Test {number}" for number in range(10, 20)]
+    log(store, BEANS, "Test Salad", *foods)
+    recipe = {"salad": {"foods": ["Test Salad"], "ingredients": {502: 1}}}
+    put_all(store, food_files({BEANS: {"text": "beans, raw"}}, recipe))
+    services.no_candidates = True
+    services.statuses["beans, raw"] = status
+    slow(services, clock, 5)
+    counts = {"matched": 1, "ingredients": 1} if matched else {"ingredients": 1}
+    assert look_up_foods(store, KEYS, "model") == LookedUp(failed, counts, stopped, None, saved=True)
+    assert database(store).ingredients.keys() == {502}
+    assert (BEANS in database(store).matches) == bool(matched)
+
+
+def test_a_conflict_gives_the_translating_no_new_time(store, services, clock, monkeypatch):
+    """The food that needs a text only appears with the second attempt, when a person has removed its own."""
+    log(store, BEANS)
+    put_all(store, food_files({BEANS: {"text": "beans, raw"}}))
+
+    def edit():
+        clock.now += 120
+        put_all(store, food_files({}))
+
+    before_put(store, monkeypatch, edit)
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.failed, found.stopped) == (1, "time")
+    assert [kind for kind, _ in services.requests] == ["search", "search"]
 
 
 def test_all_attempts_share_the_time_limit(store, services, clock, monkeypatch, tmp_path):

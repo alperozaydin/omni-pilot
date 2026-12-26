@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -44,9 +44,11 @@ from omni_pilot_cloud.store import Store, StoredObject
 WRITTEN_BY_US = {"written-by": FUNCTION_NAME}
 
 # For all requests of one step. Lambda ends the function after 15 minutes, and what isn't saved by then is lost. New
-# uploads wait meanwhile, because only one run goes at a time. A request sent just before the limit can still take about
-# 2 minutes (GEMINI_ATTEMPTS).
+# uploads wait meanwhile, because only one run goes at a time.
 TIME_LIMIT_S = 5 * 60
+# For the requests to Gemini, which come first: USDA must still have its turn, for the foods that have a lookup text. A
+# request sent just before this limit can take almost 2 minutes more (GEMINI_ATTEMPTS).
+TRANSLATING_LIMIT_S = 2 * 60
 
 # Not from days whose export lacks a needed column: their macros would count as zero and lead to a wrong match.
 _LOGGED = """
@@ -98,8 +100,8 @@ class LookedUp(NamedTuple):
 class _TimeLimit:
     """Asked before every request whether the time is up. After a yes, `reached` says that a request wasn't sent."""
 
-    def __init__(self):
-        self._end = monotonic() + TIME_LIMIT_S
+    def __init__(self, seconds: int):
+        self._end = monotonic() + seconds
         self.reached = False
 
     def __call__(self) -> bool:
@@ -119,7 +121,8 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
     looked up. Raises WriteConflict when S3's files changed during each of MAX_ATTEMPTS attempts, and IngestError
     without a usable Health Index.
     """
-    time_is_up = _TimeLimit()  # like `usda`, for all attempts together
+    translating_is_up = _TimeLimit(TRANSLATING_LIMIT_S)  # both limits are for all attempts together, like `usda`
+    time_is_up = _TimeLimit(TIME_LIMIT_S)
     logged = _logged(store)
     settings = {"usda_api_key": keys.usda, "gemini_api_key": keys.gemini, "gemini_model": gemini_model}
     usda = UsdaRun(None if keys.usda else "no_key", time_is_up)  # for all attempts: once stopped, it stays stopped
@@ -129,10 +132,8 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
     wrote = False
 
     def answer(untranslated: int = 0, broken: str | None = None) -> LookedUp:
-        stopped = None  # without a key or time, only when there was something to ask
-        if usda.failed:
-            stopped = usda.stopped
-        elif untranslated and time_is_up.reached:
+        stopped = usda.stopped if usda.failed else None  # without a key, only when there was something to ask
+        if stopped is None and untranslated and translating_is_up.reached:
             stopped = "time"
         happened = {**counts, "gone": len(usda.gone), "kept": len(kept)}
         return LookedUp(
@@ -156,7 +157,8 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
             kept.update(lost)
         mappings = found[MAPPINGS_KEY].body if found[MAPPINGS_KEY] else None
         base = theirs
-        mine, new_mappings, untranslated = _run_app(start, mappings, files.recipes, logged, settings, usda)
+        mine, new_mappings, untranslated = _run_app(start, mappings, files.recipes, logged, settings, usda,
+                                                     translating_is_up)
         if untranslated:
             settings["gemini_api_key"] = None  # like USDA: what it didn't answer isn't asked again in this run
         try:
@@ -185,7 +187,7 @@ def _logged(store: Store) -> _Logged:
 
 
 def _run_app(database: bytes, mappings: bytes | None, recipes: CustomFoods, logged: _Logged, settings: dict,
-             usda: UsdaRun) -> tuple[bytes, bytes | None, set[str]]:
+             usda: UsdaRun, translating_is_up: Callable[[], bool]) -> tuple[bytes, bytes | None, set[str]]:
     """Run the app's loop on copies of the database and the mappings.
 
     Returns both as it left them, the mappings None when there are still none, and the foods without a lookup text.
@@ -197,7 +199,7 @@ def _run_app(database: bytes, mappings: bytes | None, recipes: CustomFoods, logg
             mappings_path.write_bytes(mappings)
         without_recipe = [name for name in logged.names if name not in recipes["by_food"]]
         texts, untranslated = resolve_and_sync_mappings(without_recipe, str(db_path), str(mappings_path), settings,
-                                                        usda.time_is_up)
+                                                        translating_is_up)
         with TinyDB(db_path) as db:
             enrich_all_foods(logged.names, texts, logged.macros["per_100g"], db, settings["usda_api_key"], recipes,
                              logged.macros["weight_unknown"], usda)
