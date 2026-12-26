@@ -40,6 +40,11 @@ def decimal(value: float | None) -> str | None:
     return None if value is None else f"{_round(value * 10) / 10:.1f}"
 
 
+def amount(value: float) -> str:
+    """With one decimal, and none when it is zero."""
+    return f"{round(value, 1):.1f}".removesuffix(".0")
+
+
 def kg(value: float | None) -> str | None:
     return None if value is None else f"{decimal(value)} kg"
 

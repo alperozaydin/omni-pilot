@@ -70,11 +70,11 @@ def not_counted(coverage: CoverageResult) -> tuple[list[tuple[str, str]], float]
 
 and in `server/formats.py`: `amount(value: float) -> str` (`_amount`).
 
-- [ ] **Step 1: Failing tests.** `test_it_needs_neither_an_installed_package_nor_the_server`, like the one at the end of `test_micronutrients.py`. `test_foods_that_were_not_counted` for `not_counted`: one food per reason → names, `"lookup failed"`, `"not translated"`, `"not in USDA"` in this order, and the sum of the three shares. The other functions are covered by the tests of the tool.
-- [ ] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_shown_figures.py`, expect FAIL (no module).
-- [ ] **Step 3: Move the code.** The tool imports the functions, and nothing stays there twice. Add `shown_figures` to the list of `server` in `infra/build.sh`, after `micronutrients`.
-- [ ] **Step 4: Run** `uv run --group cloud pytest tests_cloud` and `uv run --group infra pytest infra/tests`, expect PASS with no existing test changed.
-- [ ] **Step 5: Commit** `refactor: move the rules for shown figures out of the MCP tool (BAR-193)`
+- [x] **Step 1: Failing tests.** `test_it_needs_neither_an_installed_package_nor_the_server`, like the one at the end of `test_micronutrients.py`. `test_foods_that_were_not_counted` for `not_counted`: one food per reason → names, `"lookup failed"`, `"not translated"`, `"not in USDA"` in this order, and the sum of the three shares. The other functions are covered by the tests of the tool.
+- [x] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_shown_figures.py`, expect FAIL (no module).
+- [x] **Step 3: Move the code.** The tool imports the functions, and nothing stays there twice. Add `shown_figures` to the list of `server` in `infra/build.sh`, after `micronutrients`.
+- [x] **Step 4: Run** `uv run --group cloud pytest tests_cloud` and `uv run --group infra pytest infra/tests`, expect PASS with no existing test changed.
+- [x] **Step 5: Commit** `refactor: move the rules for shown figures out of the MCP tool (BAR-193)`
 
 ---
 

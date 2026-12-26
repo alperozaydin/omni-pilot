@@ -5,11 +5,10 @@ The figures and the statuses are the analysis's own (`micronutrients.py`). Here 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
 from datetime import date, timedelta
 from math import floor
 
-from omni_pilot.analyzer import NutrientResult, determine_status
+from omni_pilot.analyzer import NutrientResult
 from omni_pilot_cloud import SUPPLEMENTS_KEY
 from omni_pilot_cloud.days import day, day_ranges
 from omni_pilot_cloud.micronutrients import (
@@ -23,17 +22,24 @@ from omni_pilot_cloud.micronutrients import (
 )
 from omni_pilot_cloud.server.answer import Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import DataAge, data_age
-from omni_pilot_cloud.server.formats import letters, load, one_line, whole
+from omni_pilot_cloud.server.formats import amount, letters, load, one_line, whole
 from omni_pilot_cloud.server.periods import whole_period
+from omni_pilot_cloud.shown_figures import (
+    MOST_SOURCES,
+    NO_DATA,
+    TOO_FEW_DAYS,
+    eaten,
+    figure_above_limit,
+    is_lower_bound,
+    not_counted,
+    share,
+    status,
+)
 
-_NO_DATA = "no data"
-_TOO_FEW_DAYS = "too few days"
-_ORDER = (*(STATUS_WORDS[status] for status in ("high", "deficient", "low", "ok")), _TOO_FEW_DAYS, _NO_DATA)
+_ORDER = (*(STATUS_WORDS[status] for status in ("high", "deficient", "low", "ok")), TOO_FEW_DAYS, NO_DATA)
 _COLUMNS = ("Nutrient", "Per day", "Target", "Share", "Status", "Period", "Supplement")
 _COLUMNS_OF_NAMED_DAYS = tuple("Limit" if name == "Period" else name for name in _COLUMNS)
-_MOST_SOURCES = 3  # of a nutrient, or of a figure above its limit
 _MOST_NAMED = 30  # foods per period that weren't counted
-_UNCOUNTED = (("lookup_failed", "lookup failed"), ("untranslated", "not translated"), ("not_in_usda", "not in USDA"))
 _FEWEST_UNCERTAIN = 10  # percent of a period's calories, below that its doubts aren't mentioned
 _MOST_UNCERTAIN = 3  # foods per period
 _AT_LEAST = ('"At least" means that some of the foods eaten weren\'t counted or that USDA has no value for them, so '
@@ -113,7 +119,7 @@ def _overview(found: Micronutrients, first: date | None, last: date, *, with_foo
     needed = sorted({one.needed for one in nutrients if not one.judged})
     if needed:
         notes.append(_too_few_days(needed))
-    if any(map(_is_lower_bound, nutrients)):
+    if any(map(is_lower_bound, nutrients)):
         notes.append(_AT_LEAST)
     if supplements != "ok":
         what = "is missing in S3" if supplements == "missing" else "can't be used"
@@ -140,15 +146,15 @@ def _too_few_days(needed: list[int]) -> str:
 
 
 def _place(one: Nutrient) -> tuple[int, bool, int]:
-    share = _share(one)
-    return _ORDER.index(_status(one)), share is None, share or 0
+    percent = share(one)
+    return _ORDER.index(status(one)), percent is None, percent or 0
 
 
 def _row(one: Nutrient, without_supplement: str | None) -> tuple[str | None, ...]:
-    share = _share(one)
-    supplement = without_supplement if one.supplement is None else f"{_amount(one.supplement)} {one.unit}"
-    return (one_line(one.name), _per_day(one), f"{load(one.target)} {one.unit}", None if share is None else f"{share}%",
-            _status(one), _period_or_limit(one), supplement)
+    percent = share(one)
+    supplement = without_supplement if one.supplement is None else f"{amount(one.supplement)} {one.unit}"
+    return (one_line(one.name), _per_day(one), f"{load(one.target)} {one.unit}",
+            None if percent is None else f"{percent}%", status(one), _period_or_limit(one), supplement)
 
 
 def _period_or_limit(one: Nutrient) -> str:
@@ -164,62 +170,16 @@ def _per_day(one: Nutrient) -> str | None:
     """The amount. When it may be too low, also how much of the food USDA has a value for."""
     if one.figures is None:
         return None
-    amount = f"{_amount(_eaten(one.figures))} {one.unit}"
-    if not _is_lower_bound(one):
-        return amount
+    average = f"{amount(eaten(one.figures))} {one.unit}"
+    if not is_lower_bound(one):
+        return average
     measured = one.figures["coverage_pct"]  # None when no food has a weight
-    return f"at least {amount}" + ("" if measured is None else f" (USDA data: {_amount(measured)}%)")
+    return f"at least {average}" + ("" if measured is None else f" (USDA data: {amount(measured)}%)")
 
 
-def _is_lower_bound(one: Nutrient) -> bool:
-    """Whether the true amount can be higher and the answer has to say so.
-
-    With a status, the analysis decides it: only below target, because a target that is reached stays reached. Without
-    one, the amount is the whole answer, so every gap in the data counts.
-    """
-    if one.figures is None:
-        return False
-    return one.figures["is_floor"] or (not one.judged and one.figures["coverage_pct"] != 100)
-
-
-def _status(one: Nutrient) -> str:
-    if one.figures is None:
-        return _NO_DATA
-    return STATUS_WORDS[one.figures["status"]] if one.judged else _TOO_FEW_DAYS
-
-
-def _share(one: Nutrient) -> int | None:
-    """In percent of the target, from the amount as shown and rounded down: 99.6% isn't "100%, below target"."""
-    if one.figures is None or not one.target:
-        return None
-    return floor(100 * _eaten(one.figures) / one.target + 1e-9)
-
-
-def _eaten(figures: NutrientResult) -> float:
-    """The daily average as it was judged against the target, and against a limit that covers all of it."""
-    limit = figures["ul"] if figures["ul_applies_to"] is None else None
-    return _as_judged(figures["daily_avg"],
-                      lambda value: determine_status(value, figures["target"], limit) == figures["status"])
-
-
-def _as_judged(value: float, agrees: Callable[[float], bool]) -> float:
-    """The figure with one decimal that the analysis judged. It gives the figure with two, and rounding that again can
-    end on the other side of a target or a limit: 109.9499 was judged as 109.9, but 109.95 would read 110.
-
-    `agrees` says whether a figure fits the status. None does when the status is about another figure.
-    """
-    nearest = round(value, 1)
-    return next(filter(agrees, (nearest, round(value - 0.004, 1), round(value + 0.004, 1))), nearest)
-
-
-def _amount(value: float) -> str:
-    """With one decimal, and none when it is zero."""
-    return f"{round(value, 1):.1f}".removesuffix(".0")
-
-
-def _part(amount: float, total: float) -> str:
+def _part(part: float, total: float) -> str:
     """What a source has of the whole amount. A source is only named when it has some, so never as 0%."""
-    percent = whole(100 * amount / total)
+    percent = whole(100 * part / total)
     return "under 1%" if percent == "0" else f"{percent}%"
 
 
@@ -231,25 +191,25 @@ def _foods(one: Nutrient, figures: NutrientResult) -> str:
         return f"{one_line(one.name)}: {known} from food."
     total = sum(food["amount"] for food in foods) + (one.supplement or 0)
     shares = ", ".join(f"{one_line(food['name'])} {_part(food['amount'], total)}"
-                       for food in foods[:_MOST_SOURCES])
+                       for food in foods[:MOST_SOURCES])
     return f"{one_line(one.name)}: most from {shares}."
 
 
 def _limit(name: str, figures: NutrientResult, with_foods: bool) -> str:
     """The line for a nutrient above its limit. `with_foods` says that the nutrient has a line for its foods too."""
     limit, unit = figures["ul"], figures["unit"]
-    amount = f"{one_line(name)}: {_amount(_as_judged(figures['ul_figure'], lambda value: value > limit))} {unit}"
+    figure = f"{one_line(name)}: {amount(figure_above_limit(figures))} {unit}"
     above = f"is above the limit of {load(limit)} {unit}"
     if figures["ul_applies_to"] == "supplements":
-        return f"{amount} a day from supplements {above}, which covers only supplements."
+        return f"{figure} a day from supplements {above}, which covers only supplements."
     if figures["ul_applies_to"] is None and with_foods:  # they would be the same foods
-        return f"{amount} a day {above}."
+        return f"{figure} a day {above}."
     sources = ", ".join(f"{one_line(source['name'])} {_part(source['amount'], figures['ul_figure'])}"
-                        for source in figures["high_sources"][:_MOST_SOURCES])
+                        for source in figures["high_sources"][:MOST_SOURCES])
     most = f" Most from: {sources}." if sources else ""
     if figures["ul_applies_to"] == "retinol":
-        return f"{amount} of retinol a day {above}, which covers only retinol.{most}"
-    return f"{amount} a day {above}.{most}"
+        return f"{figure} of retinol a day {above}, which covers only retinol.{most}"
+    return f"{figure} a day {above}.{most}"
 
 
 def _named_days(period: Period) -> list[Section]:
@@ -285,13 +245,12 @@ def _missing(period: Period) -> list[str]:
 def _not_counted(period: Period) -> list[str]:
     if period.result is None:
         return []
-    coverage = period.result["coverage"]
-    foods = [f"{one_line(food)} ({reason})" for kind, reason in _UNCOUNTED for food in coverage[f"{kind}_foods"]]
+    uncounted, percent = not_counted(period.result["coverage"])
+    foods = [f"{one_line(food)} ({reason})" for food, reason in uncounted]
     if not foods:
         return []
     more = f" and {len(foods) - _MOST_NAMED} more" if len(foods) > _MOST_NAMED else ""
-    share = sum(coverage[f"{kind}_weight_pct"] for kind, _ in _UNCOUNTED)
-    return [f"Not counted: {', '.join(foods[:_MOST_NAMED])}{more}, {_amount(share)}% of the food by weight."]
+    return [f"Not counted: {', '.join(foods[:_MOST_NAMED])}{more}, {amount(percent)}% of the food by weight."]
 
 
 def _uncertain(period: Period) -> list[str]:
