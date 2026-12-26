@@ -4,7 +4,7 @@ days that a question names. No S3.
 It picks the days, puts together what the app's Food Enrichment would have found for the foods eaten on them, and runs
 the app's own analysis once per period length. Nothing is looked up at USDA. Every connection has rows of sqlite3.Row.
 
-The MCP server runs this and has no `yaml`, and the ingest function will too, so it imports nothing of either.
+The MCP server runs this and has no `yaml`, and the ingest function runs it and has no server, so it imports neither.
 """
 from __future__ import annotations
 

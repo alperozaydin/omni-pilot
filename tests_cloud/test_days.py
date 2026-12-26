@@ -35,3 +35,4 @@ def test_day_ranges():
     every_other = [date(2025, 1, 1) + timedelta(days=2 * n) for n in range(62)]
     assert day_ranges(every_other[:50]).count(",") == 49 and "more" not in day_ranges(every_other[:50])
     assert day_ranges(every_other).endswith("Wed 9 Apr 2025 and 12 more")
+    assert day_ranges(every_other, most=62).count(",") == 61 and "more" not in day_ranges(every_other, most=62)

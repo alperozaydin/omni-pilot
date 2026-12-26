@@ -273,7 +273,7 @@ It opens the file in your editor (`$VISUAL`, else `$EDITOR`, else `nano`), check
 
 A change reaches the index within seconds. When a file is missing or invalid (you can still upload one some other way), nothing of it is used, everything else keeps working, and the daily check tells you. The messages name the line and the field, never a value.
 
-In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-off-for-now) uses the two files, and it is switched off for now. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
+In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-off-for-now) and `make analyze-cloud` use the two files, and both are switched off for now. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
 
 **Your foods:** the index also has the nutrients of every food you logged. They come from the app's three food files in the bucket: `food_db.json`, `food_mappings.yaml` and `custom_foods.yaml`. While the [food lookups](#what-am-i-low-in-switched-off-for-now) are switched off, the function only reads them. It looks up nothing at USDA and translates nothing, so a new food has no nutrients there until `analyze` has looked it up or a recipe covers it.
 
@@ -379,7 +379,17 @@ A tenth tool, **`get_micronutrients`**, is part of the server but switched off: 
 - **When USDA or Gemini fails:** calories and workouts are in the index before the lookups start, and what worked is saved. The lookups of one run end after 5 minutes, also when USDA is only slow, and translating ends after 2 of them, so that USDA still has its turn. A food name that Gemini gives no usable answer for stays untranslated and holds up no other food. AWS starts the function up to twice more for the rest. What still fails after that is tried again by the [daily check](#the-daily-check) every morning, and with the next export, recipe or lookup text. Until then the answer names these foods as not counted. The check sends an email when a key doesn't work, or when a food still fails after 3 mornings.
 - **Without a Gemini key** in AWS, new foods aren't translated, so each needs `make update-mapping`. As long as a food has no lookup text, every run that looks up foods counts as failed and is tried twice more, and the daily check reminds you of the missing key every week.
 
-The version that brings this tool has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
+**The full table on the Mac.** Claude keeps the details short. To see everything, with your AWS login:
+
+```bash
+make analyze-cloud                                   # each nutrient over its own number of days, up to today
+make analyze-cloud END=2026-12-14                    # the same, up to that day
+make analyze-cloud START=2026-12-01 END=2026-12-14   # exactly these days; without END up to today
+```
+
+It prints all 35 nutrients by category, with the same figures and statuses as Claude's answers. Below them it names every food that wasn't counted and every uncertain one, also below 10% of the calories, with the details: the USDA food and how far its macros are off, or the logged and the estimated weight. It also shows the recipes with their ingredients, the skipped foods and the share of fiber that MacroFactor logged. The function looks up new foods first, so it can take several minutes. When lookups fail, the table comes all the same, with the reason below it. A busy function is asked again for up to 2 minutes. The command needs no export and no local files, and it is switched off together with the tool.
+
+The version that brings `get_micronutrients` has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
 
 ### Connect Claude
 
@@ -452,6 +462,8 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
    make infra-deploy
    ```
    `OmniPilotData` has the bucket, so it has to exist before the other two are useful. If you deploy one stack at a time, start with it. The first deploy of `OmniPilotServer` waits some minutes until AWS has checked the new certificate through DNS.
+
+   `OmniPilotIngest` and `OmniPilotServer` both have the code that works out the nutrients. After a change to it, deploy both, or `make analyze-cloud` and Claude give different answers.
 5. In the AWS console, open IAM → Users → `omni-pilot-app` → Security credentials and create one access key. Paste it into the `s3` section of `config/settings.yaml` on the Mac and on the iPhone (and into the `OMNI_PILOT_S3_*` variables of a cloud environment). The stack deliberately creates no key, so the secret never lands in CloudFormation.
 6. In the same place, create one access key for `omni-pilot-phone` and type it into `My Workouts` on the iPhone, under **Automatic export… → Set up S3…**, with the bucket `omni-pilot-data` and the region `eu-central-1`. **Check** has to say "Connected". Keep the key nowhere else: if it gets lost, create a new one and delete the old one.
 7. After the first deploy of `OmniPilotIngest`, Amazon sends an email to confirm the address for the daily check. **Don't click its link.** An address confirmed that way can be unsubscribed by anyone who opens the unsubscribe link in a later email, also by a mail scanner. Instead:

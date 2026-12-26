@@ -762,6 +762,77 @@ def entry_point(store, lookups, monkeypatch):
     forget()
 
 
+ANALYZE = {"command": "analyze", "first": None, "last": "2026-01-03"}
+
+
+def test_the_analyze_command(store, log, lookups, beans):
+    """Beans are found, and Gemini has no text for the corn."""
+    store_config(store)
+    run(s3_event(_logged(store, BEANS, CORN)), store)
+    log()
+    answer = run(ANALYZE, store, lookups=lookups)
+    assert [without_duration(line) for line in log()] == [
+        {**FOUND, "outcome": "failed", "failed": 1}, {"job": "analyze", "outcome": "shown", "not_counted": 1}]
+    assert json.loads(json.dumps(answer))["analysis"]["last"] == "2026-01-03"
+    assert (answer["refused"], answer["lookups"]["failed"]) == (None, 1)
+
+    named = run({**ANALYZE, "first": "2026-01-02"}, store, lookups=lookups)
+    assert named["analysis"]["first"] == "2026-01-02"
+    assert run(ANALYZE, store, lookups=lookups)["analysis"]["first"] is None
+
+
+def test_a_refused_analysis_is_no_error(store, log, lookups, beans):
+    """Lambda logs the text of an error, and this one names a day."""
+    store_config(store)
+    run(s3_event(_logged(store, BEANS)), store)
+    log()
+    answer = run({**ANALYZE, "last": "2026-01-02"}, store, lookups=lookups)
+    assert (answer["analysis"], answer["lookups"]["failed"]) == (None, 0)
+    assert answer["refused"].startswith("There is no nutrition data up to Fri 2 Jan 2026.")
+    assert [without_duration(line) for line in log()] == [
+        FOUND, {"job": "analyze", "outcome": "refused", "reason": "no_data"}]
+
+
+def test_a_failed_analysis(store, log, lookups, monkeypatch, beans):
+    store_config(store)
+    run(s3_event(_logged(store, BEANS)), store)
+    monkeypatch.setattr("omni_pilot_cloud.analyze_job.full_analysis", _fail_with(KeyError("SECRET")))
+    with pytest.raises(IngestError, match="^the analysis failed: KeyError$") as raised:
+        run(ANALYZE, store, lookups=lookups)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    line = log()[-1]
+    assert (line["job"], line["outcome"], line["error"]) == ("analyze", "failed", "KeyError")
+    assert any(place.startswith("analyze_job.py:") for place in line["at"])
+
+
+@pytest.mark.parametrize(("trouble", "outcome"), [(None, "shown"), ("day", "refused"), ("crash", "failed")])
+def test_the_analysis_logs_nothing_private(store, capsys, caplog, monkeypatch, services, entry_point, trouble, outcome):
+    entry_point("on")
+    store_config(store)
+    services.texts = {"SECRET-VALUE 1": "secret-value one"}
+    services.foods = {7777: usda_food("SECRET-VALUE, raw", vitamin_c_mg=77.7)}
+    for key, body in food_files({}, {"SECRET-VALUE": {"foods": ["SECRET-VALUE 3"], "ingredients": {8888: 1}}}).items():
+        store.put(key, body)
+    run(s3_event(_logged(store, "SECRET-VALUE 1", "SECRET-VALUE 2", "SECRET-VALUE 3")), store)
+    if trouble == "crash":
+        monkeypatch.setattr("omni_pilot_cloud.analyze_job.full_analysis", _fail_with(ValueError("SECRET-VALUE 77.7")))
+    capsys.readouterr()
+    caplog.set_level(logging.DEBUG)
+    raised = None
+    event = {**ANALYZE, "first": "2026-01-01", "last": "2026-01-02" if trouble == "day" else "2026-01-04"}
+    try:
+        handler(event, None)
+    except IngestError as failure:
+        raised = failure
+    output = capsys.readouterr()
+    lines = [json.loads(line) for line in output.out.splitlines()]
+    assert [line["job"] for line in lines] == ["lookup", "analyze"] and lines[-1]["outcome"] == outcome
+    assert (output.err, caplog.records, raised is None) == ("", [], trouble != "crash")
+    text = (output.out + "".join(traceback.format_exception(raised) if raised else [])).lower()
+    for private in ("secret", "7777", "8888", "77.7", "2026", "jan"):
+        assert private not in text
+
+
 @pytest.mark.parametrize("switch", ["off", None, "ON", "true", ""])
 def test_with_the_switch_off(store, log, services, beans, entry_point, switch):
     made = entry_point(switch)
@@ -772,6 +843,10 @@ def test_with_the_switch_off(store, log, services, beans, entry_point, switch):
     assert handler(s3_event(*objects), None) == {"processed": 3}
     assert made == ["s3"] and _steps(log()) == []
     assert (services.requests, services.keys) == ([], set())
+    answer = handler(ANALYZE, None)
+    assert answer["refused"].startswith("The analysis in the cloud is switched off")
+    assert without_duration(log()[-1]) == {"job": "analyze", "outcome": "refused", "reason": "switched_off"}
+    assert (made, services.requests) == (["s3"], [])
     assert [versions(store, key) for key in FOOD_FILES] == [1, 1, 1]
 
 
