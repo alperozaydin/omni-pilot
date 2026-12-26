@@ -93,7 +93,8 @@ Open `config/settings.yaml` and add your API keys:
 # Get a free key at: https://fdc.nal.usda.gov/api-key-signup.html
 usda_api_key: "YOUR_USDA_API_KEY"
 
-# Gemini API key for smart food translation (Recommended)
+# Gemini API key for smart food translation (Recommended). Without it, every new food
+# needs a lookup text from you: make update-mapping
 # Get a free developer key at: https://aistudio.google.com/
 gemini_api_key: "YOUR_GEMINI_API_KEY"
 gemini_model: "gemini-flash-latest"  # default model
@@ -163,6 +164,8 @@ make update-mapping FOOD="Magnesium Kapsel" QUERY=skip
 python -m omni_pilot.cli update-mapping "Haferflocken" "cereals, oats, dry"
 ```
 
+Without a Gemini key, set the text of every new food this way. Until a food has one, it isn't looked up, and the report lists it under "Not translated".
+
 The food must be one you logged (the name exactly as in MacroFactor; a near miss is refused with suggestions). The command writes the database and `config/food_mappings.yaml`, pulls from S3 before and pushes after when S3 is configured, and takes effect on the next `analyze`. A custom recipe for the food still takes precedence.
 
 ---
@@ -222,7 +225,7 @@ The S3 bucket holds the one shared copy of `food_db.json`, `food_mappings.yaml`,
 - **When a push is refused.** The error says `changed in S3 since it was downloaded`, and nothing more is uploaded. This happens when someone else set the lookup text of a food you changed too, or approved or deferred its match (the error names these foods), and when `custom_foods.yaml` changed both here and in S3, because it is never merged. After `analyze`, run it again: it pulls the new version first. After `make push`, run `make pull` (it replaces your local changes), redo them, then push again. Only when the error says that your local changes are kept (S3 changed 4 times in a row), just run `make push` again.
 - **`analyze` saves its results.** After the reports, it uploads the analysed export (named `exports/<first date>_<last date>_<hash>.xlsx`, so the same file is stored once; the dates are those of the logged food, or of the days and workouts when the export has no food) and then the changed data files. If that fails, the reports are still written, a red `Results were not saved to S3: … Run analyze again.` line follows, and the command exits with code 1. If the pull at the start fails, nothing runs and no report is written.
 - **An export without food is kept too.** When a MacroFactor export has only strength data, `analyze` uploads it and writes no report, so `reports/latest.html` stays the last real one. Without S3, or when the file has no dates, it stops with an error (exit code 1). `push --export FILE` uploads such an export as well.
-- The bucket keeps old versions of every file for 30 days after they are replaced, so a bad push can be undone in the AWS console.
+- The bucket keeps old versions of every file for 30 days after they are replaced, so a bad push can be undone in the AWS console. For `food_mappings.yaml`, download the old version and upload it again instead of copying it inside S3: once the [food lookups](#what-am-i-low-in-switched-off-for-now) are on, a copy can count as the function's own file, and then starts none.
 
 ---
 
@@ -272,9 +275,9 @@ A change reaches the index within seconds. When a file is missing or invalid (yo
 
 In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-off-for-now) uses the two files, and it is switched off for now. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
 
-**Your foods:** the index also has the nutrients of every food you logged. They come from the app's three food files in the bucket: `food_db.json`, `food_mappings.yaml` and `custom_foods.yaml`. The function only reads them. It looks up nothing at USDA and translates nothing, so a new food has no nutrients there until `analyze` has looked it up or a recipe covers it.
+**Your foods:** the index also has the nutrients of every food you logged. They come from the app's three food files in the bucket: `food_db.json`, `food_mappings.yaml` and `custom_foods.yaml`. While the [food lookups](#what-am-i-low-in-switched-off-for-now) are switched off, the function only reads them. It looks up nothing at USDA and translates nothing, so a new food has no nutrients there until `analyze` has looked it up or a recipe covers it.
 
-- A new recipe or a changed lookup text reaches the index within seconds after it is in the bucket (`make push`, `make update-mapping` or `analyze`), without a new export. A food with a new lookup text counts again when `analyze` has looked it up, and a recipe counts when `analyze` has fetched all of its ingredients once.
+- A new recipe or a changed lookup text reaches the index within seconds after it is in the bucket (`make push`, `make update-mapping` or `analyze`), without a new export. A food with a new lookup text counts again once it has been looked up, and a recipe counts once all of its ingredients have been fetched.
 - When only `food_db.json` changes, the daily check picks it up, unless a new export or a change to one of the other two files comes first.
 - When one of the three files is broken, the nutrients of the last valid files stay in use, and workouts and exports arrive as before. The function's log names the file, and the recipe by its number. The daily check sends no email about a food file yet. After a rebuild of the index there are no nutrients until the file is fixed.
 
@@ -286,7 +289,7 @@ make rebuild-index
 
 It waits for the result, prints how many workouts and exports are in the index (`Health Index rebuilt: 3 workouts, 2 exports`) and names every file that could not be indexed (exit code 1 then). Run it after a deploy that changes the index's tables (`SCHEMA_VERSION` in `src/omni_pilot_cloud/health_index.py`); otherwise the next new workout or export starts the rebuild.
 
-The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and never a file name from the phone, a food, an exercise or another value from a file.
+The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has one line per file with the job, the outcome and the duration, and one with counts each time it looks up foods. It never has a file name from the phone, a food, a lookup text, a key, an exercise or another value from a file.
 
 ### The Daily Check
 
@@ -356,13 +359,19 @@ The workout from the watch counts, and MacroFactor adds the sets to it. A sessio
 
 ### What Am I Low In? (switched off for now)
 
-A tenth tool, **`get_micronutrients`**, is part of the server but switched off: no client sees it until `MICRONUTRIENTS_SWITCHED_ON` in `infra/app.py` is `True` and `OmniPilotServer` is deployed. With it you can ask "What am I low in?" or "Do I get enough iron?", and also "Which foods does my iron mostly come from?" or "How much vitamin A did I eat yesterday?".
+A tenth tool, **`get_micronutrients`**, is part of the server but switched off: no client sees it until `MICRONUTRIENTS_SWITCHED_ON` in `infra/app.py` is `True` and `OmniPilotIngest` and `OmniPilotServer` are deployed. The same switch turns on the lookups of new foods (below), which need [their keys](#keys-for-the-food-lookups) first. With it you can ask "What am I low in?" or "Do I get enough iron?", and also "Which foods does my iron mostly come from?" or "How much vitamin A did I eat yesterday?".
 
 - **What it shows:** all 35 nutrients per day, from food and supplements, with your target, the share of it, and a status: `above limit`, `far below target`, `below target`, `ok`, or `no data` for a nutrient whose period has no day that counts. It is the only tool with a status, which is about intake and shows no deficiency. The figures are worked out like those of `make analyze`. When you ask about single nutrients, it shows only these, each with the 3 foods it mostly comes from.
 - **Which days:** each nutrient is averaged over its own number of fully logged days up to today (`averaging_period_days` in `reference_ranges.yaml`). When days are missing, it goes back further, over at most twice as many calendar days. The answer names the days it left out and why: no export yet, no food, partly logged, only a total, a missing column, or no food that could be counted.
 - **Certain days:** when you ask about a day or a period, the answer covers exactly those days. It leaves out the status of every nutrient that needs more fully logged days than there are, and shows `too few days` instead, because one day says little about whether you get enough. Partly logged days are left out too, unless you ask for one alone, such as today: then it is shown and marked.
 - **What is missing:** foods that couldn't be counted are named with the reason, such as `Test Cake (lookup failed)`, with their share of the food by weight. "At least 6 mcg" means that some of the foods weren't counted or that USDA has no value for them. When 10% of the calories or more come from foods with an uncertain match or weight, the answer names the share and up to 3 of these foods.
 - **Supplements:** past days count with the supplements in `supplements.yaml` today. Without a valid file they count as none, and the answer says so. Without a valid `reference_ranges.yaml` there are no figures, only the reason.
+
+**New foods are looked up by themselves** once the switch is on. After a new export, a changed recipe or a changed lookup text, `omni-pilot-ingest` translates new foods with Gemini, looks them up at USDA by the rules of `make analyze`, and saves the results to `food_db.json` and `food_mappings.yaml`. So sharing an export from the phone is enough.
+
+- **Your decisions stay:** a match that you or the daily review approved is never picked again, unless you change the lookup text or the entry is damaged. When you change a food while the function is looking it up, your version wins. The function never writes `custom_foods.yaml`.
+- **When USDA or Gemini fails:** calories and workouts are in the index before the lookups start, and what worked is saved. AWS starts the function up to twice more for the rest. What still fails after that waits for the next export, recipe or lookup text, and the answer names these foods as not counted. The daily check doesn't look up foods, and sends no email about them yet.
+- **Without a Gemini key** in AWS, new foods aren't translated, so each needs `make update-mapping`.
 
 The version that brings this tool has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
 
@@ -408,7 +417,7 @@ Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`),
 Three stacks are defined with AWS CDK in `infra/`, all in `eu-central-1`:
 
 - **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and two IAM users. `omni-pilot-app` can list the bucket, read and write the three data files and `exports/`, and delete nothing. `omni-pilot-phone`, for the `My Workouts` app, can upload to `workouts/`, `manual/` and `macrofactor/` and delete under `workouts/`, and can't read or list anything.
-- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5.
+- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5. The function can read the uploads, the archive, the exports, the index, your own files, the three food files and the two [keys for the food lookups](#keys-for-the-food-lookups). It can write the archive, the exports, the index, `food_db.json` and `food_mappings.yaml`, and delete nothing.
 - **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function can read the Health Index, the archived workouts and the fingerprints of the tokens. It can write nothing but its own log, and delete nothing.
 
 You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). The server also needs a domain of yours with a hosted zone in Route 53, in the same account. Docker is not needed.

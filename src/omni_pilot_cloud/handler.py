@@ -1,4 +1,5 @@
-"""Entry point of the Lambda function: picks the job from the event, and decides if the run failed."""
+"""Entry point of the Lambda function: picks the job from the event, starts the lookup step after new files that may
+bring foods, and decides if the run failed."""
 from __future__ import annotations
 
 import logging

@@ -1,4 +1,5 @@
 """Raw Archive, the user's own files and the food files to Health Index: one file at a time, or all of them again.
+After the lookup step, only the Food Catalog.
 
 The index is one object in S3. It is read, changed in a temporary folder and written back only
 if nothing else has written it since. Otherwise the job starts again from the new index.
