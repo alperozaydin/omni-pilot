@@ -111,14 +111,13 @@ As of 26 Dec 2026:
 | Both pull requests of BAR-194 are ready | Done. Both merge cleanly with their `main` as of today |
 | The switch's own pull request is ready | Open |
 | The script is rehearsed | Open |
-| **Enough logged food** | Open: 7 fully logged days within the last 14 |
 
-- **Why enough food:** 29 of the 35 nutrients look back at most 14 days. With fewer days, the first overview on the iPhone would look broken, although it is right.
+- **Recently logged food is no condition** (decided with the user). The comparison uses past days. But 29 of the 35 nutrients look back at most 14 days, so without recent food an overview up to today shows them with few days or as "no data", which is right. Questions and commands that need full figures therefore end on the last fully logged day.
 - **The switch's pull request** changes `MICRONUTRIENTS_SWITCHED_ON` to `True` and the two tests that expect `False`, which are then called `test_the_switch_is_on`. It changes no text, also not in `CLAUDE.md`: #56 already describes the switch as on and no longer names these tests. It is a draft and says that it isn't merged before the switch day.
 
 **The day before,** in this order:
 
-1. The user shares a new MacroFactor export. It is also the check that BAR-191 left open: it gets indexed, nothing is looked up, and no food file changes. The result is noted there.
+1. The user shares a new MacroFactor export, also when it has no new food. It is the check that BAR-191 left open: it gets indexed, nothing is looked up, and no food file changes. The result is noted there.
 2. The checkout on the Mac is brought up to `main`, and `make pull` gets the food files and all exports.
 3. The old `analyze` runs once for the newest export. That is the open run since the go-live, and it gives the new foods their lookup texts and matches. It doesn't run for older exports, so that the missing ingredients are left for the cloud.
 4. The food review at 9:00 the next morning judges these matches. What it leaves for the user can stay as it is.
@@ -152,12 +151,12 @@ One sitting after the 9:00 review and before the next check at 8:00. Until the e
 **4. Compare**
 
 - Copy the new food files and the index, and run B, C and D.
-- Ask Claude for the overview once, here with the connector on the Mac. It has to show the same figures as `make analyze-cloud` for the same days. The tool is new for the client, so the connector may have to be reconnected.
+- Ask Claude for the overview up to the last fully logged day once, here with the connector on the Mac. It has to show the same figures as `make analyze-cloud` for the same days. The tool is new for the client, so the connector may have to be reconnected.
 - Note in BAR-195: the number of differences per export and reason, and the run time and memory of both functions from their logs, for the check, for `make analyze-cloud` and for a question.
 
 **5. Remove the old way,** in the order of BAR-194 ("What the switch day gets from this")
 
-1. Save the output of `make analyze-cloud`: with `END=` yesterday, and for the days of one compared export. Repeat it first if a run looked up foods.
+1. Save the output of `make analyze-cloud`: with `END=` the last fully logged day instead of yesterday, so that both period lengths have figures, and for the days of one compared export. Repeat it first if a run looked up foods.
 2. Merge the switch, then my-skills #12. Drafts are marked as ready first.
 3. Install both skills from `my-skills` on the branch of #56, with the command and the checks in BAR-195. Bring the branch up to `main`, run all tests, and merge it.
    - **This gives a conflict in `infra/app.py`,** because #56 changes the comment right above the switch. The comment comes from #56, the `True` from `main`. With the `False` of #56, the second deploy would turn everything off again. `test_the_switch_is_on` fails then.
@@ -166,10 +165,10 @@ One sitting after the 9:00 review and before the next check at 8:00. Until the e
 
 **6. Finish**
 
-- On the iPhone, the user asks Claude for the overview. All 35 rows are shown.
+- On the iPhone, the user asks Claude for the overview. All 35 rows are shown, some of them possibly as "no data".
 - The user deletes the Shortcut and stops sharing its link.
 - `make analyze`, `make pull`, `make push` and `recipe_tool.py check` work from `main`.
-- BAR-196 gets its due date: two weeks later, and never later than 30 days after the switch.
+- BAR-196 gets its due date: two weeks after food is logged again, because only new foods show that the lookups work every day. It is never later than 30 days after the switch.
 - Everything in `~/omni-pilot-switch/` except `saved/` is deleted, also the saved outputs and the settings file with the USDA key.
 - BAR-194 is set to Done.
 
@@ -207,7 +206,8 @@ The ticket's description stays as it is. This design goes further in these point
 - Three exports instead of two.
 - Four runs per export instead of one comparison.
 - The new foods get their lookup texts before the day, not on it.
-- Enough logged food is a condition for the day.
+- The saved output ends on the last fully logged day, not yesterday.
+- The two weeks until the cleanup start when food is logged again.
 - `custom_foods.yaml` is saved too, because the old version needs it.
 - Claude is asked once before the merge, not only on the iPhone after it.
 
