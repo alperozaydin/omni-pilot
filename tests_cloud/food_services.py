@@ -91,8 +91,9 @@ class FoodServices:
             "foodNutrients": [{"nutrientNumber": number, "value": value} for number, value in food["amounts"].items()],
         } for fdc_id, food in self.foods.items() if food["description"].lower().startswith(first_word)]}
 
-    def _group(self, fdc_ids: list[int]) -> list[dict]:
-        return [self._abridged(fdc_id) for fdc_id in fdc_ids if fdc_id in self.foods.keys() - self.left_out]
+    def _group(self, fdc_ids: list[int]) -> list[dict] | dict:
+        found = [self._abridged(fdc_id) for fdc_id in fdc_ids if fdc_id in self.foods.keys() - self.left_out]
+        return found or {}  # as USDA answers when it knows none of them
 
     def _abridged(self, fdc_id: int) -> dict:
         food = self.foods[fdc_id]

@@ -1980,6 +1980,13 @@ class TestFetchMissingIngredients:
         # Asked for alone, 11 is there after all
         assert (usda.single, self._stored(db), run.gone, run.failed) == ([11, 12], [11, 12], set(), set())
 
+    def test_a_group_without_any_known_id(self, usda, db, run):
+        """USDA answers {} then, not an empty list."""
+        usda.answers = {(12, 13): {}, 12: 404, 13: 404}
+        fetch_missing_ingredients(_recipe_for_a(12, 13), db, "key", run)
+        assert usda.sent == [(12, 13), 12, 13]
+        assert (run.gone, run.failed, run.stopped) == ({12, 13}, set(), None)
+
     def test_a_group_that_worked_starts_the_count_again(self, usda, db, run):
         groups = [tuple(range(start, start + 20)) for start in range(1, 101, 20)]
         usda.answers = {groups[0]: 500, groups[1]: 500, groups[3]: 500, groups[4]: 500}
@@ -1999,7 +2006,8 @@ class TestFetchMissingIngredients:
         assert (self._stored(db), run.failed) == (list(range(1, 21)), set(range(21, 46)))
 
     @pytest.mark.parametrize("answer", [
-        "<html>down</html>", "null", {}, {"fdcId": 11, "foodNutrients": []}, 500, requests.Timeout("slow"),
+        "<html>down</html>", "null", {"error": "down"}, {"fdcId": 11, "foodNutrients": []}, 500,
+        requests.Timeout("slow"),
     ])
     def test_a_group_without_a_list_of_foods_failed_as_a_whole(self, usda, db, run, answer):
         usda.answers = {(11, 12): answer}

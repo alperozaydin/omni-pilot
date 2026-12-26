@@ -463,7 +463,8 @@ def fetch_usda_food(fdc_id: int, api_key: str, run: UsdaRun | None = None) -> di
 def _fetch_group(fdc_ids: list[int], api_key: str, run: UsdaRun) -> list[dict] | None:
     """The usable foods USDA gives for up to USDA_GROUP IDs, in the form of search hits; None when the request failed.
 
-    A group that USDA refuses has none, because a single mistyped ID can be the reason.
+    A group that USDA refuses has none, because a single mistyped ID can be the reason. Neither has one whose IDs USDA
+    doesn't know at all: its answer is {} then, not an empty list.
     """
     try:
         resp = _ask_usda(
@@ -473,7 +474,7 @@ def _fetch_group(fdc_ids: list[int], api_key: str, run: UsdaRun) -> list[dict] |
             logger.warning("USDA gave no foods for a group of FDC IDs (%s), asking for each alone", resp.status_code)
             return []
         resp.raise_for_status()
-        foods = _usda_json(resp, lambda raw: isinstance(raw, list), run)
+        foods = _usda_json(resp, lambda raw: isinstance(raw, list) or raw == {}, run)
     except requests.RequestException as e:
         logger.error("USDA request failed for FDC IDs %s: %s", ", ".join(map(str, fdc_ids)), e)
         return None

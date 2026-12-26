@@ -239,6 +239,14 @@ def test_ingredients_of_a_recipe(store, services):
     assert services.requests == [("foods", [501, 502, 999]), ("food", 502), ("food", 999)]
 
 
+def test_a_wrong_id_that_is_the_only_one_missing_fails_no_run(store, services):
+    """Otherwise a mistyped ID in a recipe would make every later run fail."""
+    log(store, "Test Salad")
+    put_all(store, food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {999: 1}}}))
+    assert look_up_foods(store, KEYS, "model") == NOTHING._replace(counts={"gone": 1})
+    assert services.requests == [("foods", [999]), ("food", 999)]
+
+
 def test_without_a_usable_index_nothing_is_looked_up(store, services):
     store_exports(store, export_file(foods=[meal(BEANS)]))
     for body in (None, b"SECRET"):
