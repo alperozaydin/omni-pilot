@@ -110,7 +110,6 @@ def workspace(tmp_path, monkeypatch, mocker):
 
     usda = FakeUsda()
     mocker.patch("omni_pilot.enricher._SESSION.get", side_effect=usda)
-    mocker.patch("omni_pilot.enricher.time.sleep")
     mocker.patch(
         "omni_pilot.translator.requests.post",
         side_effect=AssertionError("Gemini must never be called in tests"),

@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import logging
 import re
-import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
 from datetime import date
-from typing import Literal, TypedDict
+from typing import Any, Literal, TypedDict
 
 import requests
 from tinydb import Query, TinyDB
@@ -128,28 +128,122 @@ def clean_query(query: str) -> str:
     return " ".join(_UNSAFE_QUERY_CHARS.sub(" ", query).split())
 
 
-def _usda_get(url: str, params: dict, api_key: str) -> requests.Response:
-    """GET from the USDA API, waiting and retrying once on a rate limit (429).
+# Why a run sends USDA nothing more
+Stop = Literal["no_key", "key_refused", "rate_limited", "failures"]
+# What came of one request: USDA answered it, was not there for it (counts towards
+# the failures in a row), or it was turned down or never sent.
+Outcome = Literal["answered", "unavailable", "refused"]
+USDA_FAILURES_IN_A_ROW = 3
 
-    The key goes in a header, not the query string: requests includes the URL
-    in its error messages, which are logged.
+
+class UsdaRun:
+    """The USDA requests of one run: which lookups failed, and whether to ask any further.
+
+    Without a stop, an outage would cost every food its own timeout, and a used-up
+    limit or a refused key would be asked in vain for each. Nothing starts a
+    stopped run again. `failed` holds the food names and USDA IDs whose last lookup
+    failed, `gone` the IDs USDA doesn't have.
     """
-    headers = {"X-Api-Key": api_key}
-    resp = _SESSION.get(url, params=params, headers=headers, timeout=USDA_TIMEOUT)
-    if resp.status_code == 429:
-        logger.warning("USDA API rate limit hit, waiting 5 seconds...")
-        time.sleep(5)
-        resp = _SESSION.get(url, params=params, headers=headers, timeout=USDA_TIMEOUT)
+
+    def __init__(self, stopped: Stop | None = None):
+        self.stopped = stopped
+        self.failed: set[str | int] = set()
+        self.gone: set[int] = set()
+        self._failures_in_a_row = 0
+        self._outcomes: set[Outcome] = set()
+
+    @contextmanager
+    def lookup(self, *labels: str | int) -> Iterator[None]:
+        """One food or one group of ingredients, however many requests it takes.
+
+        It failed when any of its requests did, even if the food has a match. A
+        lookup without a request changes nothing about the failures in a row, and
+        neither does one USDA only refused: three bad lookup texts would otherwise
+        block all foods after them.
+        """
+        self._outcomes.clear()
+        yield
+        if self._outcomes <= {"answered"}:
+            self.failed.difference_update(labels)
+        else:
+            self.failed.update(labels)
+        if "unavailable" in self._outcomes:
+            self._failures_in_a_row += 1
+            if self._failures_in_a_row >= USDA_FAILURES_IN_A_ROW and self.stopped is None:
+                self.stopped = "failures"
+        elif self._outcomes == {"answered"}:
+            self._failures_in_a_row = 0
+
+    def note(self, outcome: Outcome) -> None:
+        """Add what came of a request to the lookup it belongs to."""
+        self._outcomes.add(outcome)
+
+
+def _usda_get(url: str, params: dict, api_key: str, run: UsdaRun | None = None) -> requests.Response:
+    """GET from the USDA API, unless the run has stopped, and tell the run what came of it.
+
+    A rate limit (429) is not tried again: USDA counts per hour. The key goes in a
+    header, not the query string: requests includes the URL in its error messages,
+    which are logged.
+    """
+    run = run or UsdaRun()
+    if run.stopped is not None:
+        run.note("refused")
+        raise requests.RequestException(f"not sent, the run has stopped ({run.stopped})")
+    try:
+        resp = _SESSION.get(url, params=params, headers={"X-Api-Key": api_key}, timeout=USDA_TIMEOUT)
+    except requests.RequestException:
+        run.note("unavailable")
+        raise
+    status = resp.status_code
+    # Asked for a food by its ID, a 404 says that USDA doesn't have it
+    if status < 400 or (status == 404 and url != USDA_SEARCH_URL):
+        run.note("answered")
+    elif status >= 500:
+        run.note("unavailable")
+    else:
+        run.note("refused")
+        if status == 429:
+            run.stopped = "rate_limited"
+        elif status in (401, 403):
+            run.stopped = "key_refused"
     return resp
 
 
-def search_usda(query: str, api_key: str) -> list[dict] | None:
+def _usda_json(resp: requests.Response, is_usable: Callable[[Any], bool], run: UsdaRun | None = None) -> Any:
+    """The JSON of a successful answer. One that is no JSON, or not what was asked for, counts as no answer."""
+    try:
+        answer = resp.json()
+    except requests.JSONDecodeError:
+        answer = None
+    if not is_usable(answer):
+        if run is not None:
+            run.note("unavailable")
+        raise requests.RequestException("the answer can't be read")
+    return answer
+
+
+def _is_food(raw: Any) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    nutrients = raw.get("foodNutrients", [])
+    return isinstance(nutrients, list) and all(isinstance(n, dict) for n in nutrients)
+
+
+def _is_search_result(raw: Any) -> bool:
+    """Without a list of foods it is no "nothing found", which would be kept for NOT_FOUND_TTL_DAYS."""
+    foods = raw.get("foods") if isinstance(raw, dict) else None
+    return isinstance(foods, list) and all(_is_food(food) for food in foods)
+
+
+def search_usda(query: str, api_key: str, run: UsdaRun | None = None) -> list[dict] | None:
     """Search USDA FoodData Central (SR Legacy and Foundation datasets).
 
     Returns up to SEARCH_PAGE_SIZE foods in USDA's ranking order, an empty
     list when there are no results (including an empty query after
-    cleaning), or None when the request itself fails. None is kept distinct
-    from [] so a caller can tell "nothing more to find" from "couldn't ask".
+    cleaning), or None when the request fails or its answer can't be read.
+    None is kept distinct from [] so a caller can tell "nothing more to find"
+    from "couldn't ask".
     """
     cleaned = clean_query(query)
     if not cleaned:
@@ -163,13 +257,13 @@ def search_usda(query: str, api_key: str) -> list[dict] | None:
     }
 
     try:
-        resp = _usda_get(USDA_SEARCH_URL, params, api_key)
+        resp = _usda_get(USDA_SEARCH_URL, params, api_key, run)
         resp.raise_for_status()
+        foods = _usda_json(resp, _is_search_result, run)["foods"]
     except requests.RequestException as e:
         logger.error("USDA API request failed for '%s': %s", cleaned, e)
         return None
 
-    foods = resp.json().get("foods", [])
     if not foods:
         logger.warning("No USDA results for query: '%s'", cleaned)
     return foods
@@ -182,7 +276,7 @@ def _nutrient_value(usda_food: dict, number: str) -> float | None:
     return None
 
 
-def get_food_candidates(query: str, api_key: str) -> tuple[list[Candidate], bool]:
+def get_food_candidates(query: str, api_key: str, run: UsdaRun | None = None) -> tuple[list[Candidate], bool]:
     """Collect USDA candidates for a query, ranked, without duplicates.
 
     Hits for the query itself come first, then hits for its head words alone
@@ -193,7 +287,7 @@ def get_food_candidates(query: str, api_key: str) -> tuple[list[Candidate], bool
     incomplete set should not be trusted as final, and no candidates from an
     incomplete set mean USDA could not be asked, not that it has no such food.
     """
-    hits = search_usda(query, api_key)
+    hits = search_usda(query, api_key, run)
     if hits is None:
         return [], False
     if not hits:
@@ -202,7 +296,7 @@ def get_food_candidates(query: str, api_key: str) -> tuple[list[Candidate], bool
     head_query = " ".join(head)
     complete = True
     if head_query and head_query != clean_query(query).lower():
-        head_hits = search_usda(head_query, api_key)
+        head_hits = search_usda(head_query, api_key, run)
         if head_hits is None:
             complete = False
         else:
@@ -263,25 +357,25 @@ def _usda_macros(usda_food: dict) -> UsdaMacros:
 FetchMiss = Literal["gone", "rate_limited", "failed"]
 
 
-def fetch_usda_food_or_miss(fdc_id: int, api_key: str) -> dict | FetchMiss:
+def fetch_usda_food_or_miss(fdc_id: int, api_key: str, run: UsdaRun | None = None) -> dict | FetchMiss:
     """Fetch one USDA food by its FoodData Central ID, or say why it could not be had.
 
     The abridged response names nutrients "number"/"amount"; they are
     converted to the search endpoint's "nutrientNumber"/"value" so the
     search-hit helpers read the result unchanged. A miss is "gone" (404: USDA
-    has no food with this ID), "rate_limited" (429 after `_usda_get`'s one
-    retry) or "failed" (any other error).
+    has no food with this ID), "rate_limited" (429) or "failed" (any other
+    error, an answer that can't be read, or a stopped `run`).
     """
     params = {"format": "abridged"}
     try:
-        resp = _usda_get(USDA_FOOD_URL.format(fdc_id=fdc_id), params, api_key)
+        resp = _usda_get(USDA_FOOD_URL.format(fdc_id=fdc_id), params, api_key, run)
         if resp.status_code == 404:
             return "gone"
         if resp.status_code == 429:
             logger.error("USDA request for FDC ID %s hit the rate limit", fdc_id)
             return "rate_limited"
         resp.raise_for_status()
-        food = resp.json()
+        food = _usda_json(resp, _is_food, run)
     except requests.RequestException as e:
         logger.error("USDA request failed for FDC ID %s: %s", fdc_id, e)
         return "failed"
@@ -296,9 +390,9 @@ def fetch_usda_food_or_miss(fdc_id: int, api_key: str) -> dict | FetchMiss:
     }
 
 
-def fetch_usda_food(fdc_id: int, api_key: str) -> dict | None:
+def fetch_usda_food(fdc_id: int, api_key: str, run: UsdaRun | None = None) -> dict | None:
     """Fetch one USDA food by ID; None on any failure (a 404 means the ID itself is wrong)."""
-    food = fetch_usda_food_or_miss(fdc_id, api_key)
+    food = fetch_usda_food_or_miss(fdc_id, api_key, run)
     if food == "gone":
         logger.error("USDA has no food with FDC ID %s — check custom_foods.yaml", fdc_id)
     return food if isinstance(food, dict) else None
@@ -311,6 +405,7 @@ def fill_retinol(
     fdc_id: int | None,
     api_key: str,
     label: str,
+    run: UsdaRun | None = None,
 ) -> tuple[dict, FetchMiss | None]:
     """Add retinol to a cached profile written before it was stored.
 
@@ -324,7 +419,7 @@ def fill_retinol(
     """
     if RETINOL_KEY in per_100g or fdc_id is None:
         return per_100g, None
-    raw = fetch_usda_food_or_miss(fdc_id, api_key)
+    raw = fetch_usda_food_or_miss(fdc_id, api_key, run)
     return _write_retinol(table, cond, per_100g, fdc_id, raw, label)
 
 
@@ -438,7 +533,7 @@ def backfill_retinol(
     return report
 
 
-def get_usda_food(fdc_id: int, db: TinyDB, api_key: str) -> UsdaFood | None:
+def get_usda_food(fdc_id: int, db: TinyDB, api_key: str, run: UsdaRun | None = None) -> UsdaFood | None:
     """Get a USDA food by ID from the usda_foods cache, fetching it on a miss.
 
     A cached entry is always reused; one written before retinol was stored gets
@@ -450,7 +545,7 @@ def get_usda_food(fdc_id: int, db: TinyDB, api_key: str) -> UsdaFood | None:
     if cached:
         entry = cached[0]
         per_100g, _ = fill_retinol(
-            table, Query().fdc_id == fdc_id, entry["per_100g"], fdc_id, api_key, f"FDC {fdc_id}"
+            table, Query().fdc_id == fdc_id, entry["per_100g"], fdc_id, api_key, f"FDC {fdc_id}", run
         )
         return UsdaFood(
             fdc_id=entry["fdc_id"],
@@ -460,7 +555,7 @@ def get_usda_food(fdc_id: int, db: TinyDB, api_key: str) -> UsdaFood | None:
             usda_macros=entry["usda_macros"],
         )
 
-    raw = fetch_usda_food(fdc_id, api_key)
+    raw = fetch_usda_food(fdc_id, api_key, run)
     if raw is None:
         return None
     food = UsdaFood(
@@ -504,7 +599,8 @@ def _match_from_entry(entry: dict, confidence: str | None = None) -> FoodMatch:
 
 
 def _with_retinol(
-    entry: dict, db: TinyDB, food_name: str, api_key: str, confidence: str | None = None
+    entry: dict, db: TinyDB, food_name: str, api_key: str, confidence: str | None = None,
+    run: UsdaRun | None = None,
 ) -> FoodMatch:
     """The cached match, with retinol filled into an entry written without it.
 
@@ -513,7 +609,7 @@ def _with_retinol(
     """
     per_100g, _ = fill_retinol(
         db, Query().original_name == food_name, entry["per_100g"],
-        entry.get("usda_fdc_id"), api_key, food_name,
+        entry.get("usda_fdc_id"), api_key, food_name, run,
     )
     return _match_from_entry({**entry, "per_100g": per_100g}, confidence)
 
@@ -538,6 +634,7 @@ def get_food_match(
     db: TinyDB,
     api_key: str,
     totals: LoggedTotals | None = None,
+    run: UsdaRun | None = None,
 ) -> FoodMatch | LookupMiss:
     """Get the USDA match and per-100g micro profile for a food.
 
@@ -571,19 +668,19 @@ def get_food_match(
                 if _is_fresh_not_found(entry):
                     return "not_in_usda"
             elif _is_current(entry) and _made_the_same_way(entry, totals):
-                return _with_retinol(entry, db, food_name, api_key)
+                return _with_retinol(entry, db, food_name, api_key, run=run)
             stale_entry = entry
         else:
             # Mapping changed: the old entry describes a different query
             logger.info("Mapping changed for '%s', refetching...", food_name)
             db.remove(Food.original_name == food_name)
 
-    candidates, complete = get_food_candidates(usda_query, api_key)
+    candidates, complete = get_food_candidates(usda_query, api_key, run)
     pick = matcher.pick_best(candidates, usda_query, logged, totals)
     if pick is None:
         if stale_entry is not None and not stale_entry.get("not_found"):
             logger.warning("Re-matching '%s' failed; keeping its previous USDA match", food_name)
-            return _with_retinol(stale_entry, db, food_name, api_key, confidence="unverified")
+            return _with_retinol(stale_entry, db, food_name, api_key, confidence="unverified", run=run)
         if not complete:
             # USDA could not be asked; an expired not-found record is still its last answer
             return "not_in_usda" if stale_entry is not None else "lookup_failed"
@@ -667,7 +764,7 @@ def count_outdated_matches(
 
 
 def _recipe_ingredients(
-    recipe: Recipe, db: TinyDB, api_key: str, fetched: dict[int, UsdaFood | None],
+    recipe: Recipe, db: TinyDB, api_key: str, fetched: dict[int, UsdaFood | None], run: UsdaRun,
 ) -> list[tuple[float, UsdaFood]] | None:
     """Each ingredient's share and USDA food, or None if any is unavailable.
 
@@ -678,7 +775,8 @@ def _recipe_ingredients(
     for ingredient in recipe["ingredients"]:
         fdc_id = ingredient["fdc_id"]
         if fdc_id not in fetched:
-            fetched[fdc_id] = get_usda_food(fdc_id, db, api_key)
+            with run.lookup(fdc_id):
+                fetched[fdc_id] = get_usda_food(fdc_id, db, api_key, run)
         food = fetched[fdc_id]
         if food is None:
             logger.error("Recipe '%s': USDA food %s is unavailable", recipe["name"], fdc_id)
@@ -696,6 +794,7 @@ def enrich_all_foods(
     custom_foods: CustomFoods | None = None,
     untranslated: Collection[str] = frozenset(),
     weight_unknown: dict[str, LoggedTotals] | None = None,
+    run: UsdaRun | None = None,
 ) -> EnrichmentResult:
     """Enrich all foods with USDA micro data.
 
@@ -710,6 +809,9 @@ def enrich_all_foods(
 
     A food in `weight_unknown` (every logged weight a placeholder) is matched
     by the proportions of its summed macros instead of `logged_macros`.
+
+    Once `run` stops, what the database can't answer goes into lookup_failed
+    without a request. Pass one to learn what failed and why, or to go on with it.
     """
     if custom_foods is None:
         custom_foods = no_custom_foods()
@@ -719,12 +821,14 @@ def enrich_all_foods(
     }
     if weight_unknown is None:
         weight_unknown = {}
+    if run is None:
+        run = UsdaRun()
     fetched: dict[int, UsdaFood | None] = {}
 
     for food_name in food_names:
         recipe_name = custom_foods["by_food"].get(food_name)
         if recipe_name is not None:
-            ingredients = _recipe_ingredients(custom_foods["recipes"][recipe_name], db, api_key, fetched)
+            ingredients = _recipe_ingredients(custom_foods["recipes"][recipe_name], db, api_key, fetched, run)
             if ingredients is None:
                 result["lookup_failed"].add(food_name)
                 logger.warning(
@@ -754,9 +858,10 @@ def enrich_all_foods(
 
         # Use the mapping if provided, otherwise use the original name
         query = mapping if mapping else food_name
-        match = get_food_match(
-            food_name, query, logged_macros.get(food_name), db, api_key, weight_unknown.get(food_name),
-        )
+        with run.lookup(food_name):
+            match = get_food_match(
+                food_name, query, logged_macros.get(food_name), db, api_key, weight_unknown.get(food_name), run,
+            )
 
         if match == "not_in_usda":
             result["not_in_usda"].add(food_name)
