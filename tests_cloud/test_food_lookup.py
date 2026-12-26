@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -31,6 +32,7 @@ KEYS = Keys("usda-key", "gemini-key")
 NOTHING = LookedUp(0, {}, None, None)
 BEANS, CORN, OATS = "Test Beans", "Test Corn", "Test Oats"
 MATCH = {"macros": {"protein": 8, "carbs": 20}}
+FLAKY = [f"Test {letter}" for letter in "ABCDEFGHI"]
 
 
 @pytest.fixture(autouse=True)
@@ -105,6 +107,19 @@ def set_text(store, folder, name: str, text: str) -> None:
     set_mapping(name, text, str(paths[FOOD_DB_KEY]), str(paths[MAPPINGS_KEY]))
     for key, path in paths.items():
         store.put(key, path.read_bytes())
+
+
+@pytest.fixture
+def clock(monkeypatch) -> SimpleNamespace:
+    """The time as the lookup step sees it, in seconds."""
+    clock = SimpleNamespace(now=1000)
+    monkeypatch.setattr("omni_pilot_cloud.food_lookup.monotonic", lambda: clock.now)
+    return clock
+
+
+def slow(services, clock, seconds: int) -> None:
+    """From now on, every request takes this long."""
+    services.on_request = lambda: setattr(clock, "now", clock.now + seconds)
 
 
 def meanwhile(services, action: Callable[[], object]) -> None:
@@ -449,6 +464,58 @@ def test_a_stopped_run_stays_stopped_after_a_conflict(store, services, monkeypat
     assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"matched": 1}, "rate_limited", None, saved=True)
     assert services.requests == []
     assert database(store).matches.keys() == {BEANS}
+
+
+def test_a_flaky_usda_stops_the_lookups_at_the_time_limit(store, services, clock):
+    """Every third lookup works, so there are never 3 failures in a row. The next run goes on with what is left."""
+    log(store, *FLAKY)
+    texts = {name: name.replace(" ", "").lower() for name in FLAKY}  # one word, so one search is enough
+    put_all(store, food_files({name: {"text": text} for name, text in texts.items()}))
+    services.foods = {number: usda_food(text) for number, text in enumerate(texts.values(), start=1)}
+    services.statuses = {text: "timeout" for name, text in texts.items() if name[-1] not in "CFI"}
+    slow(services, clock, 40)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(7, {"matched": 2}, "time", None, saved=True)
+    assert searches(services) == list(texts.values())[:8]
+    assert database(store).matches.keys() == {"Test C", "Test F"}
+
+    services.statuses.clear()
+    services.requests.clear()
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"matched": 7}, None, None, saved=True)
+    assert searches(services) == [text for name, text in texts.items() if name[-1] not in "CF"]
+
+
+@pytest.mark.parametrize(("text", "failed"), [("skip", 10), ("beans, raw", 60)])
+def test_translating_ends_at_the_time_limit_too(store, services, clock, text, failed):
+    """The log says why, also when USDA had nothing to answer."""
+    foods = [f"Test {number}" for number in range(10, 70)]
+    log(store, *foods)
+    services.texts = dict.fromkeys(foods, text)
+    slow(services, clock, 200)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(failed, {"translated": 50}, "time", None, saved=True)
+    assert services.requests == [("gemini", foods[:25]), ("gemini", foods[25:50])]
+    assert mappings(store).keys() == set(foods[:50])
+
+
+def test_all_attempts_share_the_time_limit(store, services, clock, monkeypatch, tmp_path):
+    """The time is up when a person's new text for the corn comes in, and what is stored needs no time."""
+    log(store, BEANS, CORN)
+    put_all(store, food_files({CORN: {"text": "corn, raw", **MATCH}}))
+
+    def edit():
+        clock.now += 300
+        set_text(store, tmp_path, CORN, "maize, raw")
+
+    before_put(store, monkeypatch, edit)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(
+        1, {"translated": 1, "matched": 1}, "time", None, saved=True)
+    assert searches(services) == ["beans, raw", "bean"]
+    assert mappings(store) == {BEANS: "beans, raw", CORN: "maize, raw"}
+
+
+def test_after_the_time_limit_with_nothing_to_ask_nothing_has_stopped(store, services, clock, monkeypatch):
+    log(store, BEANS)
+    before_put(store, monkeypatch, lambda: (setattr(clock, "now", 9999), put_all(store, food_files({}))))
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None, saved=True)
 
 
 def test_the_recipes_are_never_written(store, services, monkeypatch):

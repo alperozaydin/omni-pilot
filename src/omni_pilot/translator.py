@@ -5,7 +5,7 @@ import json
 import logging
 import os
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import requests
 from tenacity import (
@@ -183,16 +183,19 @@ def gemini_key(settings: dict) -> str | None:
     return key if key and key != "YOUR_GEMINI_API_KEY_HERE" else None
 
 
-def _translated_groups(foods: list[str], api_key: str, model: str) -> Iterator[dict[str, str]]:
+def _translated_groups(
+    foods: list[str], api_key: str, model: str, time_is_up: Callable[[], bool],
+) -> Iterator[dict[str, str]]:
     """Ask Gemini for the foods' lookup texts, GEMINI_GROUP at a time, and yield each group's usable ones.
 
     A request that failed ends it, because the next one would most likely fail
     too, after waiting as long. A group whose answer can't be used is asked for
     again in halves, after all others: a single bad name must not keep the other
-    foods from being translated, now and in every run after this one.
+    foods from being translated, now and in every run after this one. Once the
+    time is up, no other group is asked for.
     """
     groups = deque(foods[start:start + GEMINI_GROUP] for start in range(0, len(foods), GEMINI_GROUP))
-    while groups:
+    while groups and not time_is_up():
         group = groups.popleft()
         try:
             answers = translate_new_foods(group, api_key, model=model)
@@ -223,12 +226,14 @@ def resolve_and_sync_mappings(
     db_path: str,
     mappings_path: str,
     settings: dict,
+    time_is_up: Callable[[], bool] = lambda: False,
 ) -> tuple[dict[str, str], set[str]]:
     """Resolve food mappings from DB & YAML, translate unknown foods via Gemini, and sync persistence.
 
     Returns every stored mapping and those of `foods` that still have none:
-    there is no Gemini key, a request failed or an answer was unusable. They are
-    retried next run, and USDA is not searched under their own name.
+    there is no Gemini key, a request failed, an answer was unusable or
+    `time_is_up` said so before a request. They are retried next run, and USDA is
+    not searched under their own name.
     A food whose approved match was found by its own name needs no mapping, so
     it is neither translated nor returned, unless that match is damaged. One
     whose approved match was found by a text that both files have lost gets that
@@ -248,7 +253,7 @@ def resolve_and_sync_mappings(
         api_key = gemini_key(settings)
         if api_key:
             model = settings.get("gemini_model", "gemini-flash-latest")
-            for texts in _translated_groups(new_foods, api_key, model):
+            for texts in _translated_groups(new_foods, api_key, model, time_is_up):
                 _store_texts(db, texts)  # before the next request, so a run that is cut off keeps them
                 known_mappings.update(texts)
         _store_texts(db, known_mappings)  # what only the YAML has

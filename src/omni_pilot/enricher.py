@@ -142,7 +142,7 @@ def clean_query(query: str) -> str:
 
 
 # Why a run sends USDA nothing more
-Stop = Literal["no_key", "key_refused", "rate_limited", "failures"]
+Stop = Literal["no_key", "key_refused", "rate_limited", "failures", "time"]
 # What came of one request: USDA answered it, was not there for it (counts towards
 # the failures in a row), or it was turned down or never sent.
 Outcome = Literal["answered", "unavailable", "refused"]
@@ -155,11 +155,13 @@ class UsdaRun:
     Without a stop, an outage would cost every food its own timeout, and a used-up
     limit or a refused key would be asked in vain for each. Nothing starts a
     stopped run again. `failed` holds the food names and USDA IDs whose last lookup
-    failed, `gone` the IDs USDA doesn't have.
+    failed, `gone` the IDs USDA doesn't have. `time_is_up` is asked before every
+    request; by default a run has all the time it needs.
     """
 
-    def __init__(self, stopped: Stop | None = None):
+    def __init__(self, stopped: Stop | None = None, time_is_up: Callable[[], bool] = lambda: False):
         self.stopped = stopped
+        self.time_is_up = time_is_up
         self.failed: set[str | int] = set()
         self.gone: set[int] = set()
         self._failures_in_a_row = 0
@@ -204,6 +206,8 @@ def _ask_usda(
     text or the key too, so they never leave here.
     """
     run = run or UsdaRun()
+    if run.stopped is None and run.time_is_up():
+        run.stopped = "time"
     if run.stopped is not None:
         run.note("refused")
         raise requests.RequestException(f"not sent, the run has stopped ({run.stopped})")

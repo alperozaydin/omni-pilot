@@ -444,6 +444,15 @@ class TestTranslatingNewFoods:
         assert self.translate.call_count == 2 and untranslated == set(foods[25:])
         assert self.stored().keys() == set(foods[:25])
 
+    def test_when_the_time_is_up_no_other_group_is_asked_for(self):
+        foods = [f"Food {n:02}" for n in range(60)]
+
+        _, untranslated = resolve_and_sync_mappings(
+            foods, self.db_path, self.mappings_path, WITH_KEY, lambda: self.translate.call_count >= 2)
+
+        assert self.translate.call_count == 2 and untranslated == set(foods[50:])
+        assert self.stored().keys() == set(foods[:50])
+
     def test_the_texts_of_a_group_are_stored_before_the_next_request(self):
         """A run that is cut off later has them."""
         foods = [f"Food {n:02}" for n in range(26)]

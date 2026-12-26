@@ -1746,6 +1746,13 @@ class TestUsdaRun:
         assert (usda.sent, run.failed, run.stopped) == ([], {"A"}, "no_key")
         assert result["profiles"].keys() == {"B"}
 
+    def test_a_run_whose_time_is_up_sends_nothing_more(self, usda, db):
+        run = UsdaRun(time_is_up=lambda: len(usda.sent) >= 2)
+        db.insert(_old_match("D"))
+        result = enrich_all_foods(list("ABCD"), TEXTS, {}, db, "key", run=run)
+        assert (usda.sent, run.failed, run.stopped) == (["apple", "bread"], {"C"}, "time")
+        assert result["profiles"].keys() == {"A", "B", "D"}
+
 
 class TestApprovedMatches:
     @staticmethod
