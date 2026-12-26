@@ -206,7 +206,14 @@ def cmd_update_mapping(args: argparse.Namespace) -> None:
     if s3 is not None:
         for label in _push_or_exit(*s3):
             print(f"  {label}: uploaded")
-    print("Takes effect on the next analyze.")
+    if food in recipe_of:
+        return  # the note above says that nothing changes for it
+    if s3 is None:
+        print("Only the local files have changed.")
+    elif query == "skip":
+        print("The cloud leaves it out now, which can take a few minutes.")
+    else:
+        print("The cloud looks it up now, which can take a few minutes. `make pull` then brings the new match.")
 
 
 def main() -> None:

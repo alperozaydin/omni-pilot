@@ -296,6 +296,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class TestCLIUpdateMapping:
     """update-mapping sets a food's lookup text in the database and the YAML, through S3 when configured."""
 
+    LOOKED_UP = "The cloud looks it up now, which can take a few minutes. `make pull` then brings the new match."
+    LEFT_OUT = "The cloud leaves it out now, which can take a few minutes."
+    ONLY_LOCAL = "Only the local files have changed."
+
     FULL_S3 = TestCLIPullPush.FULL_S3
 
     @pytest.fixture(autouse=True)
@@ -339,7 +343,7 @@ class TestCLIUpdateMapping:
         assert code == 0
         assert '"Haferflocken": "oat milk" → "cereals, oats, dry"' in out
         assert "S3: not configured — local files only" in out
-        assert "Takes effect on the next analyze." in out
+        assert out.splitlines()[-1] == self.ONLY_LOCAL
         assert stored_mappings(str(self.db), str(self.mappings)) == {"Haferflocken": "cereals, oats, dry"}
         assert load_food_mappings(str(self.mappings)) == {"Haferflocken": "cereals, oats, dry"}
 
@@ -428,9 +432,23 @@ class TestCLIUpdateMapping:
 
         code = self.run(mocker, tmp_path, "Salat Caprese", "skip")
 
+        out = capsys.readouterr().out
         assert code == 0
-        assert 'custom recipe "caprese", which takes precedence' in capsys.readouterr().out
+        assert 'custom recipe "caprese", which takes precedence' in out
+        assert not any(sentence in out for sentence in (self.LOOKED_UP, self.LEFT_OUT, self.ONLY_LOCAL))
         assert stored_mappings(str(self.db), str(self.mappings))["Salat Caprese"] == "skip"
+
+    def test_with_s3_a_food_in_a_recipe(self, mocker, tmp_path, capsys):
+        fake = self.fake(mocker)
+        fake.objects["custom_foods.yaml"] = (CAPRESE_RECIPE.encode(), '"rec-1"')
+
+        code = self.run(mocker, tmp_path, "Salat Caprese", "caprese salad", s3=self.FULL_S3)
+
+        out = capsys.readouterr().out
+        assert code == 0
+        assert 'custom recipe "caprese", which takes precedence' in out
+        assert not any(sentence in out for sentence in (self.LOOKED_UP, self.LEFT_OUT, self.ONLY_LOCAL))
+        assert b"caprese salad" in fake.objects["food_db.json"][0]
 
     def test_invalid_recipes_file_only_skips_the_recipe_check(self, mocker, tmp_path, capsys):
         self.write_db()
@@ -452,7 +470,17 @@ class TestCLIUpdateMapping:
         assert ("list", "exports/") in fake.calls[:first_put]
         assert {p["key"] for p in fake.puts} >= {"food_db.json", "food_mappings.yaml"}
         assert b"cereals, oats, dry" in fake.objects["food_db.json"][0]
-        assert "uploaded" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "uploaded" in out
+        assert out.splitlines()[-1] == self.LOOKED_UP
+
+    def test_with_s3_a_skipped_food(self, mocker, tmp_path, capsys):
+        self.fake(mocker)
+
+        code = self.run(mocker, tmp_path, "Haferflocken", "Skip", s3=self.FULL_S3)
+
+        assert code == 0
+        assert capsys.readouterr().out.splitlines()[-1] == self.LEFT_OUT
 
     def test_failed_pull_exits_1_and_writes_nothing(self, mocker, tmp_path, capsys):
         fake = self.fake(mocker)
@@ -494,8 +522,10 @@ class TestCLIUpdateMapping:
 
         code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry", s3=self.FULL_S3)
 
+        out = capsys.readouterr().out
         assert code == 1
-        assert "make pull" in capsys.readouterr().out
+        assert "make pull" in out.splitlines()[-1]
+        assert not any(sentence in out for sentence in (self.LOOKED_UP, self.LEFT_OUT, self.ONLY_LOCAL))
         assert stored_mappings(str(self.db), str(self.mappings))["Haferflocken"] == "cereals, oats, dry"
 
     def test_incomplete_s3_settings_exits_1(self, mocker, tmp_path, capsys):
