@@ -1,6 +1,6 @@
 # The morning check looks up missing foods and reports what stays broken
 
-BAR-192, part of BAR-185 ("Ingest Check"). Draft of 26 Dec 2026, not approved yet.
+BAR-192, part of BAR-185 ("Ingest Check"). Approved on 26 Dec 2026.
 
 It builds on two designs and changes nothing in them that isn't named here: `2026-12-25-ingest-check-design.md` (BAR-150) and `2026-12-26-cloud-food-lookups-design.md` (BAR-191). Terms are the ones in `CONTEXT.md`.
 
@@ -127,7 +127,15 @@ Counts only. A USDA ID isn't given either, because it tells which food it is. A 
 ## Recognising a rejected key
 
 - USDA: the lookup step knows it already (401, 403).
-- Gemini: today every failed request looks the same. The translating code has to pass on that the key was refused, and must not try such a request again. As far as we know, Gemini answers a wrong key with a 400, like other bad requests, and says the reason only in the body. One real request with a wrong key to each service shows it **before** this part is built, and the fake then answers the same way.
+- Gemini: today every failed request looks the same. The translating code has to pass on that the key was refused, and must not try such a request again. One real request with a made-up key to each service showed on 26 Dec 2026 how they refuse it, and the fake answers the same way:
+
+| Service | Status | Body |
+| -- | -- | -- |
+| USDA | 403 | `{"error": {"code": "API_KEY_INVALID", "message": …}}` |
+| Gemini | 400, status `INVALID_ARGUMENT` | `error.details` has an entry with `"reason": "API_KEY_INVALID"` |
+
+- A 401 or 403 from Gemini counts as a refused key too, as it does for USDA.
+- Any other answer below 500 except a 429 shows that the key works, also when the request itself is refused.
 - No body and no key reaches a log.
 
 ## The status file
@@ -154,7 +162,7 @@ Directly: the texts and affected days in the tests of `problems.py`, and reading
 
 ## With the user
 
-1. **Before the build, with the user's go-ahead:** one request with a wrong key to USDA and one to Gemini. The key is made up, and no food of the user is sent.
+1. **Done on 26 Dec 2026, before the build:** one request with a made-up key to USDA and one to Gemini (see "Recognising a rejected key").
 2. **After the user has approved the diff:** deploy both functions, with the switch off. The next scheduled check finishes as before.
 
 The first check with the switch on belongs to the switch day (BAR-195).
