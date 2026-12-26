@@ -609,7 +609,8 @@ class TestNotFoundCache:
         assert entry["match_version"] == MATCH_VERSION
 
     def test_a_food_found_later_keeps_the_marks_of_its_not_found_record(self, usda, tmp_path):
-        # Without them, their absence would read as a person's edit, and a push that changed this food too be refused
+        # Without them, their absence would read as a person's edit, and a push that changed this food too
+        # would be refused
         db = self._db(tmp_path, {
             **self._not_found(days_old=NOT_FOUND_TTL_DAYS, deferred_query="beans", deferred_reason="impossible"),
             "usda_query": "beans", "left_over": 1,
@@ -1617,6 +1618,12 @@ class TestUsdaRun:
         usda.answers = {"apple": 500, "bread": 500, "cheese": 400, "dates": 500}
         enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
         assert (run.stopped, len(usda.sent)) == ("failures", 4)
+
+    def test_a_lookup_that_was_only_partly_answered_does_not_change_the_count(self, usda, db, run):
+        usda.answers = {"apple": 500, "bread": 500, "bean": 400, "dates": 500}
+        enrich_all_foods(list("ABCDE"), {**TEXTS, "C": "beans, raw"}, {}, db, "key", run=run)
+        assert usda.sent == ["apple", "bread", "beans, raw", "bean", "dates"]
+        assert (run.stopped, run.failed) == ("failures", set("ABCDE"))
 
     def test_a_match_from_one_of_two_searches_counts_as_failed(self, usda, db, run):
         usda.answers = {"bean": 500}
