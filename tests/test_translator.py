@@ -9,8 +9,10 @@ import yaml
 from tinydb import TinyDB
 
 from omni_pilot.config import load_food_mappings
+from omni_pilot.food_db_merge import MATCHES, TRANSLATIONS, read_entries
 from omni_pilot.parser import generate_food_mappings
 from omni_pilot.translator import (
+    GEMINI_ATTEMPTS,
     cached_food_names,
     normalise_query,
     resolve_and_sync_mappings,
@@ -167,23 +169,6 @@ def test_resolve_and_sync_mappings_gemini_success(mocker, tmp_path):
     assert data["mappings"]["New Food"] == "egg, whole, raw, fresh"
 
 
-def test_resolve_and_sync_mappings_missing_key_graceful(tmp_path, capsys):
-    """Test graceful fallback when no Gemini key is provided."""
-    db_path = str(tmp_path / "food_db.json")
-    mappings_path = str(tmp_path / "food_mappings.yaml")
-
-    settings = {}
-    foods = ["Unknown Food"]
-
-    mappings, untranslated = resolve_and_sync_mappings(foods, db_path, mappings_path, settings)
-
-    # Does not crash, mappings dictionary contains known entries
-    assert "Unknown Food" not in mappings
-    # Gemini was never asked: the food is searched in USDA under its own name
-    assert untranslated == set()
-    assert "make update-mapping" in capsys.readouterr().out
-
-
 def test_resolve_and_sync_mappings_gemini_error_graceful(mocker, tmp_path):
     """Test graceful fallback when Gemini translation raises an exception."""
     db_path = str(tmp_path / "food_db.json")
@@ -191,7 +176,7 @@ def test_resolve_and_sync_mappings_gemini_error_graceful(mocker, tmp_path):
 
     mocker.patch(
         "omni_pilot.translator.translate_new_foods",
-        side_effect=RuntimeError("API quota exceeded"),
+        side_effect=requests.HTTPError("API quota exceeded"),
     )
 
     settings = {"gemini_api_key": "valid_key"}
@@ -237,7 +222,7 @@ def test_resolve_and_sync_mappings_known_foods_are_never_untranslated(mocker, tm
     mappings_path = str(tmp_path / "food_mappings.yaml")
     with open(mappings_path, "w") as f:
         yaml.dump({"mappings": {"Haferflocken": "oats"}}, f)
-    mocker.patch("omni_pilot.translator.translate_new_foods", side_effect=RuntimeError("timed out"))
+    mocker.patch("omni_pilot.translator.translate_new_foods", side_effect=requests.Timeout("timed out"))
 
     _, untranslated = resolve_and_sync_mappings(
         ["Haferflocken", "Braune Linsen"], db_path, mappings_path, {"gemini_api_key": "valid_key"},
@@ -358,3 +343,234 @@ def test_cached_food_names_reads_the_main_table_only(tmp_path):
 
     assert cached_food_names(db) == {"M", "N"}
     assert cached_food_names(str(tmp_path / "missing.json")) == set()
+
+
+WITH_KEY = {"gemini_api_key": "valid_key"}
+
+
+class TestTranslatingNewFoods:
+    """resolve_and_sync_mappings with foods that have no lookup text."""
+
+    @pytest.fixture(autouse=True)
+    def _files(self, mocker, tmp_path):
+        self.translate = mocker.patch(
+            "omni_pilot.translator.translate_new_foods",
+            side_effect=lambda foods, *args, **kwargs: [f"{food}, raw" for food in foods],
+        )
+        self.db_path = str(tmp_path / "food_db.json")
+        self.mappings_path = str(tmp_path / "food_mappings.yaml")
+
+    def resolve(self, foods, settings=WITH_KEY):
+        return resolve_and_sync_mappings(foods, self.db_path, self.mappings_path, settings)
+
+    def stored(self) -> dict[str, str]:
+        """The lookup texts after a run, which both files have to agree on."""
+        with open(self.db_path, "rb") as f:
+            in_database = {name: entry["english"] for name, entry in read_entries(f.read())[TRANSLATIONS].items()}
+        assert load_food_mappings(self.mappings_path) == in_database
+        return in_database
+
+    def write_db(self, translations=(), matches=()):
+        with TinyDB(self.db_path) as db:
+            db.table("translations").insert_multiple(list(translations))
+            db.insert_multiple(list(matches))
+
+    def write_mappings(self, text: str):
+        with open(self.mappings_path, "w") as f:
+            f.write(text)
+
+    def test_gemini_gets_at_most_25_foods_at_once(self):
+        foods = [f"Food {n:02}" for n in range(60)]
+
+        mappings, untranslated = self.resolve(foods)
+
+        assert [len(call.args[0]) for call in self.translate.call_args_list] == [25, 25, 10]
+        assert untranslated == set()
+        assert mappings == self.stored() == {food: f"{food}, raw" for food in foods}
+
+    def test_a_bad_answer_costs_only_its_own_group(self):
+        foods = [f"Food {n:02}" for n in range(60)]
+        self.translate.side_effect = [["beans"] * 25, ["beans"] * 24, ["beans"] * 10]
+
+        _, untranslated = self.resolve(foods)
+
+        assert untranslated == set(foods[25:50])
+        assert self.stored().keys() == set(foods[:25] + foods[50:])
+
+    @pytest.mark.parametrize("error", [
+        json.JSONDecodeError("no JSON", "", 0), ValueError(), KeyError("candidates"), IndexError(), TypeError(),
+    ])
+    def test_an_answer_that_cannot_be_read_costs_only_its_own_group(self, error):
+        foods = [f"Food {n:02}" for n in range(60)]
+        self.translate.side_effect = [["beans"] * 25, error, ["beans"] * 10]
+
+        _, untranslated = self.resolve(foods)
+
+        assert untranslated == set(foods[25:50])
+
+    @pytest.mark.parametrize("error", [
+        requests.ConnectionError(), requests.Timeout(), requests.HTTPError("403"),
+        requests.JSONDecodeError("no JSON", "", 0),  # a ValueError too
+    ])
+    def test_a_failed_request_ends_the_translating_and_keeps_what_worked(self, error):
+        foods = [f"Food {n:02}" for n in range(60)]
+        self.translate.side_effect = [["beans"] * 25, error, ["beans"] * 10]
+
+        _, untranslated = self.resolve(foods)
+
+        assert self.translate.call_count == 2 and untranslated == set(foods[25:])
+        assert self.stored().keys() == set(foods[:25])
+
+    def test_the_texts_of_a_group_are_stored_before_the_next_request(self):
+        """A run that is cut off later has them."""
+        foods = [f"Food {n:02}" for n in range(26)]
+        stored = []
+
+        def translate(group, *args, **kwargs):
+            stored.append(set(stored_mappings(self.db_path, self.mappings_path)))
+            return ["beans"] * len(group)
+
+        self.translate.side_effect = translate
+        self.resolve(foods)
+
+        assert stored == [set(), set(foods[:25])]
+
+    @pytest.mark.parametrize("answer", [None, 7, ["beans"], "", "  ", "ERROR", " ERROR "])
+    def test_an_answer_that_is_no_text_leaves_only_this_food_untranslated(self, answer):
+        self.translate.side_effect = [["beans", answer, "tea"]]
+
+        _, untranslated = self.resolve(["A", "B", "C"])
+
+        assert untranslated == {"B"}
+        assert self.stored() == {"A": "beans", "C": "tea"}
+
+    @pytest.mark.parametrize("answer", [None, {"a": "b"}, "beans"])
+    def test_an_answer_that_is_no_list_leaves_the_group_untranslated(self, answer):
+        foods = ["A", "B", "C", "D", "E"][:len(answer or "A")]  # as many as the answer has items, or its length tells
+        self.translate.side_effect = [answer]
+
+        _, untranslated = self.resolve(foods)
+
+        assert untranslated == set(foods)
+        assert stored_mappings(self.db_path, self.mappings_path) == {}
+
+    def test_a_skip_of_gemini_is_stored_as_skip(self):
+        self.translate.side_effect = [["Skip "]]
+
+        mappings, _ = self.resolve(["Quick Add"])
+
+        assert mappings == self.stored() == {"Quick Add": "skip"}
+
+    @pytest.mark.parametrize("settings", [
+        {}, {"gemini_api_key": None}, {"gemini_api_key": ""}, {"gemini_api_key": "YOUR_GEMINI_API_KEY_HERE"},
+    ])
+    def test_without_a_key_every_new_food_is_untranslated(self, settings, capsys):
+        self.write_mappings("mappings:\n  Test Tea: tea\n")
+
+        mappings, untranslated = self.resolve(["Test Tea", "Unknown Food"], settings)
+
+        assert mappings == {"Test Tea": "tea"}
+        assert untranslated == {"Unknown Food"} and capsys.readouterr().out == ""
+        self.translate.assert_not_called()
+
+    def test_translating_prints_nothing(self, capsys):
+        self.resolve(["Unknown Food"])
+
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize("settings", [WITH_KEY, {}])
+    def test_a_match_approved_under_its_own_name_is_not_translated(self, settings):
+        self.write_db(matches=[
+            {"original_name": "Feta", "usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5},
+        ])
+
+        mappings, untranslated = self.resolve(["Feta"], settings)
+
+        assert (self.translate.call_count, untranslated) == (0, set())
+        assert mappings == {}
+
+    @pytest.mark.parametrize("match", [
+        {"usda_query": "Feta", "usda_fdc_id": 5},
+        {"usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 6},
+        {"usda_query": "cheese, feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5},
+    ])
+    def test_any_other_match_without_a_lookup_text_is_translated(self, match):
+        self.write_db(matches=[{"original_name": "Feta", **match}])
+
+        mappings, _ = self.resolve(["Feta"])
+
+        assert mappings == {"Feta": "Feta, raw"}
+
+    def test_an_empty_mappings_file_and_a_number_as_a_name(self):
+        self.write_mappings("mappings:\n")
+        assert self.resolve([]) == ({}, set())
+
+        self.write_mappings("mappings:\n  123: beans\n  Test Tea: tea\n")
+        mappings, untranslated = self.resolve(["Test Tea"])
+
+        assert (mappings, untranslated) == ({"Test Tea": "tea"}, set())
+        assert self.stored() == {"Test Tea": "tea"}
+
+    @pytest.mark.parametrize("text", [5, None, ["beans"], " "])
+    def test_a_stored_text_that_is_no_text_counts_as_none(self, text):
+        self.write_db([{"german": "A", "english": text}, {"german": "B", "english": "tea"}])
+        assert stored_mappings(self.db_path, self.mappings_path) == {"B": "tea"}
+
+        self.resolve(["A", "B"])
+
+        assert [call.args[0] for call in self.translate.call_args_list] == [["A"]]
+        assert self.stored() == {"A": "A, raw", "B": "tea"}
+
+    @pytest.mark.parametrize("mappings", [
+        "mappings:\n", "# by hand\nmappings:\n  Test Tea: tea\n  Test Beans: beans, raw\n",
+    ])
+    @pytest.mark.parametrize("settings", [WITH_KEY, {}])
+    def test_a_run_with_nothing_new_leaves_both_files_as_they_are(self, mappings, settings):
+        self.write_mappings(mappings)
+        texts = load_food_mappings(self.mappings_path)
+        approved = {"original_name": "Feta", "usda_query": "Feta", "usda_fdc_id": 5, "reviewed_fdc_id": 5}
+        with open(self.db_path, "w") as f:
+            json.dump({
+                "_default": {"1": approved},
+                "translations": {str(n): {"german": name, "english": f"{text} "}
+                                 for n, (name, text) in enumerate(texts.items(), start=1)},
+            }, f, indent=1)  # not as TinyDB writes it, so any write would show
+
+        def content() -> list[bytes]:
+            return [open(path, "rb").read() for path in (self.db_path, self.mappings_path)]
+
+        before = content()
+        self.resolve([*texts, "Feta"], settings)
+
+        assert content() == before
+
+    def test_the_database_is_closed(self, mocker):
+        close = mocker.spy(TinyDB, "close")
+
+        self.resolve(["Test Beans"])
+
+        with open(self.db_path, "rb") as f:
+            assert read_entries(f.read())[MATCHES] == {}
+        assert close.call_count == 1  # opened once, as there was no database to read first
+
+
+def test_foods_are_translated_over_http_group_by_group(mocker, tmp_path):
+    """The groups go through the real request: 3 tries for the 2nd group, and no request for the 3rd."""
+    mocker.patch("time.sleep")
+    sent = []
+
+    def post(url, json, **kwargs):  # noqa: A002 - as requests names it
+        sent.append(json["contents"][0]["parts"][0]["text"])
+        if len(sent) > 1:
+            raise requests.ReadTimeout("Read timed out.")
+        return _gemini_reply(mocker, ["beans"] * 25)
+
+    mocker.patch("requests.post", side_effect=post)
+    foods = [f"Food {n:02}" for n in range(60)]
+
+    mappings, untranslated = resolve_and_sync_mappings(
+        foods, str(tmp_path / "food_db.json"), str(tmp_path / "food_mappings.yaml"), WITH_KEY)
+
+    assert len(sent) == 1 + GEMINI_ATTEMPTS
+    assert "Food 24" in sent[0] and "Food 25" not in sent[0]
+    assert mappings.keys() == set(foods[:25]) and untranslated == set(foods[25:])

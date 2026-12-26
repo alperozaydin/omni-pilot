@@ -259,6 +259,49 @@ class TestCLIAnalyze:
         mock_analyze.assert_not_called()
         mock_report.assert_not_called()
 
+    def test_analyze_without_a_gemini_key_says_how_to_set_a_lookup_text(self, mocker, tmp_path, capsys):
+        _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
+        mocker.patch(
+            "omni_pilot.cli.parse_food_log",
+            return_value=[food_entry(name) for name in ("Reis", "Test Beans", "Test Tea")],
+        )
+        mocker.patch("omni_pilot.cli.enrich_all_foods", return_value=enrichment({"Reis": {}}))
+
+        self._run(mocker, settings_path, ref_ranges_path)
+
+        out = capsys.readouterr().out
+        assert "2 foods have no lookup text" in out
+        assert 'To set a food\'s lookup text: make update-mapping FOOD="..." QUERY="..."' in out
+        assert "new foods translated" not in out
+
+    def test_analyze_with_every_food_known_says_nothing_about_translating(self, mocker, tmp_path, capsys):
+        _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
+        mocker.patch("omni_pilot.cli.parse_food_log", return_value=[food_entry("Reis")])
+        mocker.patch("omni_pilot.cli.enrich_all_foods", return_value=enrichment({"Reis": {}}))
+
+        self._run(mocker, settings_path, ref_ranges_path)
+
+        out = capsys.readouterr().out
+        assert "new foods translated" not in out
+        assert "make update-mapping" not in out
+
+    def test_analyze_says_how_many_new_foods_were_translated(self, mocker, tmp_path, capsys):
+        _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
+        with open(settings_path, "a") as f:
+            f.write("gemini_api_key: fake_gemini_key\n")
+        mocker.patch(
+            "omni_pilot.cli.parse_food_log",
+            return_value=[food_entry(name) for name in ("Reis", "Test Beans", "Test Tea")],
+        )
+        mocker.patch("omni_pilot.translator.translate_new_foods", return_value=["beans, raw", "ERROR"])
+        mocker.patch("omni_pilot.cli.enrich_all_foods", return_value=enrichment({"Reis": {}}))
+
+        self._run(mocker, settings_path, ref_ranges_path)
+
+        out = capsys.readouterr().out
+        assert "1 of 2 new foods translated." in out
+        assert "make update-mapping" not in out
+
     def test_analyze_passes_untranslated_foods_to_enrichment(self, mocker, tmp_path):
         _, settings_path, ref_ranges_path = self._write_config(tmp_path, {"Reis": "rice, cooked"})
         mocker.patch(
