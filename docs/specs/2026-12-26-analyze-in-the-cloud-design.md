@@ -4,7 +4,7 @@ BAR-193, part of BAR-185 ("`make analyze`"). Approach and design approved on 26 
 
 It builds on `2026-12-26-single-nutrients-and-days-design.md` (BAR-190), `2026-12-26-cloud-food-lookups-design.md` (BAR-191) and `2026-12-26-lookups-in-the-ingest-check-design.md` (BAR-192), and changes nothing in them that isn't named here. Terms are the ones in `CONTEXT.md`. All figures and foods below are made up.
 
-**Build it after BAR-192 is merged.** Both change `handler.py` and `infra/build.sh`, and this design uses what BAR-192 passes on about failed lookups.
+BAR-192 was merged on 26 Dec 2026. This design uses what it passes on about failed lookups.
 
 ## Why
 
@@ -76,7 +76,7 @@ A new command, `analyze`, beside `check` and `rebuild`:
 3. **The analysis** of `micronutrients.py`, from the index as it is after the lookups.
 4. **Send the result back:** the figures, or why there are none, and in both cases what is known about failed lookups.
 
-- **Refused** are a switch that is off, an index that is missing or outdated ("run `make rebuild-index`"), and everything for which `micronutrients.py` raises `NoFigures`: missing or invalid targets, no day that counts, no catalog.
+- **Refused** are a switch that is off, an index that is missing or outdated and couldn't be rebuilt by the lookup step, as it does today ("run `make rebuild-index`"), and everything for which `micronutrients.py` raises `NoFigures`: missing or invalid targets, no day that counts, no catalog.
 - A refusal is an answer, not an error of the function: Lambda logs the text of an error, and these texts can name dates.
 - A real crash fails the run, and its text follows the rules for logs, as in the other commands.
 - **Its own log line** has the job, the outcome, a fixed word for the reason of a refusal, and counts. No date, no figure and no name. The lookup step writes its own line as today.
