@@ -1602,6 +1602,17 @@ class TestUsdaRun:
         assert "SECRET" not in str(error.value)
         assert (error.value.__cause__, error.value.__context__) == (None, None)
 
+    @pytest.mark.parametrize("key", ["made-up\nkey", "made-up-key\n", "made-up\u2013key"])
+    def test_a_key_that_cannot_be_sent_is_not_logged(self, mocker, db, run, caplog, key):
+        """The errors for all of them quote the key. They come from the real request, before anything is sent."""
+        mocker.patch("urllib3.connection.HTTPSConnection.connect", autospec=True,
+                     side_effect=lambda connection: setattr(connection, "is_verified", True))  # or urllib3 warns
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, key, custom_foods=_recipes(B=[11]), run=run)
+
+        assert (result["lookup_failed"], run.failed, run.stopped) == ({"A"}, {"A", 11}, None)
+        assert "can't be sent" in caplog.text and "made-up" not in caplog.text
+
     def test_a_refused_lookup_text_does_not_change_the_count(self, usda, db, run):
         usda.answers = {"apple": 500, "bread": 500, "cheese": 400, "dates": 500}
         enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)

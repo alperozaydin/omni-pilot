@@ -200,8 +200,8 @@ def _ask_usda(
     `send` is `_SESSION.get` with `params` as the question, or `_SESSION.post` with `json`.
     A rate limit (429) is not tried again: USDA counts per hour. The key goes in a
     header, not the query string: requests includes the URL in its error messages,
-    which are logged. An encoding error holds the lookup text or the key too, so it
-    never leaves here.
+    which are logged. The errors for a character that can't be sent hold the lookup
+    text or the key too, so they never leave here.
     """
     run = run or UsdaRun()
     if run.stopped is not None:
@@ -210,13 +210,13 @@ def _ask_usda(
     resp = None
     try:
         resp = send(url, headers={"X-Api-Key": api_key}, timeout=USDA_TIMEOUT, **question)
+    except (UnicodeError, requests.exceptions.InvalidHeader):  # raised again below, without it as the context
+        run.note("refused")
     except requests.RequestException:
         run.note("unavailable")
         raise
-    except UnicodeError:  # raised again below, without it as the context
-        run.note("refused")
     if resp is None:
-        raise requests.RequestException("not sent, the request has a character that can't be encoded")
+        raise requests.RequestException("not sent, the request has a character that can't be sent")
     status = resp.status_code
     # Asked for foods by their IDs, a 404 says that USDA doesn't have them
     if status < 400 or (status == 404 and url != USDA_SEARCH_URL):
