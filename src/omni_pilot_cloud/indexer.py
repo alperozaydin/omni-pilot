@@ -1,4 +1,5 @@
 """Raw Archive, the user's own files and the food files to Health Index: one file at a time, or all of them again.
+After the lookup step, only the Food Catalog.
 
 The index is one object in S3. It is read, changed in a temporary folder and written back only
 if nothing else has written it since. Otherwise the job starts again from the new index.
@@ -92,6 +93,21 @@ def index_file(store: Store, archive_key: str) -> Indexed:
 def rebuild(store: Store) -> RebuildResult:
     """Build the index again from every file. The old index stays until the new one is complete."""
     return _update(store, lambda stored, path: (True, _build(store, path)))
+
+
+def refresh_catalog(store: Store) -> None:
+    """Bring the Food Catalog up to date with the food files in S3. Without a usable index, build it from all files."""
+
+    def change(stored: StoredObject | None, path: Path):
+        connection = _open(stored, path)
+        if connection is None:
+            _build(store, path)
+            return True, None
+        with closing(connection):
+            changed, _ = _refresh_foods(store, connection)
+        return changed, None
+
+    _update(store, change)
 
 
 @contextmanager

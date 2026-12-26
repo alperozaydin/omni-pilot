@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config mcp-token mcp-token-remove
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config mcp-token mcp-token-remove set-api-keys
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -24,6 +24,7 @@ help:
 	@echo "  make edit-config NAME=supplements - Edit supplements or reference_ranges in S3 (FROM=<file> for the first upload)"
 	@echo "  make mcp-token NAME=<client>        - Make a token for an MCP client and copy it to the clipboard"
 	@echo "  make mcp-token-remove NAME=<client> - Remove a client's token"
+	@echo "  make set-api-keys        - Store the USDA and Gemini keys for the food lookups in AWS"
 
 analyze:
 ifndef FILE
@@ -92,6 +93,9 @@ ifndef NAME
 	$(error NAME is not set. Usage: make mcp-token-remove NAME=claude)
 endif
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands mcp-token-remove -- $(call shell_quote,NAME)
+
+set-api-keys:
+	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands set-api-keys
 
 sync-iphone:
 	uv pip compile pyproject.toml -o requirements.txt

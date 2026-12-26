@@ -83,8 +83,8 @@ class EnrichmentResult(TypedDict):
     # USDA could not be asked, or a recipe ingredient could not be fetched:
     # retried next run.
     lookup_failed: set[str]
-    # Gemini gave no translation this run: not searched in USDA under the
-    # German name (that finds nothing, or a wrong food), retried next run.
+    # The food has no lookup text: not searched in USDA under its own name
+    # (that finds nothing, or a wrong food), retried next run.
     untranslated: set[str]
     # Resolved foods whose USDA match fits the logged macros poorly. They stay
     # in profiles and are counted; the report names them.

@@ -52,15 +52,17 @@ def load_reference_ranges(path: str) -> dict:
 def load_food_mappings(path: str) -> dict[str, str]:
     """Load food_mappings.yaml and return the mappings dict.
 
-    Returns empty dict if file does not exist (mappings not yet generated).
+    Returns empty dict if file does not exist (mappings not yet generated) or
+    lists no food. A name that YAML reads as a number is left out, because the
+    database takes only text as a food's name.
     """
     if not os.path.exists(path):
         return {}
     with open(path) as f:
         data = yaml.safe_load(f)
-    if data is None or "mappings" not in data:
+    if data is None or "mappings" not in data or data["mappings"] is None:
         return {}
-    return data["mappings"]
+    return {food: text for food, text in data["mappings"].items() if isinstance(food, str)}
 
 
 def load_supplements(path: str) -> dict:

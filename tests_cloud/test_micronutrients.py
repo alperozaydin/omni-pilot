@@ -227,7 +227,7 @@ def test_the_same_figures_as_the_app(tmp_path, monkeypatch):
     found = analyze_periods(connect(tmp_path, export, food=files), TODAY)
     assert [len(one.days.counted) for one in found.periods] == [7, 10]
 
-    # The rest is what cli.cmd_analyze does, with the untranslated food as Gemini would leave it.
+    # The rest is what cli.cmd_analyze does.
     monkeypatch.setattr(requests.Session, "get", _failed)
     paths = {key: tmp_path / key for key in files}
     for key, path in paths.items():
@@ -248,7 +248,7 @@ def test_the_same_figures_as_the_app(tmp_path, monkeypatch):
             enrichment = enrich_all_foods(
                 extract_unique_foods(entries), stored_mappings(str(paths[FOOD_DB_KEY]), str(paths[MAPPINGS_KEY])),
                 logged["per_100g"], db, "made-up", custom_foods=load_custom_foods(str(paths[RECIPES_KEY])),
-                untranslated={"Test Cookie"}, weight_unknown=logged["weight_unknown"])
+                weight_unknown=logged["weight_unknown"])
         expected = analyze(estimate_weights(entries, enrichment["matched_macros"]), enrichment, ranges, {"iron_mg": 5})
         coverage = expected["coverage"]
         assert [coverage[f"{kind}_foods"] for kind in ("skipped", "not_in_usda", "lookup_failed", "untranslated")] == [

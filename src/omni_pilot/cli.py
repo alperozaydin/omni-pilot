@@ -55,6 +55,7 @@ from omni_pilot.sync import (
 )
 from omni_pilot.translator import (
     cached_food_names,
+    gemini_key,
     normalise_query,
     resolve_and_sync_mappings,
     set_mapping,
@@ -210,8 +211,8 @@ def cmd_update_mapping(args: argparse.Namespace) -> None:
     stored = stored_mappings(db_path, mappings_path)
     names = cached_food_names(db_path) | set(stored) | set(load_food_mappings(mappings_path)) | set(recipe_of)
     if food not in names:
-        # Only here, as reading every export is slow: a food Gemini left
-        # untranslated, or one looked up without a key, is stored nowhere else.
+        # Only here, as reading every export is slow: a food that was never
+        # translated is stored nowhere else.
         names |= food_names_in_exports(sorted(glob.glob(os.path.join(EXPORTS_DIR, "*.xlsx"))))
     if food not in names:
         close = _close_names(food, names)
@@ -318,7 +319,14 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     # 2. Resolve & Sync Mappings (Auto-Translate with Gemini if new foods found).
     # Foods covered by a custom recipe need no translation, so Gemini never sees them.
     translatable = [f for f in food_names if f not in custom_foods["by_food"]]
+    known = stored_mappings(db_path, mappings_path)
     mappings, untranslated = resolve_and_sync_mappings(translatable, db_path, mappings_path, settings)
+    translated = [f for f in translatable if f in mappings and f not in known]
+    if translated:
+        print(f"  {len(translated)} of {len(translated) + len(untranslated)} new foods translated.")
+    if untranslated and not gemini_key(settings):
+        print(f"  {len(untranslated)} foods have no lookup text, and settings.yaml has no Gemini key for it.")
+        print('  To set a food\'s lookup text: make update-mapping FOOD="..." QUERY="..."')
 
     # 3. Enrich foods with USDA data
     print("Enriching foods with USDA data...")
@@ -327,13 +335,11 @@ def cmd_analyze(args: argparse.Namespace) -> None:
     # Placeholder weights (photo-logged meals) are left out of the per-100 g figures;
     # foods with nothing else are matched by their macro proportions.
     logged = logged_macros_for_matching(entries)
-    outdated = count_outdated_matches(
-        [f for f in translatable if f not in untranslated], mappings, db, weight_unknown=logged["weight_unknown"],
-    )
+    outdated = count_outdated_matches(translatable, mappings, db, weight_unknown=logged["weight_unknown"])
     if outdated:
-        print(f"  Re-matching {outdated} cached foods with updated USDA matching...")
+        print(f"  Looking up {outdated} cached foods again...")
     enrichment = enrich_all_foods(
-        food_names, mappings, logged["per_100g"], db, api_key, custom_foods=custom_foods, untranslated=untranslated,
+        food_names, mappings, logged["per_100g"], db, api_key, custom_foods=custom_foods,
         weight_unknown=logged["weight_unknown"],
     )
     resolved = len(enrichment["profiles"]) + len(enrichment["custom"])
@@ -349,7 +355,7 @@ def cmd_analyze(args: argparse.Namespace) -> None:
             failures.append(f"{len(enrichment['untranslated'])} foods not translated")
         print(
             f"Error: no food resolved and {' and '.join(failures)} — "
-            "the errors above say why. No report written."
+            "the messages above say why. No report written."
         )
         sys.exit(1)
 

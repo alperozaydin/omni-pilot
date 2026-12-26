@@ -30,6 +30,7 @@ from omni_pilot_cloud.config_files import read_config, replace_config
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.food_catalog import read_food_files, update_catalog
+from omni_pilot_cloud.food_lookup import Lookups
 from omni_pilot_cloud.open_problems import Problem
 from omni_pilot_cloud.server.index_copy import IndexConnection
 from omni_pilot_cloud.workout_file import read_workout
@@ -581,8 +582,11 @@ def s3_event(*objects: tuple[str, str | None]) -> dict:
     }
 
 
-def deliver(store) -> None:
-    """Run the function for every object that is new since the last call, and for those it writes itself."""
+def deliver(store, lookups: Lookups | None = None) -> None:
+    """Run the function for every object that is new since the last call, and for those it writes itself.
+
+    New foods are looked up only with `lookups`, as with the switch on.
+    """
     from omni_pilot_cloud.handler import run
 
     delivered = store.__dict__.setdefault("delivered_in_test", set())
@@ -597,7 +601,7 @@ def deliver(store) -> None:
             return
         for key, version_id in new:
             delivered.add(version_id)
-            run(s3_event((key, version_id)), store)
+            run(s3_event((key, version_id)), store, lookups=lookups)
 
 
 def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...], food: dict[str, bytes] | None) -> Path:

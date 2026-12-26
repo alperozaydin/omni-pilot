@@ -1,30 +1,40 @@
 from __future__ import annotations
 
+import json
+from collections.abc import Collection
 from datetime import date, timedelta
 
 import pytest
 import requests
 from tinydb import Query, TinyDB
 
+from omni_pilot import enricher
 from omni_pilot.custom_foods import recipe_macros
 from omni_pilot.enricher import (
     MATCH_VERSION,
     NOT_FOUND_TTL_DAYS,
     SEARCH_PAGE_SIZE,
+    USDA_FOODS_URL,
     USDA_NUTRIENT_MAP,
+    USDA_SEARCH_URL,
+    USDA_TIMEOUT,
+    UsdaRun,
+    _ask_usda,
     backfill_retinol,
     clean_query,
     count_outdated_matches,
     enrich_all_foods,
     extract_micros_from_usda,
+    fetch_missing_ingredients,
     fetch_usda_food,
     fetch_usda_food_or_miss,
     fill_retinol,
     get_food_candidates,
     get_food_match,
-    get_usda_food,
     search_usda,
 )
+from omni_pilot.food_db_merge import PERSON_MARKS
+from omni_pilot.food_entries import MACROS, is_usable_ingredient, is_usable_match
 from omni_pilot.matcher import GOOD_DISTANCE, LoggedTotals, fitted_distance
 
 
@@ -52,6 +62,12 @@ def _usda_hit(
             *({"nutrientNumber": number, "value": value} for number, value in (nutrients or {}).items()),
         ],
     }
+
+
+def _abridged(hit: dict) -> dict:
+    """The food of a search hit as `/food/{id}` and `/foods` give it."""
+    nutrients = [{"number": n["nutrientNumber"], "amount": n["value"]} for n in hit["foodNutrients"]]
+    return {**hit, "foodNutrients": nutrients}
 
 
 def _candidate(fdc_id: int, description: str, protein: float, fat: float, carbs: float, rank: int = 0) -> dict:
@@ -118,15 +134,13 @@ class TestFetchUsdaFood:
         mocker.patch("omni_pilot.enricher._SESSION.get", side_effect=requests.ConnectionError("offline"))
         assert fetch_usda_food(170457, "fake-key") is None
 
-    def test_rate_limit_is_retried_once(self, mocker):
-        limited = mocker.Mock(status_code=429)
-        ok = mocker.Mock(status_code=200)
-        ok.json.return_value = ABRIDGED_TOMATO
-        mock_get = mocker.patch("omni_pilot.enricher._SESSION.get", side_effect=[limited, ok])
-        mocker.patch("omni_pilot.enricher.time.sleep")
+    def test_rate_limit_is_not_retried(self, mocker):
+        # USDA's limit is per hour, so a second try a few seconds later is refused too.
+        mock_get = mocker.patch("omni_pilot.enricher._SESSION.get")
+        mock_get.return_value.status_code = 429
 
-        assert fetch_usda_food(170457, "fake-key")["fdcId"] == 170457
-        assert mock_get.call_count == 2
+        assert fetch_usda_food(170457, "fake-key") is None
+        assert mock_get.call_count == 1
 
 
 class TestFetchUsdaFoodOrMiss:
@@ -143,13 +157,12 @@ class TestFetchUsdaFoodOrMiss:
         # The advice about recipes belongs to the fetch_usda_food wrapper
         assert "custom_foods.yaml" not in caplog.text
 
-    def test_429_after_retry_is_rate_limited(self, mocker):
+    def test_429_is_rate_limited(self, mocker):
         mock_get = mocker.patch("omni_pilot.enricher._SESSION.get")
         mock_get.return_value.status_code = 429
         mock_get.return_value.raise_for_status.side_effect = requests.HTTPError("429")
-        mocker.patch("omni_pilot.enricher.time.sleep")
         assert fetch_usda_food_or_miss(170457, "fake-key") == "rate_limited"
-        assert mock_get.call_count == 2
+        assert mock_get.call_count == 1
 
     def test_500_and_connection_error_are_failed(self, mocker):
         mock_get = mocker.patch("omni_pilot.enricher._SESSION.get")
@@ -158,47 +171,6 @@ class TestFetchUsdaFoodOrMiss:
         assert fetch_usda_food_or_miss(170457, "fake-key") == "failed"
         mock_get.side_effect = requests.ConnectionError("offline")
         assert fetch_usda_food_or_miss(170457, "fake-key") == "failed"
-
-
-class TestGetUsdaFood:
-    TOMATO_HIT = _usda_hit(170457, "Tomatoes, red, ripe, raw", 0.88, 0.2, 3.89, vitamin_a=42.0)
-
-    def test_fetches_extracts_and_caches_by_id(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch("omni_pilot.enricher.fetch_usda_food", return_value=self.TOMATO_HIT)
-
-        food = get_usda_food(170457, db, "fake-key")
-
-        assert food["fdc_id"] == 170457
-        assert food["usda_name"] == "Tomatoes, red, ripe, raw"
-        assert food["usda_dataset"] == "SR Legacy"
-        assert food["per_100g"]["vitamin_a_mcg"] == 42.0
-        assert food["usda_macros"] == {"protein_g": 0.88, "fat_g": 0.2, "carbs_g": 3.89, "fiber_g": None}
-        cached = db.table("usda_foods").all()
-        assert len(cached) == 1
-        assert cached[0]["fdc_id"] == 170457
-        assert "last_updated" in cached[0]
-        # The food-name cache (default table) is untouched
-        assert db.all() == []
-
-    def test_cached_food_is_used_without_fetching(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch("omni_pilot.enricher.fetch_usda_food", return_value=self.TOMATO_HIT)
-        get_usda_food(170457, db, "fake-key")
-        mock_fetch = mocker.patch("omni_pilot.enricher.fetch_usda_food")
-
-        food = get_usda_food(170457, db, "fake-key")
-
-        mock_fetch.assert_not_called()
-        assert food["usda_name"] == "Tomatoes, red, ripe, raw"
-        assert food["per_100g"]["vitamin_a_mcg"] == 42.0
-
-    def test_failed_fetch_caches_nothing(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch("omni_pilot.enricher.fetch_usda_food", return_value=None)
-
-        assert get_usda_food(170457, db, "fake-key") is None
-        assert db.table("usda_foods").all() == []
 
 
 class TestSearchUsda:
@@ -270,7 +242,7 @@ class TestGetFoodCandidates:
             "chickpeas, cooked, boiled": [_usda_hit(1, "Lentils, cooked"), _usda_hit(2, "Chickpeas, cooked")],
             "chickpea": [_usda_hit(2, "Chickpeas, cooked"), _usda_hit(3, "Chickpeas, canned")],
         }
-        mocker.patch("omni_pilot.enricher.search_usda", side_effect=lambda q, key: by_query[q])
+        mocker.patch("omni_pilot.enricher.search_usda", side_effect=lambda q, key, run: by_query[q])
 
         candidates, complete = get_food_candidates("chickpeas, cooked, boiled", "fake-key")
 
@@ -283,12 +255,12 @@ class TestGetFoodCandidates:
     def test_single_word_query_is_searched_once(self, mocker):
         mock_search = mocker.patch("omni_pilot.enricher.search_usda", return_value=[_usda_hit(1, "Honey")])
         get_food_candidates("Honey", "fake-key")
-        mock_search.assert_called_once_with("Honey", "fake-key")
+        mock_search.assert_called_once_with("Honey", "fake-key", None)
 
     def test_head_word_search_with_no_results_keeps_query_hits_and_is_complete(self, mocker):
         # search 2 ran and simply found nothing more — that is not a failure.
         by_query = {"chickpeas, canned": [_usda_hit(3, "Chickpeas, canned")], "chickpea": []}
-        mocker.patch("omni_pilot.enricher.search_usda", side_effect=lambda q, key: by_query[q])
+        mocker.patch("omni_pilot.enricher.search_usda", side_effect=lambda q, key, run: by_query[q])
         candidates, complete = get_food_candidates("chickpeas, canned", "fake-key")
         assert [c["fdc_id"] for c in candidates] == [3]
         assert complete is True
@@ -296,7 +268,7 @@ class TestGetFoodCandidates:
     def test_failed_head_word_search_keeps_query_hits_but_marks_incomplete(self, mocker):
         # search 2 failed outright (None) — the set is missing data, not empty.
         by_query = {"chickpeas, canned": [_usda_hit(3, "Chickpeas, canned")], "chickpea": None}
-        mocker.patch("omni_pilot.enricher.search_usda", side_effect=lambda q, key: by_query[q])
+        mocker.patch("omni_pilot.enricher.search_usda", side_effect=lambda q, key, run: by_query[q])
         candidates, complete = get_food_candidates("chickpeas, canned", "fake-key")
         assert [c["fdc_id"] for c in candidates] == [3]
         assert complete is False
@@ -444,7 +416,7 @@ class TestGetFoodMatch:
         # The custom-foods skill stores reviewed_fdc_id on these entries (BAR-82).
         # A re-pick must update the entry in place, or every review mark is lost.
         db = TinyDB(str(tmp_path / "test_db.json"))
-        db.insert({**self._legacy_entry(), "usda_fdc_id": 2, "reviewed_fdc_id": 2})
+        db.insert({**self._legacy_entry(), "usda_fdc_id": 2, "reviewed_fdc_id": 1})
         mocker.patch("omni_pilot.enricher.get_food_candidates", return_value=([
             _candidate(3, "Egg, whole, cooked, hard-boiled", 12.6, 10.6, 1.1),
         ], True))
@@ -453,7 +425,7 @@ class TestGetFoodMatch:
 
         [entry] = db.all()
         assert entry["usda_fdc_id"] == 3
-        assert entry["reviewed_fdc_id"] == 2
+        assert entry["reviewed_fdc_id"] == 1
 
     @pytest.mark.parametrize("complete", [True, False], ids=["not-in-usda", "lookup-failed"])
     def test_failed_repick_keeps_legacy_entry_as_unverified(self, mocker, tmp_path, complete):
@@ -580,7 +552,7 @@ class TestNotFoundCache:
         mock_candidates.assert_called_once()
         assert db.all() == [self._not_found()]
 
-    def test_refreshed_not_found_record_keeps_fields_the_app_does_not_write(self, mocker, tmp_path):
+    def test_refreshed_not_found_record_keeps_the_marks(self, mocker, tmp_path):
         # The daily review's deferred_query must survive a re-search that still finds nothing.
         db = self._db(tmp_path, self._not_found(days_old=NOT_FOUND_TTL_DAYS, deferred_query=self.QUERY))
         mocker.patch("omni_pilot.enricher.get_food_candidates", return_value=([], True))
@@ -636,6 +608,21 @@ class TestNotFoundCache:
         assert entry["usda_fdc_id"] == 7
         assert entry["match_version"] == MATCH_VERSION
 
+    def test_a_food_found_later_keeps_the_marks_of_its_not_found_record(self, usda, tmp_path):
+        # Without them, their absence would read as a person's edit, and a push that changed this food too
+        # would be refused
+        db = self._db(tmp_path, {
+            **self._not_found(days_old=NOT_FOUND_TTL_DAYS, deferred_query="beans", deferred_reason="impossible"),
+            "usda_query": "beans", "left_over": 1,
+        })
+
+        assert get_food_match(self.FOOD, "beans", None, db, "fake-key")["usda_name"] == "Beans, raw"
+
+        [entry] = db.all()
+        assert (entry["deferred_query"], entry["deferred_reason"]) == ("beans", "impossible")
+        assert "not_found" not in entry and entry["usda_fdc_id"] == 501
+        assert "left_over" not in entry
+
     def test_expired_record_whose_refresh_fails_keeps_its_answer(self, mocker, tmp_path):
         expired = self._not_found(days_old=NOT_FOUND_TTL_DAYS + 5)
         db = self._db(tmp_path, expired)
@@ -657,6 +644,10 @@ class TestNotFoundCache:
 
     def test_outdated_not_found_record_is_counted(self, tmp_path):
         db = self._db(tmp_path, self._not_found(match_version=MATCH_VERSION - 1))
+        assert count_outdated_matches([self.FOOD], {self.FOOD: self.QUERY}, db) == 1
+
+    def test_expired_not_found_record_is_counted(self, tmp_path):
+        db = self._db(tmp_path, self._not_found(days_old=NOT_FOUND_TTL_DAYS))
         assert count_outdated_matches([self.FOOD], {self.FOOD: self.QUERY}, db) == 1
 
     def test_fresh_not_found_record_is_not_counted(self, tmp_path):
@@ -731,44 +722,45 @@ class TestEnrichAllFoods:
         assert result["not_in_usda"] == set()
         assert result["skipped"] == set()
 
-    def test_untranslated_food_is_not_searched_under_its_own_name(self, mocker, tmp_path):
-        # "Braune Linsen" searched as is found nothing and read as "give it a
-        # recipe"; a German rice found a frozen rice bowl entree. Neither is
-        # cached, so the next run's translation is searched cleanly.
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mock_search = mocker.patch("omni_pilot.enricher.search_usda", return_value=[])
+    @pytest.mark.parametrize("mappings", [{}, {"Test Beans": ""}, {"Test Tea": "tea"}])
+    def test_a_food_without_a_lookup_text_is_never_searched(self, usda, db, mappings):
+        # Its own name would find nothing and read as "give it a recipe", or find a wrong food
+        result = enrich_all_foods(["Test Beans"], mappings, {}, db, "fake-key")
 
-        result = enrich_all_foods(["Braune Linsen"], {}, {}, db, "fake-key", untranslated={"Braune Linsen"})
-
-        assert result["untranslated"] == {"Braune Linsen"}
-        assert result["not_in_usda"] == set()
-        assert result["lookup_failed"] == set()
-        assert "Braune Linsen" not in result["profiles"]
-        mock_search.assert_not_called()
+        assert (result["untranslated"], usda.sent) == ({"Test Beans"}, [])
+        assert result["not_in_usda"] == result["lookup_failed"] == set()
+        assert result["profiles"] == {}
         assert db.all() == []
 
-    def test_untranslated_food_ignores_an_earlier_cache_entry(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
+    @pytest.mark.parametrize("entry", [
+        {"not_found": True, "last_updated": str(date.today())},
+        {"usda_fdc_id": 5, "per_100g": {}},
+        {"usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 6},
+        {"usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 5, "usda_query": "beans"},
+        {"usda_fdc_id": 5, "per_100g": None, "reviewed_fdc_id": 5},
+        {"usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 5, "not_found": True, "last_updated": "2020-01-01"},
+    ], ids=["not found", "not approved", "approved for another match", "of another text", "damaged", "found no more"])
+    def test_a_food_without_a_lookup_text_needs_an_approved_match_of_its_own_name(self, usda, db, entry):
+        db.insert({"original_name": "Test Beans", "usda_query": "Test Beans", "match_version": MATCH_VERSION, **entry})
+        before = db.all()
+
+        result = enrich_all_foods(["Test Beans"], {}, {}, db, "fake-key")
+
+        assert (result["untranslated"], result["profiles"], usda.sent) == ({"Test Beans"}, {}, [])
+        assert db.all() == before
+        assert count_outdated_matches(["Test Beans"], {}, db) == 0
+
+    def test_an_approved_match_of_its_own_name_needs_no_lookup_text(self, usda, db):
         db.insert({
-            "original_name": "Braune Linsen", "usda_query": "Braune Linsen", "not_found": True,
-            "match_version": MATCH_VERSION, "last_updated": "2026-10-20",
+            "original_name": "Test Beans", "usda_query": "Test Beans", "usda_fdc_id": 5, "reviewed_fdc_id": 5,
+            "per_100g": {"iron_mg": 2.0, "retinol_mcg": None}, "match_version": 0,
         })
-        mocker.patch("omni_pilot.enricher.search_usda")
 
-        result = enrich_all_foods(["Braune Linsen"], {}, {}, db, "fake-key", untranslated={"Braune Linsen"})
+        result = enrich_all_foods(["Test Beans"], {}, {}, db, "fake-key")
 
-        assert result["untranslated"] == {"Braune Linsen"}
-        assert result["not_in_usda"] == set()
-
-    def test_unmapped_food_gemini_was_not_asked_about_is_searched_as_is(self, mocker, tmp_path):
-        # Without a Gemini key nothing is untranslated: the name is the query.
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch("omni_pilot.enricher.search_usda", return_value=[])
-
-        result = enrich_all_foods(["Lentils"], {}, {}, db, "fake-key")
-
-        assert result["not_in_usda"] == {"Lentils"}
-        assert result["untranslated"] == set()
+        assert result["profiles"] == {"Test Beans": {"iron_mg": 2.0, "retinol_mcg": None}}
+        assert (result["untranslated"], usda.sent) == (set(), [])
+        assert count_outdated_matches(["Test Beans"], {}, db) == 0
 
     def test_skip_wins_over_a_not_found_record(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
@@ -796,7 +788,7 @@ class TestEnrichAllFoods:
         assert None not in result["profiles"].values()
         assert result["profiles"] == {}
 
-    def test_uses_original_name_and_logged_macros(self, mocker, tmp_path):
+    def test_uses_the_lookup_text_and_logged_macros(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
         mock_match = mocker.patch("omni_pilot.enricher.get_food_match")
         mock_match.return_value = {
@@ -804,9 +796,9 @@ class TestEnrichAllFoods:
             "usda_macros": None,
         }
 
-        enrich_all_foods(["Boiled Eggs"], {"Boiled Eggs": ""}, {"Boiled Eggs": EGG_LOGGED}, db, "fake-key")
+        enrich_all_foods(["Boiled Eggs"], {"Boiled Eggs": "egg"}, {"Boiled Eggs": EGG_LOGGED}, db, "fake-key")
 
-        mock_match.assert_called_once_with("Boiled Eggs", "Boiled Eggs", EGG_LOGGED, db, "fake-key", None)
+        mock_match.assert_called_once_with("Boiled Eggs", "egg", EGG_LOGGED, db, "fake-key", None, mocker.ANY)
 
     def test_weak_match_is_counted_and_listed_as_low_confidence(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
@@ -855,14 +847,12 @@ CAPRESE_LOGGED = {"kcal": 74.0, "protein_g": 4.9, "fat_g": 4.2, "carbs_g": 3.0}
 
 
 class TestEnrichCustomFoods:
-    def _fetch(self, mocker, foods: dict[int, dict]):
-        return mocker.patch(
-            "omni_pilot.enricher.fetch_usda_food", side_effect=lambda fdc_id, api_key: foods.get(fdc_id),
-        )
+    @pytest.fixture(autouse=True)
+    def ingredients(self, usda):
+        usda.foods = {1: _abridged(TOMATO_HIT), 2: _abridged(MOZZARELLA_HIT)}
 
     def test_custom_food_is_built_from_its_recipe_without_searching(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
-        self._fetch(mocker, {1: TOMATO_HIT, 2: MOZZARELLA_HIT})
         mock_search = mocker.patch("omni_pilot.enricher.search_usda")
 
         result = enrich_all_foods(["Salat Caprese"], {}, {}, db, "fake-key", custom_foods=CAPRESE_FOODS)
@@ -879,7 +869,6 @@ class TestEnrichCustomFoods:
 
     def test_recipe_overrides_skip_and_usda_mappings(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
-        self._fetch(mocker, {1: TOMATO_HIT, 2: MOZZARELLA_HIT})
         mock_match = mocker.patch("omni_pilot.enricher.get_food_match")
         mappings = {"Salat Caprese": "skip", "Caprese to go": "caprese salad"}
 
@@ -891,9 +880,8 @@ class TestEnrichCustomFoods:
         assert result["skipped"] == set()
         mock_match.assert_not_called()
 
-    def test_unavailable_ingredient_makes_every_food_of_the_recipe_lookup_failed(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mock_fetch = self._fetch(mocker, {1: TOMATO_HIT})  # FDC ID 2 cannot be fetched
+    def test_unavailable_ingredient_makes_every_food_of_the_recipe_lookup_failed(self, usda, db):
+        usda.answers = {2: 500}
 
         result = enrich_all_foods(
             ["Caprese to go", "Salat Caprese"], {}, {}, db, "fake-key", custom_foods=CAPRESE_FOODS,
@@ -903,11 +891,9 @@ class TestEnrichCustomFoods:
         assert result["not_in_usda"] == set()
         assert result["custom"] == {}
         # The failing ID is asked for once per run, not once per food
-        assert sorted(call.args[0] for call in mock_fetch.call_args_list) == [1, 2]
+        assert usda.sent == [(1, 2), 2]
 
-    def test_shared_ingredients_are_fetched_once(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mock_fetch = self._fetch(mocker, {1: TOMATO_HIT, 2: MOZZARELLA_HIT})
+    def test_shared_ingredients_are_fetched_once(self, usda, db):
         custom = {
             "recipes": {
                 **CAPRESE_FOODS["recipes"],
@@ -922,12 +908,9 @@ class TestEnrichCustomFoods:
             ["Caprese to go", "Salat Caprese", "Tomatensalat"], {}, {}, db, "fake-key", custom_foods=custom,
         )
 
-        assert mock_fetch.call_count == 2
+        assert usda.sent == [(1, 2)]
 
-    def test_macro_check_is_per_food(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        self._fetch(mocker, {1: TOMATO_HIT, 2: MOZZARELLA_HIT})
-
+    def test_macro_check_is_per_food(self, db):
         result = enrich_all_foods(
             ["Caprese to go", "Salat Caprese"], {}, {"Salat Caprese": CAPRESE_LOGGED}, db, "fake-key",
             custom_foods=CAPRESE_FOODS,
@@ -939,9 +922,7 @@ class TestEnrichCustomFoods:
         # No logged macros: not checked
         assert result["custom"]["Caprese to go"]["macro_distance"] is None
 
-    def test_badly_matching_recipe_is_counted_but_not_low_confidence(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        self._fetch(mocker, {1: TOMATO_HIT, 2: MOZZARELLA_HIT})
+    def test_badly_matching_recipe_is_counted_but_not_low_confidence(self, db):
         logged = {"Salat Caprese": {"kcal": 300.0, "protein_g": 30.0, "fat_g": 20.0, "carbs_g": 1.0}}
 
         result = enrich_all_foods(["Salat Caprese"], {}, logged, db, "fake-key", custom_foods=CAPRESE_FOODS)
@@ -949,13 +930,11 @@ class TestEnrichCustomFoods:
         assert result["custom"]["Salat Caprese"]["macro_distance"] > GOOD_DISTANCE
         assert result["low_confidence"] == {}
 
-    def test_recipe_wins_over_a_not_found_record(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
+    def test_recipe_wins_over_a_not_found_record(self, db):
         db.insert({
             "original_name": "Salat Caprese", "usda_query": "Salat Caprese", "not_found": True,
             "match_version": MATCH_VERSION, "last_updated": "2026-10-01",
         })
-        self._fetch(mocker, {1: TOMATO_HIT, 2: MOZZARELLA_HIT})
 
         result = enrich_all_foods(["Salat Caprese"], {}, {}, db, "fake-key", custom_foods=CAPRESE_FOODS)
 
@@ -966,7 +945,7 @@ class TestEnrichCustomFoods:
         db = TinyDB(str(tmp_path / "test_db.json"))
         mocker.patch("omni_pilot.enricher.search_usda", return_value=[])
 
-        result = enrich_all_foods(["Salat Caprese"], {}, {}, db, "fake-key")
+        result = enrich_all_foods(["Salat Caprese"], {"Salat Caprese": "caprese"}, {}, db, "fake-key")
 
         assert result["custom"] == {}
         assert result["not_in_usda"] == {"Salat Caprese"}
@@ -1066,13 +1045,13 @@ class TestPlaceholderMatching:
 
     def test_mode_repick_keeps_reviewed_fdc_id(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
-        db.insert(self._entry(reviewed_fdc_id=7))
+        db.insert(self._entry(reviewed_fdc_id=6))
         self._candidates(mocker)
 
         get_food_match("King's", KINGS_QUERY, None, db, "fake-key", totals=KINGS)
 
         [entry] = db.all()
-        assert entry["reviewed_fdc_id"] == 7
+        assert (entry["matched_by"], entry["reviewed_fdc_id"]) == ("proportions", 6)
 
     def test_count_outdated_counts_mode_mismatch(self, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
@@ -1093,12 +1072,8 @@ class TestPlaceholderMatching:
         assert result["low_confidence"] == {}
         assert result["matched_macros"] == {"King's": DOUBLE_CB_MACROS}
 
-    def test_matched_macros_for_custom_foods(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch(
-            "omni_pilot.enricher.fetch_usda_food",
-            side_effect=lambda fdc_id, api_key: {1: TOMATO_HIT, 2: MOZZARELLA_HIT}.get(fdc_id),
-        )
+    def test_matched_macros_for_custom_foods(self, usda, db):
+        usda.foods = {1: _abridged(TOMATO_HIT), 2: _abridged(MOZZARELLA_HIT)}
 
         result = enrich_all_foods(["Salat Caprese"], {}, {}, db, "fake-key", custom_foods=CAPRESE_FOODS)
 
@@ -1108,12 +1083,8 @@ class TestPlaceholderMatching:
         ]))
         assert result["custom"]["Salat Caprese"]["weight_unknown"] is False
 
-    def test_custom_food_with_unknown_weight_gets_fitted_distance(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch(
-            "omni_pilot.enricher.fetch_usda_food",
-            side_effect=lambda fdc_id, api_key: {1: TOMATO_HIT, 2: MOZZARELLA_HIT}.get(fdc_id),
-        )
+    def test_custom_food_with_unknown_weight_gets_fitted_distance(self, usda, db):
+        usda.foods = {1: _abridged(TOMATO_HIT), 2: _abridged(MOZZARELLA_HIT)}
         totals = LoggedTotals(kcal=500.0, protein_g=25.0, fat_g=30.0, carbs_g=30.0)
 
         result = enrich_all_foods(
@@ -1166,7 +1137,7 @@ class TestRetinolBackfill:
 
         match = get_food_match("Rinderleber", self.LIVER_QUERY, self.LIVER_LOGGED, db, "k")
 
-        fetch.assert_called_once_with(171140, "k")
+        fetch.assert_called_once_with(171140, "k", None)
         mock_candidates.assert_not_called()
         assert match["per_100g"]["retinol_mcg"] == 4968.0
         assert match["per_100g"]["iron_mg"] == 4.9
@@ -1238,7 +1209,7 @@ class TestRetinolBackfill:
 
     def test_unverified_fallback_is_filled_too(self, mocker, tmp_path):
         db = TinyDB(str(tmp_path / "test_db.json"))
-        db.insert(self._entry(match_version=0))
+        db.insert(self._entry(match_version=0, reviewed_fdc_id=5))  # approved for another match
         mocker.patch("omni_pilot.enricher.get_food_candidates", return_value=([], False))
         mocker.patch(
             "omni_pilot.enricher.fetch_usda_food_or_miss",
@@ -1266,12 +1237,11 @@ class TestRetinolBackfill:
             return_value=_usda_hit(171140, "Beef liver", nutrients={"319": 4968.0}),
         )
 
-        food = get_usda_food(171140, db, "k")
-        again = get_usda_food(171140, db, "k")
+        for _ in range(2):
+            result = enrich_all_foods(["A"], {}, {}, db, "k", custom_foods=_recipe_for_a(171140))
+            assert result["custom"]["A"]["parts"][0]["per_100g"]["retinol_mcg"] == 4968.0
 
-        fetch.assert_called_once_with(171140, "k")
-        assert food["per_100g"]["retinol_mcg"] == 4968.0
-        assert again["per_100g"]["retinol_mcg"] == 4968.0
+        fetch.assert_called_once()
         [entry] = table.all()
         assert entry["per_100g"]["retinol_mcg"] == 4968.0
         assert entry["last_updated"] == "2026-10-01"
@@ -1289,15 +1259,6 @@ class TestRetinolBackfill:
         fetch.assert_not_called()
         assert match["per_100g"]["retinol_mcg"] == 4968.0
         assert db.all()[0]["per_100g"]["retinol_mcg"] == 4968.0
-
-    def test_new_ingredient_stores_retinol(self, mocker, tmp_path):
-        db = TinyDB(str(tmp_path / "test_db.json"))
-        mocker.patch(
-            "omni_pilot.enricher.fetch_usda_food",
-            return_value=_usda_hit(171140, "Beef liver", nutrients={"319": 4968.0}),
-        )
-        assert get_usda_food(171140, db, "k")["per_100g"]["retinol_mcg"] == 4968.0
-        assert db.table("usda_foods").all()[0]["per_100g"]["retinol_mcg"] == 4968.0
 
 
 class TestFillRetinol:
@@ -1468,3 +1429,653 @@ class TestBackfillRetinol:
         backfill_retinol(db, "k", progress=lambda done, total: calls.append((done, total)))
 
         assert calls == []
+
+
+# json.dumps writes the last two as NaN and Infinity, which Python also reads
+UNUSABLE_AMOUNTS = ["x", "", "nan", [1.0], {}, True, float("nan"), float("inf")]
+TEXTS = {"A": "apple", "B": "bread", "C": "cheese", "D": "dates", "E": "egg"}
+
+
+class FakeUsda:
+    """Answers USDA's requests by search text, USDA ID or a tuple of IDs (a group), and records them.
+
+    An answer is a status, an error to raise, the text of a body, or anything else as JSON. A search
+    without one finds one food of that name, and a USDA ID without one is a food with retinol. A group
+    without one has all of its foods, except those in `left_out` and those with an answer of their own.
+    """
+
+    def __init__(self):
+        self.answers: dict[str | int | tuple[int, ...], object] = {}
+        self.default: object = None
+        self.foods: dict[int, dict] = {}
+        self.left_out: set[int] = set()
+        self.sent: list[str | int | tuple[int, ...]] = []
+
+    @property
+    def groups(self) -> list[tuple[int, ...]]:
+        return [asked for asked in self.sent if isinstance(asked, tuple)]
+
+    @property
+    def single(self) -> list[int]:
+        return [asked for asked in self.sent if isinstance(asked, int)]
+
+    def get(self, url: str, params: dict, headers: dict, timeout: tuple) -> requests.Response:
+        if url == USDA_SEARCH_URL:
+            text = params["query"]
+            return self._answer(url, text, {"foods": [_usda_hit(501, f"{text.capitalize()}, raw")]})
+        fdc_id = int(url.rsplit("/", 1)[1])
+        return self._answer(url, fdc_id, self._food(fdc_id))
+
+    def post(self, url: str, json: dict, headers: dict, timeout: tuple) -> requests.Response:
+        assert (url, json["format"]) == (USDA_FOODS_URL, "abridged")
+        known = [fdc_id for fdc_id in json["fdcIds"] if fdc_id not in self.left_out | self.answers.keys()]
+        return self._answer(url, tuple(json["fdcIds"]), [self._food(fdc_id) for fdc_id in known])
+
+    def _food(self, fdc_id: int) -> dict:
+        return self.foods.get(fdc_id, _usda_food(fdc_id))
+
+    def _answer(self, url: str, asked: str | int | tuple[int, ...], usual: object) -> requests.Response:
+        self.sent.append(asked)
+        answer = self.answers.get(asked, self.default)
+        if answer is None:
+            answer = usual
+        if isinstance(answer, Exception):
+            raise answer
+        response = requests.Response()
+        response.url = url
+        response.status_code = answer if isinstance(answer, int) else 200
+        response._content = (answer if isinstance(answer, str) else json.dumps(answer)).encode()
+        return response
+
+
+@pytest.fixture
+def usda(mocker):
+    fake = FakeUsda()
+    mocker.patch("omni_pilot.enricher._SESSION.get", side_effect=fake.get)
+    mocker.patch("omni_pilot.enricher._SESSION.post", side_effect=fake.post)
+    return fake
+
+
+@pytest.fixture
+def db(tmp_path):
+    with TinyDB(str(tmp_path / "test_db.json")) as db:
+        yield db
+
+
+def _old_match(name: str, **extra) -> dict:
+    """The cache entry of a food in TEXTS."""
+    return {
+        "original_name": name, "usda_query": TEXTS[name], "usda_name": "Old match", "usda_fdc_id": 601,
+        "per_100g": {"iron_mg": 1.0, "retinol_mcg": 0.0}, "confidence": "good", "macro_distance": 0.01,
+        "usda_macros": None, "match_version": MATCH_VERSION, **extra,
+    }
+
+
+def _recipes(**ids_by_food: Collection[int]) -> dict:
+    """One recipe per food, with these ingredients."""
+    recipes = {
+        f"recipe {food}": {
+            "name": f"recipe {food}", "foods": [food],
+            "ingredients": [{"fdc_id": fdc_id, "share": 1 / len(fdc_ids)} for fdc_id in fdc_ids],
+        } for food, fdc_ids in ids_by_food.items()
+    }
+    return {"recipes": recipes, "by_food": {food: f"recipe {food}" for food in ids_by_food}}
+
+
+def _recipe_for_a(*fdc_ids: int) -> dict:
+    return _recipes(A=fdc_ids)
+
+
+def _usda_food(fdc_id: int) -> dict:
+    """A food with retinol, as USDA gives it by its ID."""
+    return {"fdcId": fdc_id, "foodNutrients": [{"number": "319", "amount": 7.0}]}
+
+
+def _ingredient(fdc_id: int, **extra) -> dict:
+    return {
+        "fdc_id": fdc_id, "usda_name": "Old food", "usda_dataset": "SR Legacy", "per_100g": {"retinol_mcg": 1.0},
+        "usda_macros": dict.fromkeys(MACROS), **extra,
+    }
+
+
+class TestUsdaRun:
+    @pytest.fixture
+    def run(self):
+        return UsdaRun()
+
+    @pytest.mark.parametrize("failure", [500, 503, requests.Timeout("slow"), requests.ConnectionError("offline")])
+    def test_three_failures_in_a_row_stop_the_run(self, usda, db, run, failure):
+        usda.default = failure
+
+        result = enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+
+        assert (run.stopped, run.failed, len(usda.sent)) == ("failures", set("ABCDE"), 3)
+        assert result["lookup_failed"] == set("ABCDE")
+
+    def test_a_run_of_its_own_stops_too(self, usda, db):
+        usda.default = 500
+        enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key")
+        assert len(usda.sent) == 3
+
+    def test_a_lookup_that_worked_starts_the_count_again(self, usda, db, run):
+        usda.answers = {"apple": 500, "bread": 500, "dates": 500, "egg": 500}
+        enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, run.failed) == (None, {"A", "B", "D", "E"})
+
+    def test_an_answer_from_the_database_does_not_reset_the_count(self, usda, db, run):
+        db.insert(_old_match("C"))
+        usda.default = 500
+        enrich_all_foods(list("ABCD"), TEXTS, {}, db, "key", run=run)
+        assert run.stopped == "failures"
+        assert run.failed == {"A", "B", "D"}
+
+    @pytest.mark.parametrize(("status", "stopped"), [(429, "rate_limited"), (401, "key_refused"), (403, "key_refused")])
+    def test_a_limit_or_a_refused_key_stops_at_once(self, usda, db, run, status, stopped):
+        usda.default = status
+        enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, len(usda.sent), run.failed) == (stopped, 1, set("ABCDE"))
+
+    def test_a_stopped_run_stays_stopped(self, usda, db, run):
+        usda.answers = {"apple": 429}
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        usda.answers = {}
+
+        enrich_all_foods(["A", "B"], TEXTS, {}, db, "key", run=run)
+
+        assert (run.stopped, usda.sent, run.failed) == ("rate_limited", ["apple"], {"A", "B"})
+
+    def test_refused_lookup_texts_do_not_block_the_foods_after_them(self, usda, db, run):
+        usda.answers = {"apple": 400, "bread": 400, "cheese": 400}
+        result = enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, run.failed) == (None, {"A", "B", "C"})
+        assert set(result["profiles"]) == {"D", "E"}
+
+    def test_a_request_that_cannot_be_encoded_fails_only_its_own_food(self, usda, db, run):
+        usda.answers = dict.fromkeys(["apple", "bread", "cheese"], UnicodeEncodeError("latin-1", "SECRET", 0, 1, "no"))
+        result = enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, run.failed) == (None, {"A", "B", "C"})
+        assert set(result["profiles"]) == {"D", "E"}
+
+    def test_the_error_of_a_request_that_cannot_be_encoded_holds_nothing_of_it(self, usda, run):
+        usda.default = UnicodeEncodeError("latin-1", "SECRET", 0, 1, "no")
+        with pytest.raises(requests.RequestException) as error:
+            _ask_usda(usda.get, USDA_SEARCH_URL, "key", run, params={"query": "SECRET"})
+        assert "SECRET" not in str(error.value)
+        assert (error.value.__cause__, error.value.__context__) == (None, None)
+
+    @pytest.mark.parametrize("key", ["made-up\nkey", "made-up-key\n", "made-up\u2013key"])
+    def test_a_key_that_cannot_be_sent_is_not_logged(self, mocker, db, run, caplog, key):
+        """The errors for all of them quote the key. They come from the real request, before anything is sent."""
+        mocker.patch("urllib3.connection.HTTPSConnection.connect", autospec=True,
+                     side_effect=lambda connection: setattr(connection, "is_verified", True))  # or urllib3 warns
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, key, custom_foods=_recipes(B=[11]), run=run)
+
+        assert (result["lookup_failed"], run.failed, run.stopped) == ({"A"}, {"A", 11}, None)
+        assert "can't be sent" in caplog.text and "made-up" not in caplog.text
+
+    def test_a_refused_lookup_text_does_not_change_the_count(self, usda, db, run):
+        usda.answers = {"apple": 500, "bread": 500, "cheese": 400, "dates": 500}
+        enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, len(usda.sent)) == ("failures", 4)
+
+    def test_a_lookup_that_was_only_partly_answered_does_not_change_the_count(self, usda, db, run):
+        usda.answers = {"apple": 500, "bread": 500, "bean": 400, "dates": 500}
+        enrich_all_foods(list("ABCDE"), {**TEXTS, "C": "beans, raw"}, {}, db, "key", run=run)
+        assert usda.sent == ["apple", "bread", "beans, raw", "bean", "dates"]
+        assert (run.stopped, run.failed) == ("failures", set("ABCDE"))
+
+    def test_a_match_from_one_of_two_searches_counts_as_failed(self, usda, db, run):
+        usda.answers = {"bean": 500}
+        result = enrich_all_foods(["A"], {"A": "beans, raw"}, {}, db, "key", run=run)
+        assert usda.sent == ["beans, raw", "bean"]
+        assert result["profiles"].keys() == {"A"} and run.failed == {"A"}
+
+    def test_a_repick_from_one_of_two_searches_is_asked_again(self, usda, db, run):
+        # The old match is current, so its match_version must not stay on the new one
+        texts, weight_unknown = {"A": "beans, raw"}, {"A": KINGS}
+        db.insert(_old_match("A", usda_query="beans, raw", matched_by="per_100g", left_over=1))
+        usda.answers = {"bean": 500}
+        enrich_all_foods(["A"], texts, {}, db, "key", weight_unknown=weight_unknown, run=run)
+        [entry] = db.all()
+        assert (entry["usda_fdc_id"], entry["matched_by"], entry["left_over"]) == (501, "proportions", 1)
+        assert "match_version" not in entry and run.failed == {"A"}
+        assert count_outdated_matches(["A"], texts, db, weight_unknown) == 1
+
+        usda.answers, usda.sent = {}, []
+        enrich_all_foods(["A"], texts, {}, db, "key", weight_unknown=weight_unknown, run=run)
+
+        assert (usda.sent, run.failed) == (["beans, raw", "bean"], set())
+        assert db.all()[0]["match_version"] == MATCH_VERSION
+        assert count_outdated_matches(["A"], texts, db, weight_unknown) == 0
+
+    def test_retinol_that_could_not_be_filled_counts_as_failed(self, usda, db, run):
+        db.insert(_old_match("A", per_100g={"iron_mg": 1.0}))
+        usda.answers = {601: 500}
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert usda.sent == [601]
+        assert result["profiles"].keys() == {"A"} and run.failed == {"A"}
+
+    def test_a_lookup_with_two_failed_requests_counts_once(self, usda, db, run):
+        # A new match and the old one's retinol are both asked for, and both fail
+        for name in "AB":
+            db.insert(_old_match(name, match_version=0, per_100g={"iron_mg": 1.0}))
+        usda.default = 500
+        enrich_all_foods(["A", "B"], TEXTS, {}, db, "key", run=run)
+        assert usda.sent == ["apple", 601, "bread", 601]
+        assert (run.stopped, run.failed) == (None, {"A", "B"})
+
+    @pytest.mark.parametrize("answer", [
+        "<html>down</html>", "", [], "null", '"foods"', {}, {"foods": None}, {"foods": "none"}, {"foods": {"fdcId": 1}},
+        {"foods": ["apple"]}, {"foods": [{"fdcId": 1, "foodNutrients": None}]},
+        {"foods": [{"fdcId": 1, "foodNutrients": ["iron"]}]},
+        # One unusable hit is enough
+        *({"foods": [_usda_hit(501, "Apple, raw"), {**_usda_hit(502, "Apple, dried"), **wrong}]} for wrong in (
+            {"fdcId": None}, {"fdcId": [502]}, {"fdcId": True}, {"description": None}, {"dataType": 5},
+            {"description": "Apple \ud83e"},
+            *({"foodNutrients": [{"nutrientNumber": "303", "value": value}]} for value in UNUSABLE_AMOUNTS),
+        )),
+        pytest.param('{"foods": [{"fdcId": ' + "9" * 5000 + "}]}", id="a number too long to read"),
+    ])
+    def test_a_search_answer_that_cannot_be_read_is_a_failed_lookup(self, usda, db, run, answer):
+        usda.default = answer
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (result["lookup_failed"], run.failed, db.all()) == ({"A"}, {"A"}, [])
+
+        enrich_all_foods(list("BCDE"), TEXTS, {}, db, "key", run=run)
+        assert (run.stopped, len(usda.sent)) == ("failures", 3)
+
+    @pytest.mark.parametrize("answer", [
+        "<html>down</html>", [], "null", {}, {"error": "down"}, {"fdcId": 11}, {"foodNutrients": []},
+        {"fdcId": 12, "foodNutrients": []}, {"fdcId": [11], "foodNutrients": []},
+        {"fdcId": 11, "foodNutrients": None}, {"fdcId": 11, "foodNutrients": ["iron"]},
+        {"fdcId": 11, "foodNutrients": [], "description": None}, {"fdcId": 11, "foodNutrients": [], "dataType": 5},
+        *({"fdcId": 11, "foodNutrients": [{"number": "303", "amount": amount}]} for amount in UNUSABLE_AMOUNTS),
+    ])
+    def test_a_food_answer_that_cannot_be_read_is_a_failed_lookup(self, usda, db, run, answer):
+        usda.answers = {11: answer}
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
+        assert (result["lookup_failed"], run.failed) == ({"A"}, {11})
+        assert db.table("usda_foods").all() == []
+
+    def test_an_amount_may_be_text_or_missing(self, usda, db, run):
+        usda.answers = {"apple": {"foods": [{**_usda_hit(501, "Apple, raw"), "foodNutrients": [
+            {"nutrientNumber": "303", "value": "1.5"}, {"nutrientNumber": "301", "value": None},
+        ]}]}}
+        nutrients = [{"number": "303", "amount": "1.5"}, {"number": "301", "amount": None}]
+        usda.foods = {11: {"fdcId": 11, "foodNutrients": nutrients}}
+        enrich_all_foods(["B", "A"], {"B": "apple"}, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
+        assert run.failed == set()
+        for [entry] in (db.all(), db.table("usda_foods").all()):
+            assert (entry["per_100g"]["iron_mg"], entry["per_100g"]["calcium_mg"]) == (1.5, None)
+
+    def test_an_answer_that_is_no_food_fills_no_retinol(self, usda, db, run):
+        entry = _old_match("A", per_100g={"iron_mg": 1.0})
+        db.insert(entry)
+        usda.answers = {601: {"error": "down"}}
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (run.failed, db.all()) == ({"A"}, [entry])
+
+    def test_a_failed_ingredient_counts_under_its_id(self, usda, db, run):
+        usda.answers = {11: 500}
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11, 12), run=run)
+        assert (result["lookup_failed"], run.failed) == ({"A"}, {11})
+
+    def test_an_id_usda_does_not_have_is_an_answer(self, usda, db, run):
+        # So it resets the count: four IDs fail, but never three in a row
+        usda.answers = {11: 500, 12: 500, 13: 404, 14: 500, 15: 500}
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(*range(11, 16)), run=run)
+        assert (run.stopped, run.failed, run.gone) == (None, {11, 12, 14, 15}, {13})
+
+    def test_a_lookup_that_works_later_no_longer_counts_as_failed(self, usda, db, run):
+        usda.answers = {"apple": 500, "bread": 500}
+        enrich_all_foods(["A", "B"], TEXTS, {}, db, "key", run=run)
+        assert run.failed == {"A", "B"}
+        usda.answers = {}
+        db.insert(_old_match("B"))
+
+        enrich_all_foods(["A", "B"], TEXTS, {}, db, "key", run=run)
+
+        assert (usda.sent, run.failed) == (["apple", "bread", "apple"], set())
+
+    def test_a_stopped_run_sends_nothing(self, usda, db):
+        run = UsdaRun(stopped="no_key")
+        db.insert(_old_match("B"))
+        result = enrich_all_foods(["A", "B"], TEXTS, {}, db, "", run=run)
+        assert (usda.sent, run.failed, run.stopped) == ([], {"A"}, "no_key")
+        assert result["profiles"].keys() == {"B"}
+
+    def test_a_run_whose_time_is_up_sends_nothing_more(self, usda, db):
+        run = UsdaRun(time_is_up=lambda: len(usda.sent) >= 2)
+        db.insert(_old_match("D"))
+        result = enrich_all_foods(list("ABCD"), TEXTS, {}, db, "key", run=run)
+        assert (usda.sent, run.failed, run.stopped) == (["apple", "bread"], {"C"}, "time")
+        assert result["profiles"].keys() == {"A", "B", "D"}
+
+
+class TestApprovedMatches:
+    @staticmethod
+    def _approved(**extra) -> dict:
+        return _old_match("A", reviewed_fdc_id=601, **extra)
+
+    @pytest.mark.parametrize("old", [
+        {"match_version": 0}, {"match_version": None}, {"matched_by": "proportions"}, {"confidence": "weak"},
+    ])
+    def test_an_approved_match_is_never_picked_again(self, usda, db, old):
+        db.insert(self._approved(**old))
+        before = db.all()
+
+        match = get_food_match("A", "apple", None, db, "key")
+
+        assert match["usda_name"] == "Old match"
+        assert match["confidence"] == old.get("confidence", "good")  # not "unverified"
+        assert (usda.sent, db.all()) == ([], before)
+        assert count_outdated_matches(["A"], TEXTS, db) == 0
+
+    def test_an_approved_match_stays_when_every_weight_becomes_a_placeholder(self, usda, db):
+        db.insert(self._approved())
+        assert count_outdated_matches(["A"], TEXTS, db, weight_unknown={"A"}) == 0
+        assert get_food_match("A", "apple", None, db, "key", totals=KINGS)["usda_name"] == "Old match"
+        assert usda.sent == []
+
+    def test_a_mark_for_another_match_does_not_protect(self, usda, db):
+        db.insert(_old_match("A", usda_fdc_id=2, reviewed_fdc_id=1, match_version=0))
+        assert count_outdated_matches(["A"], TEXTS, db) == 1
+
+        assert get_food_match("A", "apple", None, db, "key")["usda_name"] == "Apple, raw"
+        assert usda.sent == ["apple"]
+
+    def test_a_new_lookup_text_replaces_an_approved_match(self, usda, db):
+        db.insert(self._approved(deferred_reason="no_macros"))
+
+        assert get_food_match("A", "bread", None, db, "key")["usda_name"] == "Bread, raw"
+
+        [entry] = db.all()
+        assert (entry["usda_query"], entry["usda_fdc_id"]) == ("bread", 501)
+        assert not entry.keys() & set(PERSON_MARKS)
+
+    def test_retinol_is_filled_into_an_approved_match(self, usda, db):
+        db.insert(self._approved(per_100g={"iron_mg": 1.0}, match_version=0))
+
+        match = get_food_match("A", "apple", None, db, "key")
+
+        assert match["per_100g"] == {"iron_mg": 1.0, "retinol_mcg": 7.0}
+        assert usda.sent == [601]  # only the food itself, no search
+        assert db.all() == [self._approved(per_100g=match["per_100g"], match_version=0)]
+
+
+class TestDamagedEntries:
+    DAMAGE = [
+        {"per_100g": None}, {"per_100g": {"iron_mg": "x"}}, {"usda_macros": 5}, {"usda_fdc_id": "x"},
+        {"confidence": ["good"]}, {"macro_distance": "x"},
+    ]
+
+    @pytest.mark.parametrize("damage", DAMAGE, ids=str)
+    def test_a_damaged_match_is_looked_up_again(self, usda, db, damage):
+        db.insert(_old_match("A", **damage, left_over=1, deferred_fdc_id=601))
+        assert count_outdated_matches(["A"], TEXTS, db) == 1
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key")
+
+        assert (usda.sent, result["profiles"].keys()) == (["apple"], {"A"})
+        [entry] = db.all()
+        assert (entry["usda_name"], entry["usda_fdc_id"], entry["deferred_fdc_id"]) == ("Apple, raw", 501, 601)
+        assert "left_over" not in entry
+        assert is_usable_match(entry) and count_outdated_matches(["A"], TEXTS, db) == 0
+
+    @pytest.mark.parametrize("damage", DAMAGE, ids=str)
+    def test_a_damaged_match_is_no_answer_when_the_lookup_fails(self, usda, db, damage):
+        entry = _old_match("A", **damage)
+        db.insert(entry)
+        usda.default = 500
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key")
+
+        assert (result["lookup_failed"], result["profiles"], db.all()) == ({"A"}, {}, [entry])
+
+    def test_a_damaged_match_usda_no_longer_finds_becomes_a_not_found_record(self, usda, db):
+        db.insert(_old_match("A", per_100g=None, reviewed_fdc_id=601))
+        usda.default = {"foods": []}
+
+        assert get_food_match("A", "apple", None, db, "key") == "not_in_usda"
+
+        assert db.all() == [{
+            "original_name": "A", "usda_query": "apple", "not_found": True, "match_version": MATCH_VERSION,
+            "last_updated": str(date.today()), "reviewed_fdc_id": 601,
+        }]
+
+    def test_an_approved_match_that_is_damaged_is_looked_up_again(self, usda, db):
+        db.insert(_old_match("A", per_100g=None, reviewed_fdc_id=601))
+        assert count_outdated_matches(["A"], TEXTS, db) == 1
+        assert get_food_match("A", "apple", None, db, "key")["usda_name"] == "Apple, raw"
+        assert db.all()[0]["reviewed_fdc_id"] == 601  # a mark for another match by now
+
+    def test_a_damaged_match_replaced_from_one_of_two_searches_is_retried(self, usda, db):
+        db.insert(_old_match("A", usda_query="beans, raw", per_100g=None))
+        usda.answers = {"bean": 500}
+        get_food_match("A", "beans, raw", None, db, "key")
+        assert count_outdated_matches(["A"], {"A": "beans, raw"}, db) == 1
+
+    @pytest.mark.parametrize("version", ["x", None, [1]])
+    def test_a_match_version_that_is_no_number_is_an_old_one(self, usda, db, version):
+        entry = _old_match("A", match_version=version)
+        db.insert(entry)
+        assert count_outdated_matches(["A"], TEXTS, db) == 1
+
+        usda.default = 500
+        match = get_food_match("A", "apple", None, db, "key")
+        assert (match["usda_name"], match["confidence"], db.all()) == ("Old match", "unverified", [entry])
+
+        usda.default = None
+        assert get_food_match("A", "apple", None, db, "key")["usda_name"] == "Apple, raw"
+        assert db.all()[0]["match_version"] == MATCH_VERSION
+
+    def test_a_match_with_some_macros_or_without_a_name_is_used(self, usda, db):
+        db.insert(_old_match("A", usda_macros={"protein_g": 3.0}, usda_name=None, confidence="weak"))
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key")
+
+        assert usda.sent == []
+        assert result["matched_macros"]["A"] == {"protein_g": 3.0, "fat_g": None, "carbs_g": None, "fiber_g": None}
+        assert result["low_confidence"]["A"]["usda_name"] == ""
+
+    @pytest.mark.parametrize("damage", [
+        {"per_100g": None}, {"per_100g": {"iron_mg": "x"}}, {"usda_macros": None}, {"usda_macros": {"protein_g": 1}},
+        {"usda_name": 5},
+    ], ids=str)
+    def test_a_damaged_ingredient_is_fetched_again(self, usda, db, damage):
+        table = db.table("usda_foods")
+        damaged = _ingredient(11, **damage)
+        table.insert(damaged)
+
+        usda.default = 500
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11))
+        assert (result["lookup_failed"], table.all()) == ({"A"}, [damaged])
+
+        usda.default = None
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11))
+        assert (result["custom"].keys(), usda.sent) == ({"A"}, [(11,), (11,)])
+        [entry] = table.all()
+        assert entry["per_100g"]["retinol_mcg"] == 7.0 and is_usable_ingredient(entry)
+
+    def test_an_ingredient_without_a_name_or_dataset_is_used(self, usda, db):
+        entry = _ingredient(11)
+        del entry["usda_name"], entry["usda_dataset"]
+        db.table("usda_foods").insert(entry)
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11))
+
+        [part] = result["custom"]["A"]["parts"]
+        assert (part["fdc_id"], part["usda_name"], usda.sent) == (11, "", [])
+
+
+class TestFetchMissingIngredients:
+    @pytest.fixture
+    def run(self):
+        return UsdaRun()
+
+    @staticmethod
+    def _stored(db) -> list[int]:
+        return [entry["fdc_id"] for entry in db.table("usda_foods").all()]
+
+    def test_ingredients_are_fetched_20_at_a_time(self, usda, db, run):
+        db.table("usda_foods").insert_multiple(_ingredient(fdc_id) for fdc_id in range(1, 6))
+        # 50 IDs over three recipes that share some, not in order
+        recipes = _recipes(A=range(50, 20, -1), B=range(1, 25), C=[7, 30])
+
+        fetch_missing_ingredients(recipes, db, "key", run)
+
+        assert [len(ids) for ids in usda.groups] == [20, 20, 5] and usda.single == []
+        assert [fdc_id for ids in usda.groups for fdc_id in ids] == list(range(6, 51))
+        assert self._stored(db) == list(range(1, 51)) and run.failed == set()
+
+    def test_the_request_of_a_group(self, usda, db, run):
+        fetch_missing_ingredients(_recipe_for_a(170457, 11), db, "fake-key", run)
+        enricher._SESSION.post.assert_called_once_with(
+            "https://api.nal.usda.gov/fdc/v1/foods", json={"fdcIds": [11, 170457], "format": "abridged"},
+            headers={"X-Api-Key": "fake-key"}, timeout=USDA_TIMEOUT,
+        )
+
+    def test_what_is_stored_of_an_ingredient(self, usda, db, run):
+        usda.foods = {170457: ABRIDGED_TOMATO}
+
+        fetch_missing_ingredients(_recipe_for_a(170457), db, "key", run)
+
+        [entry] = db.table("usda_foods").all()
+        per_100g = entry.pop("per_100g")
+        assert entry == {
+            "fdc_id": 170457, "usda_name": ABRIDGED_TOMATO["description"], "usda_dataset": "SR Legacy",
+            "usda_macros": {"protein_g": 0.88, "fat_g": 0.2, "carbs_g": 3.89, "fiber_g": 1.2},
+            "last_updated": str(date.today()),
+        }
+        assert per_100g.keys() == USDA_NUTRIENT_MAP.keys()
+        assert (per_100g["vitamin_k_mcg"], per_100g["b12_cobalamin_mcg"]) == (7.9, None)
+        assert db.all() == []
+
+    def test_an_id_the_group_leaves_out_is_asked_for_alone(self, usda, db, run):
+        usda.left_out = {12}
+        fetch_missing_ingredients(_recipe_for_a(11, 12), db, "key", run)
+        assert usda.single == [12] and set(self._stored(db)) == {11, 12} and run.failed == set()
+
+    def test_an_id_usda_does_not_have(self, usda, db, run, caplog):
+        usda.answers = {12: 404}
+
+        result = enrich_all_foods(["Test Salad"], {}, {}, db, "key", _recipes(**{"Test Salad": [11, 12]}), run=run)
+
+        assert (run.gone, run.failed, run.stopped) == ({12}, set(), None)
+        assert result["lookup_failed"] == {"Test Salad"} and self._stored(db) == [11]
+        assert "USDA has no food with FDC ID 12 — check custom_foods.yaml" in caplog.text
+
+    def test_an_id_usda_does_not_have_is_asked_for_once_per_run(self, usda, db, run):
+        usda.answers = {12: 404}
+        for _ in range(2):
+            result = enrich_all_foods(["A"], {}, {}, db, "key", _recipe_for_a(11, 12), run=run)
+            assert (result["lookup_failed"], run.gone, run.failed) == ({"A"}, {12}, set())
+        assert usda.sent == [(11, 12), 12]
+
+    def test_a_group_usda_answers_with_404_has_no_foods(self, usda, db, run):
+        usda.answers = {(11, 12): 404}
+        fetch_missing_ingredients(_recipe_for_a(11, 12), db, "key", run)
+        # Asked for alone, 11 is there after all
+        assert (usda.single, self._stored(db), run.gone, run.failed) == ([11, 12], [11, 12], set(), set())
+
+    def test_a_group_without_any_known_id(self, usda, db, run):
+        """USDA answers {} then, not an empty list."""
+        usda.answers = {(12, 13): {}, 12: 404, 13: 404}
+        fetch_missing_ingredients(_recipe_for_a(12, 13), db, "key", run)
+        assert usda.sent == [(12, 13), 12, 13]
+        assert (run.gone, run.failed, run.stopped) == ({12, 13}, set(), None)
+
+    def test_a_group_that_worked_starts_the_count_again(self, usda, db, run):
+        groups = [tuple(range(start, start + 20)) for start in range(1, 101, 20)]
+        usda.answers = {groups[0]: 500, groups[1]: 500, groups[3]: 500, groups[4]: 500}
+        fetch_missing_ingredients(_recipe_for_a(*range(1, 101)), db, "key", run)
+        assert (run.stopped, usda.sent, self._stored(db)) == (None, groups, list(groups[2]))
+
+    def test_a_failed_group_counts_as_one_failure(self, usda, db, run):
+        usda.default = 500
+        fetch_missing_ingredients(_recipe_for_a(*range(1, 46)), db, "key", run)
+        assert (run.stopped, len(usda.groups), len(run.failed)) == ("failures", 3, 45)
+        assert usda.single == []
+
+    def test_a_limit_stops_the_groups_after_it(self, usda, db, run):
+        usda.answers = {tuple(range(21, 41)): 429}
+        fetch_missing_ingredients(_recipe_for_a(*range(1, 46)), db, "key", run)
+        assert (run.stopped, len(usda.sent)) == ("rate_limited", 2)
+        assert (self._stored(db), run.failed) == (list(range(1, 21)), set(range(21, 46)))
+
+    @pytest.mark.parametrize("answer", [
+        "<html>down</html>", "null", {"error": "down"}, {"fdcId": 11, "foodNutrients": []}, 500,
+        requests.Timeout("slow"),
+    ])
+    def test_a_group_without_a_list_of_foods_failed_as_a_whole(self, usda, db, run, answer):
+        usda.answers = {(11, 12): answer}
+        fetch_missing_ingredients(_recipe_for_a(11, 12), db, "key", run)
+        assert (usda.sent, self._stored(db), run.failed) == ([(11, 12)], [], {11, 12})
+
+    @pytest.mark.parametrize("unusable", [
+        None, [], {"error": "down"}, {"fdcId": 12}, {"fdcId": 12, "foodNutrients": [{"number": "303", "amount": "x"}]},
+    ])
+    def test_an_unusable_food_in_a_group_is_asked_for_alone(self, usda, db, run, unusable):
+        usda.answers = {(11, 12, 13): [_usda_food(11), unusable, _usda_food(13)]}
+        fetch_missing_ingredients(_recipe_for_a(11, 12, 13), db, "key", run)
+        assert (usda.sent, self._stored(db), run.failed) == ([(11, 12, 13), 12], [11, 12, 13], set())
+
+    def test_one_bad_id_does_not_block_its_group(self, usda, db, run):
+        usda.answers = {(11, 12, 13): 400, 12: 400}
+        for _ in range(2):
+            fetch_missing_ingredients(_recipe_for_a(11, 12, 13), db, "key", run)
+            assert (self._stored(db), run.failed, run.stopped) == ([11, 13], {12}, None)
+        # The second time only the bad ID is left
+        assert usda.sent == [(11, 12, 13), 11, 12, 13, (12,), 12]
+
+    def test_a_refused_group_does_not_change_the_count(self, usda, db, run):
+        groups = [tuple(range(start, start + 20)) for start in range(1, 81, 20)]
+        usda.answers = {groups[0]: 500, groups[1]: 500, groups[2]: 400, 41: 500}
+        fetch_missing_ingredients(_recipe_for_a(*range(1, 81)), db, "key", run)
+        assert (run.stopped, usda.sent) == ("failures", [*groups[:3], 41])
+
+    @pytest.mark.parametrize("status", [429, 401, 403])
+    def test_a_stopped_run_asks_for_no_id_alone(self, usda, db, run, status):
+        usda.left_out = {12, 13}
+        usda.answers = {12: status}
+        fetch_missing_ingredients(_recipe_for_a(11, 12, 13), db, "key", run)
+        assert (usda.sent, self._stored(db), run.failed) == ([(11, 12, 13), 12], [11], {12, 13})
+
+    def test_a_food_nobody_asked_for_is_ignored(self, usda, db, run):
+        usda.answers = {(11,): [_usda_food(11), _usda_food(99)]}
+        fetch_missing_ingredients(_recipe_for_a(11), db, "key", run)
+        assert (usda.sent, self._stored(db)) == ([(11,)], [11])
+
+    def test_a_group_and_a_single_request_store_the_same(self, usda, db, run):
+        usda.foods = {11: {**ABRIDGED_TOMATO, "fdcId": 11}, 12: {**ABRIDGED_TOMATO, "fdcId": 12}}
+        usda.left_out = {12}
+        fetch_missing_ingredients(_recipe_for_a(11, 12), db, "key", run)
+        by_group, alone = db.table("usda_foods").all()
+        assert usda.single == [12] and alone == {**by_group, "fdc_id": 12}
+
+    def test_nothing_missing_sends_no_request(self, usda, db, run):
+        db.table("usda_foods").insert(_ingredient(11))
+        enrich_all_foods(["A"], {}, {}, db, "key", _recipe_for_a(11), run=run)
+        assert (usda.sent, self._stored(db)) == ([], [11])
+
+    def test_recipes_nobody_logged_are_fetched_too(self, usda, db, run):
+        enrich_all_foods([], {}, {}, db, "key", _recipe_for_a(11), run=run)
+        assert self._stored(db) == [11]
+
+    def test_a_stopped_run_fetches_nothing_but_uses_what_is_stored(self, usda, db):
+        run = UsdaRun(stopped="no_key")
+        db.table("usda_foods").insert(_ingredient(11))
+        result = enrich_all_foods(["A", "B"], {}, {}, db, "", _recipes(A=[11], B=[11, 12]), run=run)
+        assert (usda.sent, run.failed) == ([], {12})
+        assert (result["custom"].keys(), result["lookup_failed"]) == ({"A"}, {"B"})
+
+    def test_an_ingredients_missing_retinol_is_a_lookup_of_its_own(self, usda, db, run):
+        db.table("usda_foods").insert_multiple(_ingredient(fdc_id, per_100g={"iron_mg": 1.0}) for fdc_id in (11, 12))
+        usda.answers = {12: 500}
+
+        result = enrich_all_foods(["A"], {}, {}, db, "key", _recipe_for_a(11, 12), run=run)
+
+        assert (usda.sent, run.failed) == ([11, 12], {12})
+        assert [part["per_100g"].get("retinol_mcg") for part in result["custom"]["A"]["parts"]] == [7.0, None]

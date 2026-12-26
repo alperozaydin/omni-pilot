@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
-from omni_pilot_cloud import BUCKET_NAME, FUNCTION_NAME, REGION, mcp_tokens
+from omni_pilot_cloud import BUCKET_NAME, FUNCTION_NAME, REGION, api_keys, mcp_tokens
 from omni_pilot_cloud.edit_config import edit_config
 from omni_pilot_cloud.email_text import paragraph
 from omni_pilot_cloud.store import Store
@@ -93,7 +93,7 @@ def _count(number: int, noun: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omni_pilot_cloud.commands")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("rebuild-index", "ingest-check"):
+    for command in ("rebuild-index", "ingest-check", "set-api-keys"):
         commands.add_parser(command)
     for command in ("mcp-token", "mcp-token-remove"):
         commands.add_parser(command).add_argument("name")
@@ -113,6 +113,16 @@ def main(argv: list[str] | None = None) -> int:
         return mcp_tokens.create_token(ssm_client(), arguments.name)
     if arguments.command == "mcp-token-remove":
         return mcp_tokens.remove_token(ssm_client(), arguments.name)
+    if arguments.command == "set-api-keys":
+        try:
+            client = ssm_client()
+        except BotoCoreError as error:
+            print(f"Could not log in to AWS: {type(error).__name__}")
+            return 1
+        except KeyboardInterrupt:
+            print("\nCancelled. Nothing was stored.")
+            return 1
+        return api_keys.set_api_keys(client)
     if arguments.command == "ingest-check":
         return ingest_check(lambda_client())
     return rebuild_index(lambda_client())

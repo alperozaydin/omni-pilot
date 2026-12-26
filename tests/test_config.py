@@ -131,6 +131,16 @@ class TestLoadFoodMappings:
         result = load_food_mappings(str(tmp_path / "nonexistent.yaml"))
         assert result == {}
 
+    def test_mappings_without_any_food_are_empty(self, tmp_path):
+        mappings_file = tmp_path / "food_mappings.yaml"
+        mappings_file.write_text("mappings:\n")
+        assert load_food_mappings(str(mappings_file)) == {}
+
+    def test_a_number_is_no_food_name(self, tmp_path):
+        mappings_file = tmp_path / "food_mappings.yaml"
+        mappings_file.write_text("mappings:\n  123: beans\n  '456': rice\n  Test Tea: tea\n")
+        assert load_food_mappings(str(mappings_file)) == {"456": "rice", "Test Tea": "tea"}
+
 
 class TestGetNutrientTarget:
     def test_rda_nutrient(self):

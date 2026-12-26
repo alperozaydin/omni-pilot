@@ -33,7 +33,7 @@ def stacks(tmp_path_factory):
     data = OmniPilotDataStack(app, "OmniPilotData", env=ENV)
     ingest = OmniPilotIngestStack(
         app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=str(code), alert_email="test@example.com",
-        check_switched_on=False, env=ENV,
+        check_switched_on=False, micronutrients_switched_on=False, gemini_model="test-model", env=ENV,
     )
     return data, ingest, _server_stack(app, code, micronutrients_switched_on=False)
 

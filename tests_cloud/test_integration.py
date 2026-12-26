@@ -8,12 +8,15 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from omni_pilot_cloud import FOOD_FILES, TOKEN_PATH
+from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY, TOKEN_PATH
 from omni_pilot_cloud.errors import IngestError
+from omni_pilot_cloud.food_catalog import read_food_files
+from omni_pilot_cloud.food_lookup import Lookups
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.ingest_check import Topic
 from omni_pilot_cloud.server.app import start
 from omni_pilot_cloud.server.login import Tokens, fingerprint
+from tests_cloud.food_services import usda_food
 from tests_cloud.helpers import (
     VALID_CONFIG,
     FakeSns,
@@ -26,6 +29,7 @@ from tests_cloud.helpers import (
     lift,
     muscle_sheets,
     quick_day,
+    s3_event,
     sample_run,
     simple_document,
     store_config,
@@ -100,11 +104,11 @@ def test_an_unreadable_file_is_kept_and_the_others_are_indexed(store):
     assert len(index_rows(store)["watch_workouts"]) == 3
 
 
-def share(store, *exports: bytes) -> None:
+def share(store, *exports: bytes, lookups: Lookups | None = None) -> None:
     """Share exports from the phone, one after the other. The phone always uses the same name."""
     for body in exports:
         upload(store, "macrofactor/macrofactor.xlsx", body)
-        deliver(store)
+        deliver(store, lookups)
 
 
 def calories(store) -> dict[str, float]:
@@ -546,13 +550,13 @@ def eaten(*names: str, sets: tuple[dict, ...] = (), made: str = "2026-01-06T09:0
                        made=made)
 
 
-def arrive_foods(store, foods: dict, recipes: dict | None = None) -> None:
+def arrive_foods(store, foods: dict, recipes: dict | None = None, lookups: Lookups | None = None) -> None:
     """The food files as a device pushes them: the database first, and only the files that changed."""
     for name, body in reversed(food_files(foods, recipes, PEPPERS).items()):
         held = store.get(name)
         if held is None or held.body != body:
             upload(store, name, body)
-            deliver(store)
+            deliver(store, lookups)
 
 
 def shown(answer: str, nutrient: str = "Vitamin C") -> list[str]:
@@ -671,3 +675,166 @@ def test_nothing_is_looked_up(store, ask_micronutrients, check, monkeypatch):
         "Not counted: Test Salad (lookup failed), Test Stew (lookup failed), Test Cake (not translated), "
         "Test Shake (not in USDA), 80% of the food by weight.")
     assert (request.mock_calls, connect.mock_calls) == ([], [])
+
+
+# With the switch on: `lookups` answers from the fakes of USDA and Gemini.
+
+
+@pytest.fixture
+def usda_foods(services):
+    """What both services know about two foods, one with 10 mg of vitamin C per 100 g and one with 20."""
+    services.texts = {"Test Beans": "beans, raw", "Test Corn": "corn, raw"}
+    services.foods = {501: usda_food("Beans, raw", vitamin_c_mg=10), 502: usda_food("Corn, raw", vitamin_c_mg=20),
+                      503: usda_food("Maize, raw", vitamin_c_mg=30)}
+
+
+def matches(store) -> dict[str, dict]:
+    return read_food_files({FOOD_DB_KEY: store.get(FOOD_DB_KEY).body}).matches
+
+
+def event_of(store, *keys: str) -> dict:
+    """The event for the files as they are now, as AWS sends it again after a failed run."""
+    listed = store._client.list_object_versions(Bucket="omni-pilot-data")["Versions"]
+    latest = {version["Key"]: version["VersionId"] for version in listed if version["IsLatest"]}
+    return s3_event(*((key, latest[key]) for key in keys))
+
+
+def test_a_shared_export_is_enough(store, lookups, services, usda_foods, ask_micronutrients):
+    store_config(store)
+    share(store, eaten("Test Beans"), lookups=lookups)
+    answer = ask_micronutrients()
+    assert not_counted(answer) is None and shown(answer)[0] == "25 mg"
+
+    services.requests.clear()
+    share(store, eaten("Test Beans", "Test Corn", made="2026-01-06T10:00:00"), lookups=lookups)
+    answer = ask_micronutrients()
+    assert not_counted(answer) is None and shown(answer)[0] == "75 mg"
+    assert services.requests == [("gemini", ["Test Corn"]), ("search", "corn, raw"), ("search", "corn")]
+
+
+@pytest.mark.parametrize(("service", "status", "state"), [
+    ("usda", "timeout", "lookup_failed"), ("gemini", "timeout", "untranslated"), ("gemini", 500, "untranslated")])
+def test_calories_arrive_during_an_outage_and_the_retry_completes_the_figures(
+        store, lookups, services, usda_foods, ask_micronutrients, service, status, state):
+    """So do the sets of a Strength Session."""
+    store_config(store)
+    setattr(services, service, status)
+    with pytest.raises(IngestError, match="lookups failed"):
+        share(store, eaten("Test Beans", sets=(strength_set("2026-01-05", "Test Row", 20, 10),)), lookups=lookups)
+    assert calories(store) == {"2026-01-05": 2000}
+    [one] = index_rows(store)["strength_sets"]
+    assert (one["exercise"], one["weight_kg"], one["reps"]) == ("Test Row", 20, 10)
+    assert catalog(store) == {"Test Beans": state}
+
+    [export] = store.list_keys("exports/")
+    event = event_of(store, export)
+    with pytest.raises(IngestError, match="lookups failed"):
+        run(event, store, lookups=lookups)
+    setattr(services, service, 200)
+    assert run(event, store, lookups=lookups) == {"processed": 1}  # the export itself is "unchanged"
+    assert catalog(store) == {"Test Beans": "usda"}
+    assert shown(ask_micronutrients())[0] == "25 mg"
+
+
+def test_a_limit_keeps_what_worked(store, lookups, services, usda_foods):
+    services.statuses["corn, raw"] = 429
+    with pytest.raises(IngestError, match="lookups failed"):
+        share(store, eaten("Test Beans", "Test Corn"), lookups=lookups)
+    assert calories(store) == {"2026-01-05": 2000}
+    assert catalog(store) == {"Test Beans": "usda", "Test Corn": "lookup_failed"}
+
+    services.statuses.clear()
+    services.requests.clear()
+    run(event_of(store, *store.list_keys("exports/")), store, lookups=lookups)
+    assert catalog(store) == {"Test Beans": "usda", "Test Corn": "usda"}
+    assert services.requests == [("search", "corn, raw"), ("search", "corn")]
+
+
+def test_a_changed_recipe_or_text_needs_no_export(store, lookups, services, usda_foods, ask_micronutrients):
+    store_config(store)
+    services.texts["Test Salad"] = "salad"  # not in USDA
+    share(store, eaten("Test Beans", "Test Salad"), lookups=lookups)
+    assert not_counted(ask_micronutrients()) == "Not counted: Test Salad (not in USDA), 50% of the food by weight."
+
+    recipe = {"SECRET salad": {"foods": ["Test Salad"], "ingredients": {502: 1}}}
+    upload(store, "custom_foods.yaml", food_files({}, recipe)["custom_foods.yaml"])
+    deliver(store, lookups)
+    answer = ask_micronutrients()
+    assert not_counted(answer) is None and shown(answer)[0] == "75 mg"
+
+    # As `make update-mapping` does it: the new text goes into both files, and the match to the old one goes away.
+    whole = json.loads(store.get(FOOD_DB_KEY).body)
+    whole["_default"] = {row: entry for row, entry in whole["_default"].items()
+                         if entry["original_name"] != "Test Beans"}
+    [text] = [entry for entry in whole["translations"].values() if entry["german"] == "Test Beans"]
+    text["english"] = "maize, raw"
+    upload(store, FOOD_DB_KEY, json.dumps(whole).encode())
+    upload(store, MAPPINGS_KEY, store.get(MAPPINGS_KEY).body.replace(b"beans, raw", b"maize, raw"))
+    deliver(store, lookups)
+    assert matches(store)["Test Beans"]["usda_fdc_id"] == 503
+    assert shown(ask_micronutrients())[0] == "125 mg"
+    assert len(store.list_keys("exports/")) == 1
+
+
+def test_the_functions_own_write_starts_no_lookup(store, lookups, services, usda_foods, capsys):
+    share(store, eaten("Test Beans"), lookups=lookups)
+    assert versions(store, MAPPINGS_KEY) == 1
+    assert services.requests == [("gemini", ["Test Beans"]), ("search", "beans, raw"), ("search", "bean")]
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["job"] for line in lines if line.get("key") == MAPPINGS_KEY] == ["index"]
+    assert [line["job"] for line in lines].count("lookup") == 1
+
+
+def test_the_retry_of_a_persons_change_after_an_own_write(store, lookups, services, usda_foods):
+    """The file has the person's text for one food. The other one gets its text from the function, which writes the
+    file again, and only that food's match works."""
+    share(store, eaten("Test Beans", "Test Corn"))
+    services.statuses["corn, raw"] = 500
+    store.put(MAPPINGS_KEY, food_files({"Test Corn": {"text": "corn, raw"}})[MAPPINGS_KEY])
+    event = event_of(store, MAPPINGS_KEY)
+    with pytest.raises(IngestError, match="lookups failed"):
+        run(event, store, lookups=lookups)
+    assert catalog(store) == {"Test Beans": "usda", "Test Corn": "lookup_failed"}
+    own = event_of(store, MAPPINGS_KEY)
+    assert own != event
+
+    services.requests.clear()
+    assert run(own, store, lookups=lookups) == {"processed": 1}
+    assert services.requests == []
+    services.statuses.clear()
+    assert run(event, store, lookups=lookups) == {"processed": 1}
+    assert services.requests == [("search", "corn, raw"), ("search", "corn")]
+    assert catalog(store) == {"Test Beans": "usda", "Test Corn": "usda"}
+
+
+def test_a_person_approves_a_match_while_the_function_looks_up(store, lookups, services, usda_foods):
+    """Neither the approval nor what the function found is lost."""
+    corn = {"text": "corn, raw", "usda_id": 77, "nutrients": {}}
+    share(store, eaten("Test Beans", "Test Corn"))
+    arrive_foods(store, {"Test Corn": corn})
+
+    def approve() -> None:
+        services.on_request = None
+        upload(store, FOOD_DB_KEY, food_files({"Test Corn": {**corn, "reviewed_fdc_id": 77}})[FOOD_DB_KEY])
+
+    services.on_request = approve
+    run(event_of(store, *store.list_keys("exports/")), store, lookups=lookups)
+    found = matches(store)
+    assert (found["Test Corn"]["usda_fdc_id"], found["Test Corn"]["reviewed_fdc_id"]) == (77, 77)
+    assert found["Test Beans"]["usda_fdc_id"] == 501
+    assert catalog(store) == {"Test Beans": "usda", "Test Corn": "usda"}
+
+
+def test_a_newer_match_version_leaves_approved_matches_alone(store, lookups, services, usda_foods, monkeypatch):
+    foods = {"Test Beans": {"text": "beans, raw", "usda_id": 77, "reviewed_fdc_id": 77, "nutrients": {}},
+             "Test Corn": {"text": "corn, raw", "usda_id": 78, "nutrients": {}}}
+    share(store, eaten(*foods))
+    arrive_foods(store, foods, lookups=lookups)
+    assert services.requests == []
+    approved = matches(store)["Test Beans"]
+
+    monkeypatch.setattr("omni_pilot.enricher.MATCH_VERSION", 2)
+    run(event_of(store, *store.list_keys("exports/")), store, lookups=lookups)
+    assert services.requests == [("search", "corn, raw"), ("search", "corn")]
+    assert matches(store)["Test Beans"] == approved
+    assert matches(store)["Test Corn"]["usda_fdc_id"] == 502
