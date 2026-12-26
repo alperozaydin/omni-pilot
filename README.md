@@ -270,9 +270,15 @@ It opens the file in your editor (`$VISUAL`, else `$EDITOR`, else `nano`), check
 
 A change reaches the index within seconds. When a file is missing or invalid (you can still upload one some other way), nothing of it is used, everything else keeps working, and the daily check tells you. The messages name the line and the field, never a value.
 
-Nothing uses the two files in the bucket yet. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
+In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-off-for-now) uses the two files, and it is switched off for now. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
 
-The index can always be built again from the archive and your own files (`exercise_aliases.yaml` and the two above), with your AWS login:
+**Your foods:** the index also has the nutrients of every food you logged. They come from the app's three food files in the bucket: `food_db.json`, `food_mappings.yaml` and `custom_foods.yaml`. The function only reads them. It looks up nothing at USDA and translates nothing, so a new food has no nutrients there until `analyze` has looked it up or a recipe covers it.
+
+- A new recipe or a changed lookup text reaches the index within seconds after it is in the bucket (`make push`, `make update-mapping` or `analyze`), without a new export. A food with a new lookup text counts again when `analyze` has looked it up, and a recipe counts when `analyze` has fetched all of its ingredients once.
+- When only `food_db.json` changes, the daily check picks it up, unless a new export or a change to one of the other two files comes first.
+- When one of the three files is broken, the nutrients of the last valid files stay in use, and workouts and exports arrive as before. The function's log names the file, and the recipe by its number. The daily check sends no email about a food file yet. After a rebuild of the index there are no nutrients until the file is fixed.
+
+The index can always be built again from the archive, your own files (`exercise_aliases.yaml` and the two config files above) and the three food files, with your AWS login:
 
 ```bash
 make rebuild-index
@@ -284,7 +290,7 @@ The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has on
 
 ### The Daily Check
 
-A file can get lost on the way: S3's event never arrives, a run fails, the phone stops uploading, or nobody shares an export before MacroFactor can't export those days any more (it goes back about 60 days). So every morning at 8:00 Berlin time, the ingest function compares the uploads of the last 60 days, the archive and the index, and processes what is missing. If something is still wrong afterwards, you get one email that says what happened and what to do. No email means that all is well.
+A file can get lost on the way: S3's event never arrives, a run fails, the phone stops uploading, or nobody shares an export before MacroFactor can't export those days any more (it goes back about 60 days). So every morning at 8:00 Berlin time, the ingest function compares the uploads of the last 60 days, the archive and the index, and processes what is missing. If something is still wrong afterwards, you get one email that says what happened and what to do. No email means that all is well, except for a broken food file (see "Your foods" above), which is only in the log for now.
 
 | The email says | It comes |
 | :--- | :--- |
@@ -340,13 +346,24 @@ Claude picks one of nine tools for that:
 - **`get_exercise_history`**: one exercise, session by session. Without dates, the 26 weeks up to the last time you did it. It needs the exercise's full name, and suggests the closest ones otherwise.
 - **`get_training_summary`**: per week or month the number of workouts by type, active time, Zone 3+ Time and sets per muscle group. Without dates, the last 4 weeks or 6 months.
 
-The tools only read. Their answers hold figures without a verdict on them, and a figure the file doesn't have is named as missing, never shown as zero. A day without food in MacroFactor and a day that was still being logged when it was exported are left out of the averages of calories and macros, and the answer names them. Warm-up sets are in no strength figure.
+These tools only read. Their answers hold figures without a verdict on them, and a figure the file doesn't have is named as missing, never shown as zero. A day without food in MacroFactor and a day that was still being logged when it was exported are left out of the averages of calories and macros, and the answer names them. Warm-up sets are in no strength figure.
 
 The workout from the watch counts, and MacroFactor adds the sets to it. A session that you logged without recording it on the watch is left out of every figure, and the answer names its day. The sets of a workout can be missing for these reasons, and heart rate, zones, duration and effort are shown all the same:
 
 - **No export for the day yet**, or **the strength data doesn't reach past the day yet**: share a new export. MacroFactor's strength data can be some days behind its food data, even in the same file.
 - **Not logged in MacroFactor:** the export has a later session, but none for this workout.
 - **Not linked:** the durations are more than 5 minutes apart, more than one session fits, or a duration is missing. The answer then shows the sessions of the day too.
+
+### What Am I Low In? (switched off for now)
+
+A tenth tool, **`get_micronutrients`**, is part of the server but switched off: no client sees it until `MICRONUTRIENTS_SWITCHED_ON` in `infra/app.py` is `True` and `OmniPilotServer` is deployed. With it you can ask "What am I low in?" or "Do I get enough iron?". It has no parameters.
+
+- **What it shows:** all 35 nutrients per day, from food and supplements, with your target, the share of it, and a status: `above limit`, `far below target`, `below target`, `ok`, or `no data` for a nutrient whose period has no day that counts. It is the only tool with a status, which is about intake and shows no deficiency. The figures are worked out like those of `make analyze`.
+- **Which days:** each nutrient is averaged over its own number of fully logged days up to today (`averaging_period_days` in `reference_ranges.yaml`). When days are missing, it goes back further, over at most twice as many calendar days. The answer names the days it left out and why: no export yet, no food, partly logged, only a total, a missing column, or no food that could be counted.
+- **What is missing:** foods that couldn't be counted are named with the reason, such as `Test Cake (lookup failed)`, with their share of the food by weight. "At least 6 mcg" means that USDA has no value for some of the foods.
+- **Supplements:** past days count with the supplements in `supplements.yaml` today. Without a valid file they count as none, and the answer says so. Without a valid `reference_ranges.yaml` there are no figures, only the reason.
+
+The version that brings this tool has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
 
 ### Connect Claude
 

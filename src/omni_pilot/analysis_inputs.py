@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-from omni_pilot.matcher import UsdaMacros
+from omni_pilot.matcher import LoggedMacros, LoggedTotals, UsdaMacros, fitted_distance, macro_distance
 
 RETINOL_KEY = "retinol_mcg"
 
@@ -42,6 +42,14 @@ UL_APPLIES_TO: frozenset[str] = frozenset({"supplements", "retinol"})
 class LowConfidenceMatch(TypedDict):
     usda_name: str
     macro_distance: float | None
+
+
+class UsdaFood(TypedDict):
+    fdc_id: int
+    usda_name: str
+    usda_dataset: str
+    per_100g: dict[str, float | None]
+    usda_macros: UsdaMacros
 
 
 class RecipePart(TypedDict):
@@ -149,4 +157,28 @@ def recipe_macros(ingredients: list[tuple[float, UsdaMacros]]) -> UsdaMacros:
         fat_g=combined("fat_g"),
         carbs_g=combined("carbs_g"),
         fiber_g=combined("fiber_g"),
+    )
+
+
+def custom_food_match(
+    recipe_name: str, ingredients: list[tuple[float, UsdaFood]], logged: LoggedMacros | None,
+    totals: LoggedTotals | None = None,
+) -> CustomFoodMatch:
+    """A food's match built from its recipe's (share, USDA food) pairs, with the macro check.
+
+    The check uses `totals` when the food's logged weight is a placeholder, else `logged`.
+    """
+    macros = recipe_macros([(share, food["usda_macros"]) for share, food in ingredients])
+    if totals is not None:
+        distance = fitted_distance(totals, macros)
+    else:
+        distance = macro_distance(logged, macros) if logged is not None else None
+    return CustomFoodMatch(
+        recipe=recipe_name,
+        parts=[
+            RecipePart(share=share, fdc_id=food["fdc_id"], usda_name=food["usda_name"], per_100g=food["per_100g"])
+            for share, food in ingredients
+        ],
+        macro_distance=distance,
+        weight_unknown=totals is not None,
     )

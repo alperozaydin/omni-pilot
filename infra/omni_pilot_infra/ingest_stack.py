@@ -13,12 +13,12 @@ from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
 
-from omni_pilot_cloud import FUNCTION_NAME, TRIGGER_PREFIXES, USER_FILES
+from omni_pilot_cloud import FUNCTION_NAME, IN_PLACE, TRIGGER_PREFIXES
 
 _HOURS_WITHOUT_A_CHECK = 26  # one that is late by up to 2 hours sets off no alarm
 
 READABLE = (
-    "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", *USER_FILES,
+    "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", *IN_PLACE,
 )
 WRITABLE = ("archive/*", "exports/*", "index/*")
 

@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import CONFIG_KEYS, indexer
+from omni_pilot_cloud import CONFIG_KEYS, FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY, RECIPES_KEY, indexer
 from omni_pilot_cloud.repair import FailedFile, repair
 from tests_cloud.helpers import (
     VALID_CONFIG,
@@ -13,6 +13,7 @@ from tests_cloud.helpers import (
     deliver,
     export_file,
     food,
+    food_files,
     index_file_of,
     index_rows,
     quick_day,
@@ -339,3 +340,125 @@ def test_an_export_the_app_stored_itself_is_indexed(store):
     [key] = store_exports(store, EXPORT)
     assert repair(store, TODAY).count == 1
     assert [row["source_key"] for row in index_rows(store)["macrofactor_exports"]] == [key]
+
+
+IRON = {"nutrients": {"iron_mg": 2.5}}
+FOOD = food_files({"Test Porridge": {"text": "oats", **IRON}},
+                  {"salad": {"foods": ["Test Salad"], "ingredients": {11: 1}}}, {11: IRON})
+BROKEN_FOOD = {
+    RECIPES_KEY: (b"SECRET-VALUE: 1", "custom_foods.yaml: recipe 1 isn't valid"),
+    MAPPINGS_KEY: (b"[SECRET-VALUE]", "food_mappings.yaml: not valid"),
+    FOOD_DB_KEY: (b"SECRET-VALUE", "food_db.json: the food database is no JSON object"),
+}
+
+
+def catalog(store) -> dict[str, str]:
+    return {row["food_name"]: row["state"] for row in index_rows(store)["food_catalog"]}
+
+
+def food_states(store) -> dict[str, str]:
+    return {row["source_key"]: row["state"] for row in index_rows(store)["food_files"]}
+
+
+def delete(store, key: str) -> None:
+    store._client.delete_object(Bucket="omni-pilot-data", Key=key)
+
+
+@pytest.mark.parametrize("broken", [None, *FOOD_FILES])
+def test_food_files_cause_no_rebuild_every_morning(store, rebuilds, capsys, broken):
+    store_exports(store, EXPORT)
+    repair(store, TODAY)
+    for name, body in FOOD.items():
+        store.put(name, body)
+        store.put(f"{name}.bak", b"broken: [")
+    assert repair(store, TODAY).count == 3
+    failed, held = {}, [name for name in FOOD_FILES if name != broken]
+    if broken:
+        body, reason = BROKEN_FOOD[broken]
+        store.put(broken, body)
+        failed = {broken: reason}
+        repair(store, TODAY)
+    before = (len(rebuilds), versions(store, INDEX))
+    capsys.readouterr()
+    for _ in range(2):
+        found = repair(store, TODAY)
+        assert (found.count, {one.key: one.reason for one in found.not_indexed}) == (0, failed)
+    assert capsys.readouterr().out.count("\n") == 2 * len(failed)  # nothing else was tried
+    assert (len(rebuilds), versions(store, INDEX)) == before == (1, 2 if broken is None else 3)
+    assert catalog(store) == {"Test Porridge": "usda"}
+
+    if broken:  # after a rebuild none of the files is held
+        indexer.rebuild(store)
+        before = versions(store, INDEX)
+        for _ in range(2):
+            found = repair(store, TODAY)
+            assert {one.key: one.reason for one in found.not_indexed} == dict.fromkeys([broken, *held], failed[broken])
+        assert (len(rebuilds), versions(store, INDEX)) == (1, before)
+
+
+def test_missing_food_files_cause_no_rebuild(store, rebuilds):
+    store_exports(store, EXPORT)
+    for _ in range(3):
+        assert repair(store, TODAY).not_indexed == []
+    assert (len(rebuilds), versions(store, INDEX)) == (1, 1)
+    assert catalog(store) == {"Test Porridge": "untranslated"}
+
+
+def test_a_text_that_does_not_fit_causes_no_rebuild(store, rebuilds):
+    store_exports(store, EXPORT)
+    for name, body in FOOD.items():
+        store.put(name, body)
+    repair(store, TODAY)
+    store.put(RECIPES_KEY, FOOD[RECIPES_KEY].replace(b"salad:", b'"\\ud800":'))
+    repair(store, TODAY)
+    before = versions(store, INDEX)
+    for _ in range(2):
+        assert {one.key for one in repair(store, TODAY).not_indexed} == set(FOOD_FILES)
+    assert (len(rebuilds), versions(store, INDEX)) == (1, before)
+
+
+def test_a_changed_database_is_picked_up_by_the_check(store, rebuilds):
+    store_exports(store, EXPORT)
+    for name, body in FOOD.items():
+        store.put(name, body)
+    repair(store, TODAY)
+    store.put(FOOD_DB_KEY, food_files({"Test Porridge": {"text": "oats", "not_found": True}})[FOOD_DB_KEY])
+    deliver(store)  # there is no event for it
+    assert catalog(store) == {"Test Porridge": "usda"}
+    assert repair(store, TODAY).count == 1
+    assert catalog(store) == {"Test Porridge": "not_in_usda"}
+    assert len(rebuilds) == 1
+
+
+@pytest.mark.parametrize("broken", [False, True])
+@pytest.mark.parametrize("name", FOOD_FILES)
+def test_a_deleted_food_file_takes_effect(store, rebuilds, name, broken):
+    store_exports(store, export_file(foods=[food("2026-01-03", "Test Salad"), food("2026-01-03")]))
+    for key, body in FOOD.items():
+        store.put(key, body)
+    repair(store, TODAY)
+    if broken:
+        store.put(name, BROKEN_FOOD[name][0])
+        repair(store, TODAY)
+    assert (len(rebuilds), catalog(store)["Test Salad"]) == (1, "recipe")
+    delete(store, name)
+    for _ in range(2):
+        found = repair(store, TODAY)
+        assert (found.count, found.not_indexed) == (0, [])
+        assert food_states(store) == {**dict.fromkeys(FOOD_FILES, "ok"), name: "missing"}
+        assert len(rebuilds) == 2
+    expected = {RECIPES_KEY: "untranslated", MAPPINGS_KEY: "recipe", FOOD_DB_KEY: "lookup_failed"}
+    assert catalog(store)["Test Salad"] == expected[name]
+
+
+def test_a_file_deleted_while_another_is_broken_leads_to_one_rebuild(store, rebuilds):
+    store_exports(store, EXPORT)
+    for name, body in FOOD.items():
+        store.put(name, body)
+    repair(store, TODAY)
+    store.put(RECIPES_KEY, BROKEN_FOOD[RECIPES_KEY][0])
+    delete(store, MAPPINGS_KEY)
+    for _ in range(3):
+        repair(store, TODAY)
+        assert len(rebuilds) == 2
+    assert food_states(store) == {RECIPES_KEY: "invalid", MAPPINGS_KEY: "missing", FOOD_DB_KEY: "ok"}

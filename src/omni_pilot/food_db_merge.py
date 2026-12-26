@@ -1,8 +1,9 @@
 """Merges two versions of the food database (`food_db.json`) that come from the same one.
 
-No I/O and only the standard library, because the cloud will use it too. What is
-compared is a whole food (its lookup text and its match, which depend on each
-other) or a whole recipe ingredient, never a single entry of a table.
+No I/O and only the standard library, because the cloud needs it too: it reads the
+database with `read_entries` already, and will merge later. What is compared is a
+whole food (its lookup text and its match, which depend on each other) or a whole
+recipe ingredient, never a single entry of a table.
 """
 
 import json
@@ -145,7 +146,12 @@ def _with_mine(table: str, keys: set[str | int], own: _Database, s3: _Database) 
     return rows
 
 
+def read_entries(body: bytes) -> dict[str, dict[str | int, dict]]:
+    """Every table of a database by food name or FDC ID instead of row ID. A missing table is empty."""
+    return _read(body).entries
+
+
 def lookup_texts(body: bytes) -> dict[str, str]:
     """Every food's lookup text in a database, empty ones left out: what food_mappings.yaml holds."""
-    texts = {name: entry.get("english") for name, entry in _read(body).entries[TRANSLATIONS].items()}
+    texts = {name: entry.get("english") for name, entry in read_entries(body)[TRANSLATIONS].items()}
     return {name: str(text).strip() for name, text in texts.items() if text and str(text).strip()}

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import os
-from typing import TypedDict
+from typing import TextIO, TypedDict
 
 import yaml
 
@@ -19,7 +19,15 @@ _INGREDIENT_KEYS = {"fdc_id", "amount"}
 
 
 class CustomFoodsError(ValueError):
-    """custom_foods.yaml is malformed. The message names the recipe and the problem."""
+    """custom_foods.yaml is malformed. The message names the recipe and the problem.
+
+    `recipe_number` counts the recipes in the order of the file, from 1, for
+    messages that may not hold a name. None when no single recipe is the problem.
+    """
+
+    def __init__(self, message: str, recipe_number: int | None = None):
+        super().__init__(message)
+        self.recipe_number = recipe_number
 
 
 class _DuplicateKeyError(yaml.YAMLError):
@@ -72,19 +80,28 @@ def no_custom_foods() -> CustomFoods:
 
 
 def load_custom_foods(path: str) -> CustomFoods:
-    """Load and validate custom_foods.yaml.
-
-    A missing, empty or comment-only file means no recipes. Anything invalid
-    raises CustomFoodsError rather than falling back to a USDA search, so a
-    broken recipe can never go unnoticed.
-    """
+    """Load and validate custom_foods.yaml. A missing file means no recipes."""
     if not os.path.exists(path):
         return no_custom_foods()
     try:
         with open(path) as f:
-            data = yaml.load(f, Loader=_StrictKeyLoader)
+            return parse_custom_foods(f)
     except OSError as e:
         raise CustomFoodsError(f"cannot be read: {e}") from e
+
+
+def parse_custom_foods(content: bytes | str | TextIO) -> CustomFoods:
+    """Read and validate the content of custom_foods.yaml.
+
+    Empty or comment-only content means no recipes. An invalid recipe raises
+    CustomFoodsError rather than falling back to a USDA search, so a broken
+    recipe can never go unnoticed. Some broken YAML raises another error: a
+    date like 2024-99-99 a ValueError, a list as a key a TypeError, thousands
+    of nested brackets a RecursionError. An open file is taken too, because
+    YAML's errors name the file only then.
+    """
+    try:
+        data = yaml.load(content, Loader=_StrictKeyLoader)
     except yaml.YAMLError as e:
         raise CustomFoodsError(f"not valid YAML: {e}") from e
     if data is None:
@@ -93,22 +110,23 @@ def load_custom_foods(path: str) -> CustomFoods:
         raise CustomFoodsError("the top level must map recipe names to recipes")
 
     result = no_custom_foods()
-    for name, body in data.items():
-        recipe = _parse_recipe(str(name), body)
+    for number, (name, body) in enumerate(data.items(), start=1):
+        recipe = _parse_recipe(str(name), body, number)
         for food in recipe["foods"]:
             if food in result["by_food"]:
                 raise CustomFoodsError(
                     f"recipe '{recipe['name']}': food '{food}' is already listed in "
-                    f"recipe '{result['by_food'][food]}'"
+                    f"recipe '{result['by_food'][food]}'",
+                    number,
                 )
             result["by_food"][food] = recipe["name"]
         result["recipes"][recipe["name"]] = recipe
     return result
 
 
-def _parse_recipe(name: str, body: object) -> Recipe:
+def _parse_recipe(name: str, body: object, number: int) -> Recipe:
     def fail(problem: str) -> CustomFoodsError:
-        return CustomFoodsError(f"recipe '{name}': {problem}")
+        return CustomFoodsError(f"recipe '{name}': {problem}", number)
 
     if not isinstance(body, dict):
         raise fail("must be a mapping with 'foods' and 'ingredients'")

@@ -1,5 +1,7 @@
 import json
+import re
 from collections import Counter
+from pathlib import Path
 
 import pytest
 from aws_cdk import App, Environment
@@ -9,10 +11,18 @@ from omni_pilot_infra.ingest_stack import OmniPilotIngestStack
 from omni_pilot_infra.server_stack import OmniPilotServerStack
 from template_helpers import objects, only, resources
 
-from omni_pilot_cloud import REGION, SERVER_FUNCTION_NAME, TOKEN_PATH
+from omni_pilot_cloud import MICRONUTRIENTS_SETTING, REGION, SERVER_FUNCTION_NAME, TOKEN_PATH
 
 ENV = Environment(account="123456789012", region=REGION)
 HOSTNAME = "mcp.example.com"
+
+
+def _server_stack(app: App, code: Path, *, micronutrients_switched_on: bool) -> OmniPilotServerStack:
+    return OmniPilotServerStack(
+        app, "OmniPilotServer", bucket_name=BUCKET_NAME, code_path=str(code), hostname=HOSTNAME,
+        parent_domain="example.com", hosted_zone_id="Z0123456789EXAMPLE",
+        micronutrients_switched_on=micronutrients_switched_on, env=ENV,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -25,11 +35,7 @@ def stacks(tmp_path_factory):
         app, "OmniPilotIngest", bucket_name=BUCKET_NAME, code_path=str(code), alert_email="test@example.com",
         check_switched_on=False, env=ENV,
     )
-    server = OmniPilotServerStack(
-        app, "OmniPilotServer", bucket_name=BUCKET_NAME, code_path=str(code), hostname=HOSTNAME,
-        parent_domain="example.com", hosted_zone_id="Z0123456789EXAMPLE", env=ENV,
-    )
-    return data, ingest, server
+    return data, ingest, _server_stack(app, code, micronutrients_switched_on=False)
 
 
 @pytest.fixture(scope="module")
@@ -53,9 +59,25 @@ def test_function(template):
         "FunctionName": SERVER_FUNCTION_NAME, "Runtime": "python3.14", "Architectures": ["arm64"],
         "Handler": "omni_pilot_cloud.server.handler.handler", "MemorySize": 512, "Timeout": 30,
         "ReservedConcurrentExecutions": 10,
-        "Environment": {"Variables": {"BUCKET": BUCKET_NAME, "MCP_HOSTNAME": HOSTNAME}},
+        "Environment": {"Variables": {"BUCKET": BUCKET_NAME, "MCP_HOSTNAME": HOSTNAME, "MICRONUTRIENTS": "off"}},
     }
     assert {key: function[key] for key in expected} == expected
+
+
+def test_the_switch_changes_only_its_variable(template, tmp_path):
+    (tmp_path / "module.py").write_text("")
+    on = Template.from_stack(_server_stack(App(), tmp_path, micronutrients_switched_on=True)).to_json()
+    name, _ = _function(template)
+    variables = on["Resources"][name]["Properties"]["Environment"]["Variables"]
+    assert variables[MICRONUTRIENTS_SETTING] == "on"
+    variables[MICRONUTRIENTS_SETTING] = "off"
+    assert on == template.to_json()
+
+
+def test_the_switch_is_off():
+    app = (Path(__file__).parents[1] / "app.py").read_text()
+    assert re.findall(r"^MICRONUTRIENTS_SWITCHED_ON = .*$", app, re.MULTILINE) == ["MICRONUTRIENTS_SWITCHED_ON = False"]
+    assert "micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON," in app
 
 
 def test_role(template):

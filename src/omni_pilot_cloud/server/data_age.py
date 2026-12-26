@@ -6,7 +6,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 from omni_pilot_cloud.days import day
-from omni_pilot_cloud.open_problems import Data
+from omni_pilot_cloud.open_problems import Data, config_problem_id
 
 _MOST_NAMED = 3  # problems in one line; the rest is counted
 
@@ -26,7 +26,7 @@ def data_age(connection: sqlite3.Connection, data: Collection[Data] = (), first:
     """The day of the workout that started last, the last day any export covers and its latest Strength Session.
 
     `data` and the days from `first` to `last` are what the question is about (None: no limit). An open problem that
-    affects them is named.
+    affects them is named, except one about a config file that is valid in the index by now.
     """
     workout = connection.execute("SELECT date FROM watch_workouts ORDER BY start_utc DESC, workout_id DESC LIMIT 1")
     [nutrition] = connection.execute("SELECT MAX(date) FROM daily_nutrition_logs").fetchone()
@@ -38,7 +38,10 @@ def data_age(connection: sqlite3.Connection, data: Collection[Data] = (), first:
 def _problem_line(connection: sqlite3.Connection, data: Collection[Data], first: str | None,
                   last: str | None) -> str | None:
     problems = getattr(connection, "problems", ())  # a server's IndexConnection has them
-    notes = [one.note for one in problems if one.note is not None and one.touches(data, first, last)]
+    touching = [one for one in problems if one.note is not None and one.touches(data, first, last)]
+    solved = {config_problem_id(row["source_key"]) for row in connection.execute(
+        "SELECT source_key FROM config_files WHERE state = 'ok'")} if touching else set()
+    notes = [one.note for one in touching if one.id not in solved]
     if not notes:
         return None
     named = notes[:_MOST_NAMED]

@@ -12,6 +12,7 @@ from omni_pilot_cloud.server.answer import MAX_CHARACTERS, ReadableError
 from omni_pilot_cloud.server.data_age import data_age, data_age_line
 from omni_pilot_cloud.server.get_exercise_history import get_exercise_history
 from omni_pilot_cloud.server.get_fitness_trend import get_fitness_trend
+from omni_pilot_cloud.server.get_micronutrients import get_micronutrients
 from omni_pilot_cloud.server.get_nutrition import get_nutrition
 from omni_pilot_cloud.server.get_strength_progress import get_strength_progress
 from omni_pilot_cloud.server.get_training_summary import get_training_summary
@@ -25,6 +26,7 @@ from tests_cloud.helpers import (
     connect,
     export_file,
     food,
+    food_files,
     index_file_of,
     lift,
     quick_day,
@@ -46,6 +48,7 @@ LIFT = lift("LIFT", "2026-01-03T09:00:00+01:00")
 EXPORT = export_file(
     [quick_day(f"2026-01-0{day}", 2000, trend=80) for day in (1, 2, 3, 4)], [food("2026-01-03"), food("2026-01-04")],
     [strength_set("2026-01-03")])
+FOODS = food_files({"Test Porridge": {"nutrients": {"iron_mg": 1}}})
 
 
 def problem(data: Data, first: str | None, last: str | None, note: str = "a made-up note") -> Problem:
@@ -110,6 +113,9 @@ ANSWERS = {
     "training summary": Case(
         tool(get_training_summary, TODAY, "2025-12-30", "2026-01-02"), {"workouts", "strength"}, "2025-12-29",
         "2026-01-04"),
+    # The export has data from 1 Jan on.
+    "micronutrients": Case(
+        tool(get_micronutrients, TODAY), {"nutrition", "micronutrients"}, "2026-01-01", "2026-01-07"),
 }
 NOTHING_FOUND = {
     "workout by date": Case(tool(get_workout, date="2026-01-04"), WORKOUTS, "2026-01-04", "2026-01-04"),
@@ -136,6 +142,8 @@ NOTHING_FOUND = {
     "training summary": Case(
         tool(get_training_summary, TODAY, "2025-12-01", "2025-12-02"), {"workouts", "strength"}, "2025-12-01",
         "2025-12-07"),
+    "micronutrients": Case(  # neither day with food is in the stretch, which ends 56 days back
+        tool(get_micronutrients, date(2026, 3, 1)), {"nutrition", "micronutrients"}, "2026-01-05", "2026-03-01"),
 }
 
 
@@ -151,7 +159,7 @@ def check_case(tmp_path, store, case: Case, text_of: Callable[[Callable], str]) 
     store.put("archive/workouts/RUN.json", watch_file(RUN))
 
     def answer(*problems: Problem) -> str:
-        connection = connect(tmp_path, RUN, LIFT, EXPORT, problems=problems)
+        connection = connect(tmp_path, RUN, LIFT, EXPORT, problems=problems, food=FOODS)
         return text_of(lambda: case.ask(connection, store))
 
     plain = answer()
@@ -195,6 +203,7 @@ def test_nothing_found_names_it_too(tmp_path, store, name):
     (lambda connection, store: get_workout_series(connection, store, "RUN"), {"workouts"}, ()),
     (tool(get_nutrition, TODAY), {"nutrition"}, ()),
     (tool(list_meals), {"nutrition"}, ()),
+    (tool(get_micronutrients, TODAY), {"nutrition", "micronutrients"}, ()),
     (tool(get_strength_progress, TODAY), {"strength"}, ()),
     (tool(get_exercise_history, TODAY, "Test Squat"), {"strength"}, ()),
     (tool(get_exercise_history, TODAY, "Something else"), {"strength"}, (LIFT, EXPORT)),

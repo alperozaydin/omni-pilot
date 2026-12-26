@@ -54,9 +54,12 @@ def test_compiled_packages_are_for_lambda(builds, name):
     assert [path.name for path in libraries if path.read_bytes()[18:20] != b"\xb7\x00"] == []  # ARM 64
 
 
-def test_only_the_ingest_function_has_code_of_the_app(builds):
+def test_each_function_has_only_the_code_of_the_app_it_uses(builds):
     held = {name: sorted(path.name for path in (builds[0] / name / "omni_pilot").glob("*.py")) for name in NAMES}
-    assert held == {"ingest": ["__init__.py", "analysis_inputs.py", "macrofactor.py", "matcher.py"], "server": []}
+    ingest = ["__init__.py", "analysis_inputs.py", "custom_foods.py", "food_db_merge.py", "macrofactor.py",
+              "matcher.py"]
+    server = ["__init__.py", "analysis_inputs.py", "analyzer.py", "matcher.py"]
+    assert held == {"ingest": ingest, "server": server}
 
 
 @pytest.mark.parametrize(

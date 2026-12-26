@@ -8,6 +8,7 @@ from omni_pilot.food_db_merge import (
     UnmergeableDatabase,
     lookup_texts,
     merge_food_db,
+    read_entries,
 )
 from tests.helpers import entries_by_key, foods_of, texts_of
 from tests.helpers import food_db as db
@@ -267,3 +268,15 @@ def test_a_missing_table_is_empty():
 
 def test_lookup_texts():
     assert lookup_texts(db(texts={"A": "x", "B": ""})) == {"A": "x"}
+
+
+def test_read_entries_gives_every_table():
+    body = json.dumps({"translations": {"1": {"german": "A", "english": "a"}}}).encode()
+    assert read_entries(body) == {
+        "translations": {"A": {"german": "A", "english": "a"}}, "_default": {}, "usda_foods": {},
+    }
+
+
+def test_read_entries_refuses_what_is_no_food_database():
+    with pytest.raises(UnmergeableDatabase):
+        read_entries(b"[]")

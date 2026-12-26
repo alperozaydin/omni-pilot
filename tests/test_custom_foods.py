@@ -6,7 +6,13 @@ import textwrap
 
 import pytest
 
-from omni_pilot.custom_foods import CustomFoodsError, load_custom_foods, recipe_macros
+from omni_pilot.custom_foods import (
+    CustomFoodsError,
+    load_custom_foods,
+    no_custom_foods,
+    parse_custom_foods,
+    recipe_macros,
+)
 
 EXAMPLE_PATH = "config/custom_foods.example.yaml"
 ONE = "[{fdc_id: 1, amount: 1}]"
@@ -119,6 +125,36 @@ class TestLoadCustomFoods:
         path = _write(tmp_path, text)
         with pytest.raises(CustomFoodsError, match=re.escape(message)):
             load_custom_foods(path)
+
+    def test_a_yaml_error_names_the_file(self, tmp_path):
+        path = _write(tmp_path, "a: [\n")
+        with pytest.raises(CustomFoodsError) as raised:
+            load_custom_foods(path)
+        assert f'in "{path}", line 2, column 1' in str(raised.value)
+
+
+def test_recipes_are_read_from_bytes():
+    found = parse_custom_foods(b"salad:\n  foods: [Test Salat]\n  ingredients: [{fdc_id: 1, amount: 3}]\n")
+    assert found["by_food"] == {"Test Salat": "salad"}
+    assert parse_custom_foods(b"") == no_custom_foods()
+
+
+@pytest.mark.parametrize(("content", "number"), [
+    ("a: {foods: [A], ingredients: [{fdc_id: 1, amount: 1}]}\nb: 5\n", 2),
+    (
+        "a: {foods: [A], ingredients: [{fdc_id: 1, amount: 1}]}\n"
+        "b: {foods: [A], ingredients: [{fdc_id: 1, amount: 1}]}\n",
+        2,
+    ),
+    ("a: {foods: [], ingredients: []}\n", 1),
+    ("- a\n", None),
+    ("a: [\n", None),
+    (f"a: {{foods: [A], ingredients: {ONE}}}\na: {{foods: [B], ingredients: {ONE}}}\n", None),
+])
+def test_an_error_has_the_number_of_the_recipe(content, number):
+    with pytest.raises(CustomFoodsError) as raised:
+        parse_custom_foods(content)
+    assert raised.value.recipe_number == number
 
 
 class TestRecipeMacros:

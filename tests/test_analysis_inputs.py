@@ -46,6 +46,8 @@ def test_no_import_is_hidden_in_a_function(module):
     (enricher, "LowConfidenceMatch"),
     (enricher, "RecipePart"),
     (enricher, "CustomFoodMatch"),
+    (enricher, "UsdaFood"),
+    (enricher, "custom_food_match"),
     (enricher, "RETINOL_KEY"),
     (parser, "LastDayCheck"),
     (config, "get_nutrient_target"),

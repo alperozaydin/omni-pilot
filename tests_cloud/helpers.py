@@ -13,12 +13,23 @@ from urllib.parse import quote_plus
 from zipfile import ZipFile, ZipInfo
 
 import openpyxl
+import yaml
 from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import RANGES_KEY, SUPPLEMENTS_KEY, TRIGGER_PREFIXES, health_index
+from omni_pilot.enricher import MATCH_VERSION, USDA_NUTRIENT_MAP
+from omni_pilot_cloud import (
+    FOOD_DB_KEY,
+    MAPPINGS_KEY,
+    RANGES_KEY,
+    RECIPES_KEY,
+    SUPPLEMENTS_KEY,
+    TRIGGER_PREFIXES,
+    health_index,
+)
 from omni_pilot_cloud.config_files import read_config, replace_config
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
+from omni_pilot_cloud.food_catalog import read_food_files, update_catalog
 from omni_pilot_cloud.open_problems import Problem
 from omni_pilot_cloud.server.index_copy import IndexConnection
 from omni_pilot_cloud.workout_file import read_workout
@@ -364,6 +375,55 @@ def export_file(days=(), foods=(), sessions=(), *, made: str | None = "2026-01-0
     return file.getvalue()
 
 
+_FOOD_FIELDS = {"confidence": "confidence", "distance": "macro_distance", "query": "usda_query",
+                "usda_id": "usda_fdc_id"}
+
+
+def _usda(name: str, nutrients: dict | None, macros: dict | None) -> dict:
+    """What a match and an ingredient have in common. Nutrients that aren't given have no value, macros are 0."""
+    return {
+        "usda_name": name, "usda_dataset": "SR Legacy",
+        "per_100g": {**dict.fromkeys(USDA_NUTRIENT_MAP), **(nutrients or {})},
+        "usda_macros": {f"{macro}_g": (macros or {}).get(macro, 0) for macro in ("protein", "fat", "carbs", "fiber")},
+        "last_updated": "2026-01-05",
+    }
+
+
+def food_files(foods: dict[str, dict], recipes: dict[str, dict] | None = None,
+               ingredients: dict[int, dict] | None = None) -> dict[str, bytes]:
+    """The three food files by key, as the app writes them.
+
+    A food has a lookup text (`text`) and a match for it (`nutrients` and `macros` per 100 g), both optional, or
+    `not_found=True`. What else a match has is given by short name (see `_FOOD_FIELDS`) or by the database's own. A
+    recipe is {"foods": [name, …], "ingredients": {USDA ID: amount}}, an ingredient has `nutrients` and `macros`.
+    """
+    texts = {name: given["text"] for name, given in foods.items() if "text" in given}
+    matches = []
+    for number, (name, given) in enumerate(foods.items(), start=1):
+        extra = {_FOOD_FIELDS.get(field, field): value for field, value in given.items()
+                 if field not in ("text", "nutrients", "macros")}
+        about = {"original_name": name, "usda_query": given.get("text", name), "match_version": MATCH_VERSION}
+        if given.get("not_found"):
+            matches.append({**about, "last_updated": "2026-01-05", **extra})
+        elif {"nutrients", "macros"} & given.keys():
+            found = _usda(f"USDA {name}", given.get("nutrients"), given.get("macros"))
+            matches.append({**about, **found, "usda_fdc_id": 1000 + number, "confidence": "good",
+                            "macro_distance": 0.05, "matched_by": "per_100g", **extra})
+    fetched = [{"fdc_id": fdc_id, **_usda(f"USDA {fdc_id}", given.get("nutrients"), given.get("macros"))}
+               for fdc_id, given in (ingredients or {}).items()]
+    translations = [{"german": name, "english": text} for name, text in texts.items()]
+    tables = {"translations": translations, "_default": matches, "usda_foods": fetched}
+    listed = {name: {"foods": recipe["foods"], "ingredients": [
+        {"fdc_id": fdc_id, "amount": amount} for fdc_id, amount in recipe["ingredients"].items()]}
+        for name, recipe in (recipes or {}).items()}
+    return {
+        RECIPES_KEY: yaml.safe_dump(listed, sort_keys=False).encode(),
+        MAPPINGS_KEY: yaml.safe_dump({"mappings": texts}).encode(),
+        FOOD_DB_KEY: json.dumps({table: {str(row): entry for row, entry in enumerate(entries, start=1)}
+                                 for table, entries in tables.items()}).encode(),
+    }
+
+
 _TARGETS = {"target_kcal": 2200, "target_protein": 140, "target_fat": 75, "target_carbs": 241}
 # (day, calories, protein, fat, carbs, expenditure, weight, trend weight, steps)
 _SAMPLE_DAYS = [
@@ -540,7 +600,7 @@ def deliver(store) -> None:
             run(s3_event((key, version_id)), store)
 
 
-def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...]) -> Path:
+def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...], food: dict[str, bytes] | None) -> Path:
     path = tmp_path / "built-index" / "health.sqlite"
     path.parent.mkdir(exist_ok=True)
     with closing(health_index.create(path)) as connection:
@@ -553,20 +613,24 @@ def _build_index(tmp_path: Path, documents: tuple[dict | bytes, ...]) -> Path:
                 continue
             workout = read_workout(watch_file(document))
             health_index.add_workout(connection, workout, f"archive/workouts/{workout.workout_id}.json", '"e"')
+        if food is not None:
+            update_catalog(connection, read_food_files(food), dict.fromkeys(food, '"e"'))
     return path
 
 
-def index_file_of(tmp_path: Path, *documents: dict | bytes) -> bytes:
-    """A Health Index with these files and VALID_CONFIG in it (exports are bytes), as S3 would hold it.
+def index_file_of(tmp_path: Path, *documents: dict | bytes, food: dict[str, bytes] | None = None) -> bytes:
+    """A Health Index with these files and VALID_CONFIG in it (exports are bytes), as S3 would hold it. `food` are the
+    food files by key (see `food_files`).
 
     Built in a folder of its own below `tmp_path`.
     """
-    return _build_index(tmp_path, documents).read_bytes()
+    return _build_index(tmp_path, documents, food).read_bytes()
 
 
-def connect(tmp_path: Path, *documents: dict | bytes, problems: tuple[Problem, ...] = ()) -> IndexConnection:
+def connect(tmp_path: Path, *documents: dict | bytes, problems: tuple[Problem, ...] = (),
+            food: dict[str, bytes] | None = None) -> IndexConnection:
     """The same index as the server's tools get it: with rows as sqlite3.Row, and with these open problems."""
-    connection = sqlite3.connect(_build_index(tmp_path, documents), factory=IndexConnection)
+    connection = sqlite3.connect(_build_index(tmp_path, documents, food), factory=IndexConnection)
     connection.problems = problems
     connection.row_factory = sqlite3.Row
     return connection

@@ -1,11 +1,14 @@
 """The whole chain: files land in the bucket, and the function runs for every event S3 would send."""
 import itertools
 import json
+import socket
 from datetime import UTC, date, datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
+import requests
 
-from omni_pilot_cloud import TOKEN_PATH
+from omni_pilot_cloud import FOOD_FILES, TOKEN_PATH
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.ingest_check import Topic
@@ -18,6 +21,7 @@ from tests_cloud.helpers import (
     deliver,
     export_file,
     food,
+    food_files,
     index_rows,
     lift,
     muscle_sheets,
@@ -170,6 +174,54 @@ def test_config_files_in_any_order_equal_a_rebuild(store):
     assert all(rows == found[0] for rows in found)
 
 
+IRON = {"nutrients": {"iron_mg": 2.5}}
+FOOD = food_files({"Test Porridge": {"text": "oats", **IRON}},
+                  {"salad": {"foods": ["Test Salad"], "ingredients": {11: 1}}}, {11: IRON})
+FOOD_EXPORT = export_file(foods=[food("2026-01-03"), food("2026-01-03", "Test Salad")])
+
+
+def catalog(store) -> dict[str, str]:
+    return {row["food_name"]: row["state"] for row in index_rows(store)["food_catalog"]}
+
+
+def food_states(store) -> dict[str, str]:
+    return {row["source_key"]: row["state"] for row in index_rows(store)["food_files"]}
+
+
+def test_the_catalog_in_any_order_equals_a_rebuild(store, clock):
+    """The database has no event of its own: every writer uploads it right before the mappings."""
+    store_config(store)
+    found = []
+    for order in itertools.permutations(("macrofactor/a.xlsx", "custom_foods.yaml", "food_mappings.yaml")):
+        for prefix in ("macrofactor/", "exports/", "index/", *FOOD):
+            for name in store.list_keys(prefix):
+                store._client.delete_object(Bucket="omni-pilot-data", Key=name)
+        for name in order:
+            if name == "food_mappings.yaml":
+                upload(store, "food_db.json", FOOD["food_db.json"])
+            upload(store, name, {**FOOD, "macrofactor/a.xlsx": FOOD_EXPORT}[name])
+            deliver(store)
+        run({"command": "check"}, store, Topic(FakeSns(), "arn"), clock.now)
+        rows = index_rows(store)
+        assert run({"command": "rebuild"}, store) == {"workouts": 0, "exports": 1, "failed": {}}
+        assert index_rows(store) == rows
+        found.append([rows[name] for name in ("food_files", "food_catalog", "recipe_ingredients")])
+    assert catalog(store) == {"Test Porridge": "usda", "Test Salad": "recipe"}
+    assert set(food_states(store).values()) == {"ok"}
+    assert len(found) == 6 and all(rows == found[0] for rows in found)
+
+
+def test_no_food_file_is_written(store, clock):
+    share(store, FOOD_EXPORT)
+    for name in reversed(FOOD_FILES):
+        upload(store, name, FOOD[name])
+        deliver(store)
+    run({"command": "check"}, store, Topic(FakeSns(), "arn"), clock.now)
+    run({"command": "rebuild"}, store)
+    assert catalog(store) == {"Test Porridge": "usda", "Test Salad": "recipe"}
+    assert {name: versions(store, name) for name in FOOD_FILES} == dict.fromkeys(FOOD_FILES, 1)
+
+
 def test_from_an_upload_to_the_answer(store, ssm, tmp_path, keep_running):
     ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
     server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server"))
@@ -233,18 +285,52 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def ask(store, ssm, tmp_path, keep_running, clock):
-    """ask(tool, …) → the answer over HTTP."""
+def new_server(store, ssm, tmp_path, keep_running, clock):
+    """new_server(name, …) starts a server with these options and returns its `ask`.
+
+    ask(tool, …) → the answer over HTTP. With is_error=True it has to be an error.
+    """
     ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
-    server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server",
-                                now=lambda: clock.now))
 
-    def answer(tool: str, **arguments) -> str:
-        status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
-        assert (status, body["result"]["isError"]) == (200, False), body
-        return body["result"]["content"][0]["text"]
+    def started(name: str, **options):
+        server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / name,
+                                    now=lambda: clock.now, **options))
 
-    return answer
+        def answer(tool: str, *, is_error: bool = False, **arguments) -> str:
+            status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
+            assert (status, body["result"]["isError"]) == (200, is_error), body
+            return body["result"]["content"][0]["text"]
+
+        return answer
+
+    return started
+
+
+@pytest.fixture
+def ask(new_server):
+    """`ask` of a server as it runs today, without get_micronutrients."""
+    return new_server("server")
+
+
+@pytest.fixture
+def ask_micronutrients(new_server):
+    """`ask` of a server with get_micronutrients, which is the tool it asks unless told otherwise."""
+    ask = new_server("switched-on", micronutrients=True)
+    return lambda tool="get_micronutrients", **arguments: ask(tool, **arguments)
+
+
+def nine_answers(ask) -> list[str]:
+    """The answers of all tools but get_micronutrients, for the workouts of `watch_the_day`."""
+    return [
+        ask("get_workout"), ask("list_workouts"), ask("get_workout_series", workout_id=sample_run()["workout"]["id"]),
+        ask("get_nutrition"), ask("list_meals"), ask("get_fitness_trend"), ask("get_strength_progress"),
+        ask("get_exercise_history", exercise="Test Squat"), ask("get_training_summary")]
+
+
+def watch_the_day(store) -> None:
+    """A run with a heart rate series and a strength workout, both on Mon 5 Jan 2026."""
+    curve = {"heartRate": {"fields": ["t", "value"], "data": [[t, 140] for t in range(1200)]}}
+    arrive(store, ("workouts/run.json", sample_run(series=curve)), ("workouts/lift.json", lift("LIFT")))
 
 
 def test_a_workout_and_an_export_of_the_day_give_one_entry(store, ask):
@@ -376,8 +462,7 @@ def config_states(store) -> dict[str, str]:
 
 def test_config_files_arrive_change_break_and_disappear(store, ask, check, clock):
     share(store, TWO_MONTHS)
-    curve = {"heartRate": {"fields": ["t", "value"], "data": [[t, 140] for t in range(1200)]}}
-    arrive(store, ("workouts/run.json", sample_run(series=curve)), ("workouts/lift.json", lift("LIFT")))
+    watch_the_day(store)
     assert config_states(store) == {"supplements.yaml": "ok", "reference_ranges.yaml": "ok"}
     assert check() == []
 
@@ -404,11 +489,7 @@ def test_config_files_arrive_change_break_and_disappear(store, ask, check, clock
     status = store.get("index/status.json").body.decode()
     assert "config_file:supplements.yaml" in status
     assert "SECRET" not in email["Message"] + status
-    answers = [
-        ask("get_workout"), ask("list_workouts"), ask("get_workout_series", workout_id=sample_run()["workout"]["id"]),
-        ask("get_nutrition"), ask("list_meals"), ask("get_fitness_trend"), ask("get_strength_progress"),
-        ask("get_exercise_history", exercise="Test Squat"), ask("get_training_summary")]
-    assert [text for text in answers if "Open problem" in text or "supplements" in text] == []
+    assert [text for text in nine_answers(ask) if "Open problem" in text or "supplements" in text] == []
 
     clock.now += timedelta(days=1)  # Fri 9 Jan
     assert len(check()) == 1
@@ -428,3 +509,159 @@ def test_config_files_arrive_change_break_and_disappear(store, ask, check, clock
     assert "supplements.yaml is missing in S3.\n" in check()[-1]["Message"]
     assert len(check()) == 3
     assert config_states(store) == {"supplements.yaml": "missing", "reference_ranges.yaml": "ok"}
+
+
+@pytest.mark.parametrize("body", [b"SECRET: 1", b'"\\ud800": {foods: [A], ingredients: [{fdc_id: 1, amount: 1}]}'])
+def test_a_broken_food_file_is_no_problem_of_the_email_yet(store, clock, check, body):
+    share(store, TWO_MONTHS, FOOD_EXPORT)
+    arrive(store, ("workouts/a.json", sample_run()))
+    for name, content in {**FOOD, "custom_foods.yaml": body}.items():
+        upload(store, name, content)
+    with pytest.raises(IngestError):
+        deliver(store)
+    assert food_states(store)["custom_foods.yaml"] == "invalid"
+    for _ in range(2):
+        assert check() == []
+        assert json.loads(store.get("index/status.json").body)["problems"] == []
+        clock.now += timedelta(days=1)
+
+
+# From the food files to the answer of get_micronutrients: 250 g of each food on Mon 5 Jan 2026, so 10 mg per 100 g are
+# 25 mg a day.
+
+
+def vitamin_c(mg: float) -> dict:
+    return {"nutrients": {"vitamin_c_mg": mg}}
+
+
+OATS = {"Test Porridge": {"text": "oats", **vitamin_c(10)}, "Test Salad": {"text": "salad"}}
+PEPPERS = {11: vitamin_c(20)}  # in the database, but in no recipe yet
+SALAD = {"SECRET salad": {"foods": ["Test Salad"], "ingredients": {11: 1}}}
+BROKEN_RECIPES = b"SECRET salad:\n  foods: [Test Salad]\n"
+
+
+def eaten(*names: str, sets: tuple[dict, ...] = (), made: str = "2026-01-06T09:00:00") -> bytes:
+    """An export with one serving of each food on Mon 5 Jan 2026."""
+    return export_file([quick_day("2026-01-05", 2000, trend=80)], [food("2026-01-05", name) for name in names], sets,
+                       made=made)
+
+
+def arrive_foods(store, foods: dict, recipes: dict | None = None) -> None:
+    """The food files as a device pushes them: the database first, and only the files that changed."""
+    for name, body in reversed(food_files(foods, recipes, PEPPERS).items()):
+        held = store.get(name)
+        if held is None or held.body != body:
+            upload(store, name, body)
+            deliver(store)
+
+
+def shown(answer: str, nutrient: str = "Vitamin C") -> list[str]:
+    """Amount, target, share and status of a nutrient."""
+    [line] = [line for line in answer.splitlines() if line.startswith(f"{nutrient} ") and "|" in line]
+    return [cell.strip() for cell in line.split("|")][1:5]
+
+
+def not_counted(answer: str) -> str | None:
+    """The foods that the first period doesn't count, None when it has all."""
+    return next((line for line in answer.splitlines() if line.startswith("Not counted: ")), None)
+
+
+def test_from_the_food_files_to_the_answer(store, ask_micronutrients):
+    store_config(store)
+    share(store, eaten("Test Porridge", "Test Salad"))
+    assert "Mon 5 Jan 2026 (none of its foods could be counted)" in ask_micronutrients(is_error=True)
+
+    arrive_foods(store, OATS)
+    answer = ask_micronutrients()
+    assert shown(answer) == ["at least 25 mg", "110 mg", "22%", "far below target"]
+    assert not_counted(answer) == "Not counted: Test Salad (lookup failed), 50% of the food by weight."
+
+    # From here on without an export: each of the user's changes is in the next answer.
+    arrive_foods(store, OATS, SALAD)
+    answer = ask_micronutrients()
+    assert shown(answer) == ["75 mg", "110 mg", "68%", "below target"]
+    assert not_counted(answer) is None
+
+    arrive_foods(store, {**OATS, "Test Porridge": {"text": "oat bran", **vitamin_c(18)}}, SALAD)
+    assert shown(ask_micronutrients()) == ["95 mg", "110 mg", "86%", "below target"]
+
+    ranges = VALID_CONFIG["reference_ranges.yaml"]
+    assert ranges.count(b"rda: 110\n") == 1
+    upload(store, "reference_ranges.yaml", ranges.replace(b"rda: 110\n", b"rda: 95\n"))
+    deliver(store)
+    assert shown(ask_micronutrients()) == ["95 mg", "95 mg", "100%", "ok"]
+    assert len(store.list_keys("exports/")) == 1
+
+
+def test_a_new_food_is_named_as_not_counted(store, ask_micronutrients, check, clock):
+    share(store, eaten("Test Porridge"))
+    arrive_foods(store, OATS)
+    before = ask_micronutrients()
+    assert (shown(before)[0], not_counted(before)) == ("25 mg", None)
+
+    share(store, eaten("Test Porridge", "Test Cake", made="2026-01-06T10:00:00"))
+    named = ask_micronutrients()
+    assert not_counted(named) == "Not counted: Test Cake (not translated), 50% of the food by weight."
+    assert shown(named)[0] == "at least 25 mg"
+
+    # The database alone has no event. The next check picks it up.
+    upload(store, "food_db.json", food_files({**OATS, "Test Cake": {"text": "cake", **vitamin_c(2)}})["food_db.json"])
+    deliver(store)
+    assert ask_micronutrients() == named
+    check()
+    after = ask_micronutrients()
+    assert (shown(after)[0], not_counted(after)) == ("30 mg", None)
+
+
+def test_a_broken_recipe_file_changes_no_answer(store, ask_micronutrients):
+    store_config(store)
+    watch_the_day(store)
+    share(store, eaten("Test Porridge", "Test Salad", sets=(strength_set("2026-01-05"),)))
+    arrive_foods(store, OATS, SALAD)
+    answer, others = ask_micronutrients(), nine_answers(ask_micronutrients)
+    assert shown(answer)[0] == "75 mg"
+
+    upload(store, "custom_foods.yaml", BROKEN_RECIPES)
+    with pytest.raises(IngestError):
+        deliver(store)
+    assert food_states(store)["custom_foods.yaml"] == "invalid"
+    assert (ask_micronutrients(), nine_answers(ask_micronutrients)) == (answer, others)
+
+    reason = "custom_foods.yaml: recipe 1 isn't valid"
+    assert run({"command": "rebuild"}, store) == {"workouts": 2, "exports": 1, "failed": {"custom_foods.yaml": reason}}
+    error = ask_micronutrients(is_error=True)
+    assert error.startswith(f"The foods can't be looked at until a file is fixed: {reason}.\nData has arrived up to: ")
+    assert "SECRET" not in error
+    assert nine_answers(ask_micronutrients) == others
+
+    arrive_foods(store, OATS, SALAD)
+    assert (ask_micronutrients(), nine_answers(ask_micronutrients)) == (answer, others)
+
+
+def test_the_nine_other_tools_do_not_change(store, ask, ask_micronutrients):
+    store_config(store)
+    watch_the_day(store)
+    share(store, eaten("Test Porridge", "Test Salad", sets=(strength_set("2026-01-05"),)))
+    before = nine_answers(ask)
+    assert nine_answers(ask_micronutrients) == before
+    arrive_foods(store, OATS, SALAD)
+    assert nine_answers(ask) == nine_answers(ask_micronutrients) == before
+    assert shown(ask_micronutrients())[0] == "75 mg"
+    assert ask("get_micronutrients", is_error=True) == "Unknown tool."
+
+
+def test_nothing_is_looked_up(store, ask_micronutrients, check, monkeypatch):
+    """Neither by a run nor by a question, although no food but one has nutrients. moto answers without a connection."""
+    request, connect = (Mock(side_effect=AssertionError("a request")) for _ in range(2))
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    foods = {**OATS, "Test Shake": {"text": "shake", "not_found": True}, "Water": {"text": "skip"}}
+    unknown = {"stew": {"foods": ["Test Stew"], "ingredients": {99: 1}}}
+    share(store, eaten(*foods, "Test Cake", "Test Stew"))
+    arrive_foods(store, foods, unknown)
+    check()
+    run({"command": "rebuild"}, store)
+    assert not_counted(ask_micronutrients()) == (
+        "Not counted: Test Salad (lookup failed), Test Stew (lookup failed), Test Cake (not translated), "
+        "Test Shake (not in USDA), 80% of the food by weight.")
+    assert (request.mock_calls, connect.mock_calls) == ([], [])
