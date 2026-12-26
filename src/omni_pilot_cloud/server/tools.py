@@ -105,8 +105,7 @@ class _Server(MCPServer):
         given = {key: value for key, value in arguments.items() if value is not None and value != ""}
         unknown = next((key for key in given if key not in parameters), None)
         if unknown is not None:  # the SDK would ignore it, and answer something nobody asked for
-            there = f"It has: {', '.join(parameters)}." if parameters else "It has none."
-            return _error(f"{name} has no parameter {unknown[:_LONGEST_NAME]!r}. {there}")
+            return _error(f"{name} has no parameter {unknown[:_LONGEST_NAME]!r}. It has: {', '.join(parameters)}.")
         try:
             result = await super().call_tool(name, given, context, **options)
         except Exception as error:  # noqa: BLE001 - see the class
@@ -271,19 +270,28 @@ def build_server(store: Store, index: IndexCopy, now: Callable[[], datetime],
 
     if micronutrients:
         @server.offer
-        def get_micronutrients() -> str:
+        def get_micronutrients(nutrients: list[str] | None = None, start_date: str | None = None,
+                               end_date: str | None = None) -> str:
             """What the user gets too little or too much of: all vitamins, minerals, omega-3 fats, fiber and amino
             acids per day, from food and supplements, each compared with the user's own target and limit. It also says
             what is missing from the figures: days that weren't fully logged and foods that couldn't be counted.
 
-            This is the right call for "What am I low in?" and "Do I get enough …?", also with "today": one day says
-            little, so each nutrient is averaged over its own number of fully logged days up to today.
+            Leave the dates out for "What am I low in?" and "Do I get enough …?", also with "today": one day says
+            little, so each nutrient is averaged over its own number of fully logged days up to today. Pass dates only
+            for the amount on certain days, such as "How much … did I eat today?": then the answer covers exactly those
+            days, and a nutrient has a status only when there are enough of them. To compare two periods, call it once
+            for each.
 
             When the user asks for the overview, show every row. The status is about intake: "below target" shows no
             deficiency. Past days count with the supplements the user takes today.
 
-            No parameters."""
+            Without parameters: all nutrients, up to today. Only start_date: exactly the days from then to today. Only
+            end_date: as without dates, but up to that day. Both days belong to the period.
+
+            nutrients: a list of names, such as ["Vitamin B12", "Iron"]. Each comes with the 3 foods it mostly comes
+            from. Case and spaces don't matter.
+            start_date, end_date: days in the form 2026-01-05."""
             with index.open() as connection:
-                return micronutrients_answer(connection, today_in_berlin(now()))
+                return micronutrients_answer(connection, today_in_berlin(now()), nutrients, start_date, end_date)
 
     return server

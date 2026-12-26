@@ -116,6 +116,15 @@ ANSWERS = {
     # The export has data from 1 Jan on.
     "micronutrients": Case(
         tool(get_micronutrients, TODAY), {"nutrition", "micronutrients"}, "2026-01-01", "2026-01-07"),
+    "micronutrients up to a day": Case(
+        tool(get_micronutrients, TODAY, end_date="2026-01-05"), {"nutrition", "micronutrients"}, "2026-01-01",
+        "2026-01-05"),
+    "micronutrients of certain days": Case(
+        tool(get_micronutrients, TODAY, None, "2026-01-02", "2026-01-04"), {"nutrition", "micronutrients"},
+        "2026-01-02", "2026-01-04"),
+    "micronutrients before the first data": Case(
+        tool(get_micronutrients, TODAY, ["Iron"], "2025-12-20", "2026-01-04"), {"nutrition", "micronutrients"},
+        "2025-12-20", "2026-01-04"),
 }
 NOTHING_FOUND = {
     "workout by date": Case(tool(get_workout, date="2026-01-04"), WORKOUTS, "2026-01-04", "2026-01-04"),
@@ -144,6 +153,9 @@ NOTHING_FOUND = {
         "2025-12-07"),
     "micronutrients": Case(  # neither day with food is in the stretch, which ends 56 days back
         tool(get_micronutrients, date(2026, 3, 1)), {"nutrition", "micronutrients"}, "2026-01-05", "2026-03-01"),
+    "micronutrients of certain days": Case(
+        tool(get_micronutrients, TODAY, None, "2026-01-05", "2026-01-06"), {"nutrition", "micronutrients"},
+        "2026-01-05", "2026-01-06"),
 }
 
 
@@ -218,6 +230,15 @@ def test_without_any_data_every_day_counts(tmp_path, store, ask, data, files):
         assert ("Open problem: a made-up note." in text) is (kind in data), kind
 
 
+@pytest.mark.parametrize("nutrients", [None, ["Iron"]])
+def test_missing_targets_name_only_problems_of_the_asked_days(tmp_path, nutrients):
+    for first, named in (("2026-01-03", True), ("2026-01-05", False)):
+        index = connect(tmp_path, EXPORT, food=FOODS, problems=(problem("nutrition", first, first),))
+        index.execute("UPDATE config_files SET state = 'missing', content_json = NULL")
+        text = readable_error(lambda: get_micronutrients(index, TODAY, nutrients, "2026-01-02", "2026-01-04"))
+        assert text.startswith("reference_ranges.yaml is missing") and ("Open problem" in text) is named
+
+
 def test_an_exercise_that_was_never_linked(tmp_path, store):
     export = export_file(sessions=[strength_set("2026-01-03"), strength_set("2025-12-20", "Test Curl")])
     index = connect(tmp_path, LIFT, export, problems=(problem("strength", "2020-01-01", "2020-01-01"),))
@@ -229,6 +250,7 @@ def test_an_exercise_that_was_never_linked(tmp_path, store):
     tool(get_workout, workout_id="NOPE"),
     lambda connection, store: get_workout_series(connection, store, "NOPE"),
     tool(list_workouts, TODAY, cursor="2020-01-05T06:00:00Z/TEST-1"),
+    tool(get_micronutrients, TODAY, start_date="2026-01-08"),
 ])
 def test_an_error_about_a_wrong_parameter_names_none(tmp_path, store, ask):
     problems = tuple(problem(kind, None, None) for kind in KINDS)

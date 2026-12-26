@@ -259,10 +259,32 @@ def test_the_switch_adds_one_tool_and_changes_no_other(app, switched_on, version
     assert "get_micronutrients" not in before
     added = after.pop("get_micronutrients")
     assert (len(before), after) == (9, before)
-    assert added["inputSchema"]["properties"] == {} and "outputSchema" not in added
+    assert list(added["inputSchema"]["properties"]) == ["nutrients", "start_date", "end_date"]
+    assert "outputSchema" not in added
+    assert "required" not in added["inputSchema"]
     assert added["annotations"] == before["get_nutrition"]["annotations"]
     description = " ".join(added["description"].split())
-    for part in ("show every row", "Do I get enough", '"today"', "shows no deficiency", "supplements", "No parameters"):
+    for part in (
+        "What the user gets too little or too much of: all vitamins, minerals, omega-3 fats, fiber and amino acids per "
+        "day, from food and supplements, each compared with the user's own target and limit.",
+        "It also says what is missing from the figures: days that weren't fully logged and foods that couldn't be "
+        "counted.",
+        'Leave the dates out for "What am I low in?" and "Do I get enough …?", also with "today": one day says little, '
+        "so each nutrient is averaged over its own number of fully logged days up to today.",
+        'Pass dates only for the amount on certain days, such as "How much … did I eat today?": then the answer covers '
+        "exactly those days, and a nutrient has a status only when there are enough of them.",
+        "To compare two periods, call it once for each.",
+        "When the user asks for the overview, show every row.",
+        'The status is about intake: "below target" shows no deficiency.',
+        "Past days count with the supplements the user takes today.",
+        "Without parameters: all nutrients, up to today.",
+        "Only start_date: exactly the days from then to today.",
+        "Only end_date: as without dates, but up to that day.",
+        "Both days belong to the period.",
+        'nutrients: a list of names, such as ["Vitamin B12", "Iron"]. Each comes with the 3 foods it mostly comes '
+        "from. Case and spaces don't matter.",
+        "start_date, end_date: days in the form 2026-01-05.",
+    ):
         assert part in description
 
 
@@ -289,10 +311,42 @@ def test_get_micronutrients_answers_only_when_switched_on(app, switched_on, vers
     assert "PRIVATE-CAKE (not translated)" in text
 
 
-def test_a_tool_without_parameters_says_so(switched_on, version):
+def test_an_unknown_parameter_of_get_micronutrients(switched_on, version):
     assert ask(switched_on, "get_micronutrients", {"x": 1}, version) == (
-        True, "get_micronutrients has no parameter 'x'. It has none.")
+        True, "get_micronutrients has no parameter 'x'. It has: nutrients, start_date, end_date.")
     assert not ask(switched_on, "get_micronutrients", {"x": ""}, version)[0]
+
+
+def test_get_micronutrients_for_single_nutrients(switched_on, version):
+    is_error, text = ask(switched_on, "get_micronutrients", {"nutrients": ["iron"]}, version)
+    assert not is_error and text.startswith("1 nutrient from food and supplements, ")
+    [_, _, _, row] = text.split("\n\n")[0].splitlines()
+    assert row.startswith("Iron ")
+    is_error, text = ask(switched_on, "get_micronutrients", {"nutrients": "iron"}, version)
+    assert is_error and text.startswith("nutrients")
+
+
+def test_get_micronutrients_for_certain_days(switched_on, version):
+    def title(**arguments) -> str:
+        is_error, text = ask(switched_on, "get_micronutrients", arguments, version)
+        assert not is_error
+        return text.splitlines()[0]
+
+    day = "2026-01-05"  # the only one with food
+    assert title(start_date=day) == ("35 nutrients from food and supplements, per day, average of 1 fully logged day "
+                                     "from Mon 5 Jan 2026 to Wed 7 Jan 2026.")
+    assert title(end_date=day) == "35 nutrients from food and supplements, per day, up to Mon 5 Jan 2026."
+    assert title(nutrients=["vitamin c"], start_date=day, end_date=day) == (
+        "1 nutrient from food and supplements, per day, on Mon 5 Jan 2026.")
+    assert ask(switched_on, "get_micronutrients", {"start_date": "today"}, version) == (
+        True, "start_date has to be a day in the form 2026-01-05.")
+
+
+def test_an_unknown_nutrient_is_not_logged(switched_on, log_of_everything, version):
+    is_error, text = ask(switched_on, "get_micronutrients", {"nutrients": ["PRIVATE"]}, version)
+    assert is_error and text.startswith('There is no nutrient "PRIVATE". There are: ')
+    [line] = log_of_everything()  # which looks for PRIVATE
+    assert (line["outcome"], line["reason"]) == ("error", "unknown_nutrient")
 
 
 def test_get_micronutrients_logs_no_food(switched_on, log_of_everything, version):
