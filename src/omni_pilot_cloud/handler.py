@@ -1,5 +1,5 @@
 """Entry point of the Lambda function: picks the job from the event, starts the lookup step after new files that may
-bring foods, and decides if the run failed. The Ingest Check runs a lookup step of its own."""
+bring foods, and decides if the run failed. The Ingest Check and the analysis run a lookup step of their own."""
 from __future__ import annotations
 
 import logging
@@ -45,7 +45,8 @@ def _lookups() -> Lookups:
 
 def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | None = None,
         lookups: Lookups | None = None) -> dict:
-    """Do the event's job. Raises IngestError when it, any of its files or any lookup failed.
+    """Do the event's job. Raises IngestError when it, any of its files or any lookup failed. For the check and the
+    analysis, failed lookups are part of the result.
 
     Only the check uses `topic` and `now`: by default the one of the function's settings, and the current time.
     Without `lookups`, the switch is off and no food is looked up.

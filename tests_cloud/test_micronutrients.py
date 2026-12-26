@@ -596,7 +596,7 @@ def test_each_period_has_its_own_doubts(tmp_path):
 
 
 def test_a_small_share_is_given_too(tmp_path):
-    """The tool leaves it out below 10%, `make analyze` won't."""
+    """The tool leaves it out below 10%, `make analyze-cloud` doesn't."""
     files = food_files({"Test Bread": BREAD, "Test Feta": WEAK})
     foods = [*bread(0, kcal=980), food(TODAY.isoformat(), "Test Feta", 20)]
     period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]
@@ -619,7 +619,7 @@ def test_doubtful_foods_with_the_most_calories_come_first(tmp_path):
 
 
 def test_it_needs_neither_an_installed_package_nor_the_server():
-    """The ingest function will use it too, and the server's package has no yaml."""
+    """The ingest function has it too, and the server's package has no yaml."""
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import omni_pilot_cloud.micronutrients; "
             "assert 'omni_pilot_cloud.server' not in sys.modules")
     run = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(ROOT / "src")], capture_output=True, text=True)

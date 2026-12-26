@@ -342,11 +342,11 @@ A refusal prints its text instead of all this. After either come the failed look
 
 **Files:** `README.md`, `CLAUDE.md`, docstrings of `micronutrients.py` and `handler.py`
 
-- [ ] **Step 1: README:** in "What Am I Low In?", the command with its dates, what it shows beyond Claude's answer, that it looks up new foods first and can take several minutes, and that it is switched off with the tool. In the section about the deploy: a change to the analysis needs both functions.
-- [ ] **Step 2: CLAUDE.md,** in its style and with the names of the tests: the command under "Commands"; the five new or changed modules; `ingest` has the analyzer now, `server` has `shown_figures.py`; the data flow of the command; the invariants (same figures and statuses, a refusal is an answer because Lambda logs errors, only a busy function is tried again, the command changes neither the status nor sends an email). Correct what no longer holds: "but not the analyzer", "so far only in the package of `server` (BAR-193 will use it in `ingest`)", "`make analyze` will show the same".
-- [ ] **Step 3: Find what is left:** `grep -rn "BAR-193\|will too\|will use it\|make analyze. won't" README.md CLAUDE.md src tests_cloud` and correct what no longer holds.
-- [ ] **Step 4: Run** `make test`, `make test-cloud` and `make lint`, expect all to pass. `git diff origin/main --stat -- src/omni_pilot tests` shows no file.
-- [ ] **Step 5: Commit** `docs: describe make analyze-cloud (BAR-193)`
+- [x] **Step 1: README:** in "What Am I Low In?", the command with its dates, what it shows beyond Claude's answer, that it looks up new foods first and can take several minutes, and that it is switched off with the tool. In the section about the deploy: a change to the analysis needs both functions.
+- [x] **Step 2: CLAUDE.md,** in its style and with the names of the tests: the command under "Commands"; the five new or changed modules; `ingest` has the analyzer now, `server` has `shown_figures.py`; the data flow of the command; the invariants (same figures and statuses, a refusal is an answer because Lambda logs errors, only a busy function is tried again, the command changes neither the status nor sends an email). Correct what no longer holds: "but not the analyzer", "so far only in the package of `server` (BAR-193 will use it in `ingest`)", "`make analyze` will show the same".
+- [x] **Step 3: Find what is left:** `grep -rn "BAR-193\|will too\|will use it\|make analyze. won't" README.md CLAUDE.md src tests_cloud` and correct what no longer holds.
+- [x] **Step 4: Run** `make test`, `make test-cloud` and `make lint`, expect all to pass. `git diff origin/main --stat -- src/omni_pilot tests` shows no file.
+- [x] **Step 5: Commit** `docs: describe make analyze-cloud (BAR-193)`
 
 ## After the plan
 
