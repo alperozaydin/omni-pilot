@@ -73,7 +73,7 @@
 
 Once accepted stays accepted; a refusal later in the run counts all the same, so readers look at "refused" first. A refused Gemini key is not tried again (`retry_if_not_exception_type((requests.ConnectionError, GeminiKeyRefused))`) and ends the translating like any failed request. An unusable answer with status 200 (the `ValueError` branch of `_translated_groups`) means accepted.
 
-- [ ] **Step 1: The fake.** `"wrong key"` answers USDA with 403 and `{"error": {"code": "API_KEY_INVALID", "message": "An invalid api_key was supplied. Get one at https://api.nal.usda.gov:443"}}`, and Gemini with 400 and
+- [x] **Step 1: The fake.** `"wrong key"` answers USDA with 403 and `{"error": {"code": "API_KEY_INVALID", "message": "An invalid api_key was supplied. Get one at https://api.nal.usda.gov:443"}}`, and Gemini with 400 and
 
 ```python
 {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT",
@@ -81,17 +81,17 @@ Once accepted stays accepted; a refusal later in the run counts all the same, so
                         "domain": "googleapis.com", "metadata": {"service": "generativelanguage.googleapis.com"}}]}}
 ```
 
-- [ ] **Step 2: Failing tests** in `tests/test_translator.py`, in the style of the class around line 350 (HTTP faked with `mocker.patch("requests.post")`):
+- [x] **Step 2: Failing tests** in `tests/test_translator.py`, in the style of the class around line 350 (HTTP faked with `mocker.patch("requests.post")`):
   - `test_a_refused_key_is_not_tried_again`, parametrized over the 400 above, a 401 and a 403: `requests.post` called once, foods untranslated, `run.key_refused is True`, `run.key_accepted is False`, texts of an earlier group are kept.
   - `test_another_refusal_shows_that_the_key_works`, parametrized over a 400 with the bodies `b"<p>no</p>"`, `b"[]"`, `b"null"`, `b'{"error": "x"}'`, `b'{"error": {"details": "x"}}'`, `b'{"error": {"details": ["x"]}}'` and over a 404: `(run.key_refused, run.key_accepted) == (False, True)`.
   - `test_what_says_nothing_about_the_key`, over 429, 500 and `requests.Timeout`: both `False`.
   - `test_an_unusable_answer_shows_that_the_key_works`: 200 with too few texts, `key_accepted is True`.
   - `test_a_refused_key_is_logged_without_the_answer` with `caplog`: no part of the body and no key.
-- [ ] **Step 3: Failing test** in `tests/test_enricher.py`: `test_what_an_answer_says_about_the_key`, parametrized `(status, accepted)` over `(200, True), (400, True), (404, True), (401, False), (403, False), (429, False), (500, False)` and a `requests.Timeout` (`False`), through `search_usda(…, run=run)`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_translator.py tests/test_enricher.py`, expect the new tests to FAIL.
-- [ ] **Step 5: Implement** by the table. For USDA it belongs in `_ask_usda`, beside `run.note`.
-- [ ] **Step 6: Run** `uv run pytest`, expect all to PASS.
-- [ ] **Step 7: Commit** `feat: tell a refused Gemini key from other failed requests (BAR-192)`
+- [x] **Step 3: Failing test** in `tests/test_enricher.py`: `test_what_an_answer_says_about_the_key`, parametrized `(status, accepted)` over `(200, True), (400, True), (404, True), (401, False), (403, False), (429, False), (500, False)` and a `requests.Timeout` (`False`), through `search_usda(…, run=run)`.
+- [x] **Step 4: Run** `uv run pytest tests/test_translator.py tests/test_enricher.py`, expect the new tests to FAIL.
+- [x] **Step 5: Implement** by the table. For USDA it belongs in `_ask_usda`, beside `run.note`.
+- [x] **Step 6: Run** `uv run pytest`, expect all to PASS.
+- [x] **Step 7: Commit** `feat: tell a refused Gemini key from other failed requests (BAR-192)`
 
 ---
 

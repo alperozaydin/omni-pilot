@@ -13,6 +13,7 @@ from omni_pilot.food_db_merge import MATCHES, TRANSLATIONS, read_entries
 from omni_pilot.parser import generate_food_mappings
 from omni_pilot.translator import (
     GEMINI_ATTEMPTS,
+    GeminiRun,
     cached_food_names,
     normalise_query,
     resolve_and_sync_mappings,
@@ -641,3 +642,86 @@ def test_foods_are_translated_over_http_group_by_group(mocker, tmp_path):
     assert len(sent) == 1 + GEMINI_ATTEMPTS
     assert "Food 24" in sent[0] and "Food 25" not in sent[0]
     assert mappings.keys() == set(foods[:25]) and untranslated == set(foods[25:])
+
+
+_KEY_REFUSED = {"error": {
+    "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT",
+    "details": [
+        {"@type": "type.googleapis.com/google.rpc.Help"},
+        {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID", "domain": "googleapis.com"},
+    ],
+}}
+
+
+def _answer(status: int, body: object = "made up") -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return response
+
+
+def _texts(*texts: str) -> requests.Response:
+    return _answer(200, {"candidates": [{"content": {"parts": [{"text": json.dumps(texts)}]}}]})
+
+
+class TestTheGeminiKey:
+    """What a run learns about its key from Gemini's answers."""
+
+    @pytest.fixture(autouse=True)
+    def _files(self, mocker, tmp_path):
+        self.post = mocker.patch("requests.post")
+        mocker.patch("time.sleep")
+        self.paths = str(tmp_path / "food_db.json"), str(tmp_path / "food_mappings.yaml")
+        self.run = GeminiRun()
+
+    def resolve(self, foods: list[str]) -> set[str]:
+        """Returns the foods without a lookup text."""
+        return resolve_and_sync_mappings(foods, *self.paths, {"gemini_api_key": "SECRET-KEY"}, run=self.run)[1]
+
+    @pytest.mark.parametrize("refusal", [(400, _KEY_REFUSED), (401,), (403,)], ids=["400", "401", "403"])
+    def test_a_refused_key_is_not_tried_again(self, refusal):
+        self.post.return_value = _answer(*refusal)
+
+        assert self.resolve(["A", "B"]) == {"A", "B"}
+
+        assert self.post.call_count == 1
+        assert (self.run.key_refused, self.run.key_accepted) == (True, False)
+
+    def test_a_key_refused_later_in_the_run_keeps_the_texts_so_far(self):
+        foods = [f"Food {n:02}" for n in range(60)]
+        self.post.side_effect = [_texts(*["beans"] * 25), _answer(400, _KEY_REFUSED)]
+
+        assert self.resolve(foods) == set(foods[25:])
+
+        assert stored_mappings(*self.paths) == dict.fromkeys(foods[:25], "beans")
+        assert (self.run.key_refused, self.run.key_accepted) == (True, True)
+
+    @pytest.mark.parametrize("refusal", [
+        *((400, body) for body in (b"<p>no</p>", b"[]", b"null", b'{"error": "x"}', b'{"error": {"details": "x"}}',
+                                   b'{"error": {"details": ["x"]}}', b'{"error": {"details": null}}')),
+        (404,),
+    ], ids=str)
+    def test_another_refusal_shows_that_the_key_works(self, refusal):
+        self.post.return_value = _answer(*refusal)
+        assert self.resolve(["A"]) == {"A"}
+        assert (self.run.key_refused, self.run.key_accepted) == (False, True)
+
+    @pytest.mark.parametrize("answer", [_answer(429), _answer(500), requests.Timeout()], ids=["429", "500", "timeout"])
+    def test_what_says_nothing_about_the_key(self, answer):
+        self.post.side_effect = [answer] * GEMINI_ATTEMPTS
+        assert self.resolve(["A"]) == {"A"}
+        assert (self.run.key_refused, self.run.key_accepted) == (False, False)
+
+    @pytest.mark.parametrize("answer", [_texts(), _answer(200, b"<p>no</p>"), _texts("ERROR")],
+                             ids=["too few", "no JSON", "no text"])
+    def test_an_unusable_answer_shows_that_the_key_works(self, answer):
+        self.post.return_value = answer
+        assert self.resolve(["A"]) == {"A"}
+        assert (self.run.key_refused, self.run.key_accepted) == (False, True)
+
+    def test_a_refused_key_is_logged_without_the_answer(self, caplog):
+        self.post.return_value = _answer(400, _KEY_REFUSED)
+        self.resolve(["A"])
+        assert "Gemini refused the API key" in caplog.text
+        for private in ("SECRET-KEY", "API_KEY_INVALID", "Please pass", "googleapis"):
+            assert private not in caplog.text

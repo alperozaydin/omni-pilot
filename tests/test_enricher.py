@@ -1575,6 +1575,21 @@ class TestUsdaRun:
         enrich_all_foods(list("ABCDE"), TEXTS, {}, db, "key", run=run)
         assert (run.stopped, len(usda.sent), run.failed) == (stopped, 1, set("ABCDE"))
 
+    @pytest.mark.parametrize(("status", "accepted"), [
+        (200, True), (400, True), (404, True), (401, False), (403, False), (429, False), (500, False),
+        (requests.Timeout("slow"), False),
+    ])
+    def test_what_an_answer_says_about_the_key(self, usda, run, status, accepted):
+        usda.default = None if status == 200 else status
+        search_usda("apple", "key", run=run)
+        assert run.key_accepted is accepted
+
+    def test_a_key_that_was_accepted_stays_accepted(self, usda, run):
+        usda.answers = {"bread": 500}
+        search_usda("apple", "key", run=run)
+        search_usda("bread", "key", run=run)
+        assert run.key_accepted is True
+
     def test_a_stopped_run_stays_stopped(self, usda, db, run):
         usda.answers = {"apple": 429}
         enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)

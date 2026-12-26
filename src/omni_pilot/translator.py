@@ -85,18 +85,36 @@ Input foods:
 """
 
 
+class GeminiKeyRefused(requests.RequestException):
+    """Gemini doesn't take the API key, so no other request would work either."""
+
+
+class GeminiRun:
+    """What the requests of one run told about the Gemini key. Neither is set when there was none, or no answer tells."""
+
+    def __init__(self):
+        self.key_refused = False
+        self.key_accepted = False  # stays when the key is refused later in the run, so ask for a refusal first
+
+
 @retry(
     stop=stop_after_attempt(GEMINI_ATTEMPTS),
     wait=wait_exponential(multiplier=1, min=2, max=5),
-    # A server that can't be reached now won't be two seconds later either.
+    # A server that can't be reached now won't be two seconds later either, and a refused key stays refused.
     retry=(
         retry_if_exception_type((requests.RequestException, json.JSONDecodeError, KeyError, IndexError))
-        & retry_if_not_exception_type(requests.ConnectionError)
+        & retry_if_not_exception_type((requests.ConnectionError, GeminiKeyRefused))
     ),
     reraise=True,
 )
-def translate_new_foods(foods_list: list[str], api_key: str, model: str = "gemini-flash-latest") -> list[str]:
-    """Translate and clean food log queries for USDA FoodData Central search using Gemini REST API."""
+def translate_new_foods(
+    foods_list: list[str], api_key: str, model: str = "gemini-flash-latest", run: GeminiRun | None = None,
+) -> list[str]:
+    """Translate and clean food log queries for USDA FoodData Central search using Gemini REST API.
+
+    Notes in `run` what the answer says about the key. Raises GeminiKeyRefused when Gemini refuses it.
+    """
+    run = run or GeminiRun()
     prompt = GEMINI_PROMPT_TEMPLATE.format(foods_json=json.dumps(foods_list))
     # The key goes in a header, not the URL: requests includes the URL in its
     # error messages, which are logged.
@@ -114,10 +132,26 @@ def translate_new_foods(foods_list: list[str], api_key: str, model: str = "gemin
         }
     }
     resp = requests.post(url, json=payload, headers={"x-goog-api-key": api_key}, timeout=GEMINI_TIMEOUT)
+    if _refuses_key(resp):
+        run.key_refused = True
+        raise GeminiKeyRefused("Gemini refused the API key")  # nothing of the answer, because this is logged
+    if resp.status_code < 500 and resp.status_code != 429:
+        run.key_accepted = True
     resp.raise_for_status()
     data = resp.json()
     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
     return json.loads(raw_text)
+
+
+def _refuses_key(resp: requests.Response) -> bool:
+    """Gemini answers a wrong key with a 400, like a request it can't read, and gives the reason in the details."""
+    if resp.status_code != 400:
+        return resp.status_code in (401, 403)
+    try:
+        details = resp.json()["error"]["details"]
+        return any(isinstance(one, dict) and one.get("reason") == "API_KEY_INVALID" for one in details)
+    except (ValueError, KeyError, TypeError, RecursionError):  # no JSON, or not in this form
+        return False
 
 
 def normalise_query(query: str) -> str:
@@ -184,7 +218,7 @@ def gemini_key(settings: dict) -> str | None:
 
 
 def _translated_groups(
-    foods: list[str], api_key: str, model: str, time_is_up: Callable[[], bool],
+    foods: list[str], api_key: str, model: str, time_is_up: Callable[[], bool], run: GeminiRun | None,
 ) -> Iterator[dict[str, str]]:
     """Ask Gemini for the foods' lookup texts, GEMINI_GROUP at a time, and yield each group's usable ones.
 
@@ -198,7 +232,7 @@ def _translated_groups(
     while groups and not time_is_up():
         group = groups.popleft()
         try:
-            answers = translate_new_foods(group, api_key, model=model)
+            answers = translate_new_foods(group, api_key, model=model, run=run)
         # First, because requests' JSONDecodeError and a key that can't be encoded are ValueErrors too
         except (requests.RequestException, UnicodeError) as e:
             # Only these two quote the key; the others name the URL or the status
@@ -227,6 +261,7 @@ def resolve_and_sync_mappings(
     mappings_path: str,
     settings: dict,
     time_is_up: Callable[[], bool] = lambda: False,
+    run: GeminiRun | None = None,
 ) -> tuple[dict[str, str], set[str]]:
     """Resolve food mappings from DB & YAML, translate unknown foods via Gemini, and sync persistence.
 
@@ -238,6 +273,7 @@ def resolve_and_sync_mappings(
     it is neither translated nor returned, unless that match is damaged. One
     whose approved match was found by a text that both files have lost gets that
     text back, because a new one from Gemini would replace the match.
+    `run` learns what Gemini thinks of the key.
 
     Prints nothing, and leaves both files as they are when nothing is new.
     """
@@ -253,7 +289,7 @@ def resolve_and_sync_mappings(
         api_key = gemini_key(settings)
         if api_key:
             model = settings.get("gemini_model", "gemini-flash-latest")
-            for texts in _translated_groups(new_foods, api_key, model, time_is_up):
+            for texts in _translated_groups(new_foods, api_key, model, time_is_up, run):
                 _store_texts(db, texts)  # before the next request, so a run that is cut off keeps them
                 known_mappings.update(texts)
         _store_texts(db, known_mappings)  # what only the YAML has
