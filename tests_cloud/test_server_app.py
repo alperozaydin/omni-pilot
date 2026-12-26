@@ -259,10 +259,13 @@ def test_the_switch_adds_one_tool_and_changes_no_other(app, switched_on, version
     assert "get_micronutrients" not in before
     added = after.pop("get_micronutrients")
     assert (len(before), after) == (9, before)
-    assert added["inputSchema"]["properties"] == {} and "outputSchema" not in added
+    assert list(added["inputSchema"]["properties"]) == ["nutrients"] and "outputSchema" not in added
+    assert "required" not in added["inputSchema"]
     assert added["annotations"] == before["get_nutrition"]["annotations"]
     description = " ".join(added["description"].split())
-    for part in ("show every row", "Do I get enough", '"today"', "shows no deficiency", "supplements", "No parameters"):
+    for part in ("show every row", "Do I get enough", '"today"', "shows no deficiency", "supplements",
+                 "Without parameters: all nutrients.", 'nutrients: a list of names, such as ["Vitamin B12", "Iron"]. '
+                 "Each comes with the 3 foods it mostly comes from. Case and spaces don't matter."):
         assert part in description
 
 
@@ -289,10 +292,26 @@ def test_get_micronutrients_answers_only_when_switched_on(app, switched_on, vers
     assert "PRIVATE-CAKE (not translated)" in text
 
 
-def test_a_tool_without_parameters_says_so(switched_on, version):
+def test_an_unknown_parameter_of_get_micronutrients(switched_on, version):
     assert ask(switched_on, "get_micronutrients", {"x": 1}, version) == (
-        True, "get_micronutrients has no parameter 'x'. It has none.")
+        True, "get_micronutrients has no parameter 'x'. It has: nutrients.")
     assert not ask(switched_on, "get_micronutrients", {"x": ""}, version)[0]
+
+
+def test_get_micronutrients_for_single_nutrients(switched_on, version):
+    is_error, text = ask(switched_on, "get_micronutrients", {"nutrients": ["iron"]}, version)
+    assert not is_error and text.startswith("1 nutrient from food and supplements, ")
+    [_, _, _, row] = text.split("\n\n")[0].splitlines()
+    assert row.startswith("Iron ")
+    is_error, text = ask(switched_on, "get_micronutrients", {"nutrients": "iron"}, version)
+    assert is_error and text.startswith("nutrients")
+
+
+def test_an_unknown_nutrient_is_not_logged(switched_on, log_of_everything, version):
+    is_error, text = ask(switched_on, "get_micronutrients", {"nutrients": ["PRIVATE"]}, version)
+    assert is_error and text.startswith('There is no nutrient "PRIVATE". There are: ')
+    [line] = log_of_everything()  # which looks for PRIVATE
+    assert (line["outcome"], line["reason"]) == ("error", "unknown_nutrient")
 
 
 def test_get_micronutrients_logs_no_food(switched_on, log_of_everything, version):

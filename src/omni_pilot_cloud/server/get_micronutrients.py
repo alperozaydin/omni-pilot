@@ -1,4 +1,4 @@
-"""The tool get_micronutrients: every nutrient against the user's target and limit, and what the figures lack.
+"""The tool get_micronutrients: nutrients against the user's targets and limits, and what the figures lack.
 
 The figures and the statuses are the analysis's own (`micronutrients.py`). Here they only become text.
 """
@@ -19,15 +19,16 @@ from omni_pilot_cloud.micronutrients import (
     Nutrient,
     Period,
     analyze_periods,
+    nutrient_names,
 )
 from omni_pilot_cloud.server.answer import Notes, ReadableError, Section, Table, write
 from omni_pilot_cloud.server.data_age import DataAge, data_age
-from omni_pilot_cloud.server.formats import load, one_line, whole
+from omni_pilot_cloud.server.formats import letters, load, one_line, whole
 
 _NO_DATA = "no data"
 _ORDER = (*(STATUS_WORDS[status] for status in ("high", "deficient", "low", "ok")), _NO_DATA)
 _COLUMNS = ("Nutrient", "Per day", "Target", "Share", "Status", "Period", "Supplement")
-_MOST_SOURCES = 3  # of a figure above its limit
+_MOST_SOURCES = 3  # of a nutrient, or of a figure above its limit
 _MOST_NAMED = 30  # foods per period that weren't counted
 _UNCOUNTED = (("lookup_failed", "lookup failed"), ("untranslated", "not translated"), ("not_in_usda", "not in USDA"))
 _FEWEST_UNCERTAIN = 10  # percent of a period's calories, below that its doubts aren't mentioned
@@ -40,30 +41,55 @@ _NOTES = Notes(
 )
 
 
-def get_micronutrients(connection: sqlite3.Connection, today: date) -> str:
-    """`today` is the Berlin day of the call."""
+def get_micronutrients(connection: sqlite3.Connection, today: date, nutrients: list[str] | None = None) -> str:
+    """`today` is the Berlin day of the call. An empty list of nutrients counts as not given."""
     try:
-        found = analyze_periods(connection, today)
+        keys = _keys(nutrient_names(connection), nutrients) if nutrients else None
+        found = analyze_periods(connection, today, keys=keys)
     except NoFigures as error:
         raise ReadableError(str(error), age=_age(connection, error.first, today), reason=error.reason) from None
     searched = found.periods[-1].days.searched  # the longest period
     age = _age(connection, today - timedelta(days=searched - 1), today)
-    return write([_overview(found, today), *map(_period, found.periods)], age, _NOTES)
+    return write([_overview(found, today, with_foods=keys is not None), *map(_period, found.periods)], age, _NOTES)
 
 
 def _age(connection: sqlite3.Connection, first: date | None, today: date) -> DataAge:
     return data_age(connection, ("nutrition", "micronutrients"), first and first.isoformat(), today.isoformat())
 
 
-def _overview(found: Micronutrients, today: date) -> Section:
+def _keys(names: dict[str, str], asked: list[str]) -> set[str]:
+    """The nutrients that these names mean. `names` has the name of every nutrient by its key."""
+    keys: set[str] = set()
+    for text in asked:
+        wanted = letters(text)
+        matches = {key for key, name in names.items() if letters(name) == wanted}
+        matches = matches or {key for key, name in names.items() if wanted in map(letters, _parts(name))}
+        if not wanted or not matches:
+            raise ReadableError(f'There is no nutrient "{one_line(text, 50)}". '
+                                f"There are: {', '.join(map(one_line, names.values()))}.", reason="unknown_nutrient")
+        keys |= matches
+    return keys
+
+
+def _parts(name: str) -> tuple[str, ...]:
+    """What stands before the brackets at the end of a name, and in them: each can be used alone."""
+    before, bracket, inside = name.strip().removesuffix(")").rpartition("(")
+    return (before, inside) if bracket else ()
+
+
+def _overview(found: Micronutrients, today: date, *, with_foods: bool) -> Section:
     nutrients = sorted(found.nutrients, key=_place)  # keeps the order of the ranges for equal ones
     supplements = found.config_states[SUPPLEMENTS_KEY]
-    title = (f"{len(nutrients)} nutrients from food{' and supplements' if supplements == 'ok' else ''}, per day, "
-             f"up to {day(today.isoformat())}.\nEach is averaged over its own number of fully logged days.")
+    count, each = ("1 nutrient", "It") if len(nutrients) == 1 else (f"{len(nutrients)} nutrients", "Each")
+    title = (f"{count} from food{' and supplements' if supplements == 'ok' else ''}, per day, "
+             f"up to {day(today.isoformat())}.\n{each} is averaged over its own number of fully logged days.")
     without = "" if any(one.supplement is not None for one in nutrients) else None  # None in all: no column
     table = Table(_COLUMNS, [_row(one, without) for one in nutrients], title, frozenset({"Supplement"}))
 
-    notes = [_limit(one.name, one.figures) for one in nutrients if one.figures and one.figures["status"] == "high"]
+    notes = [_limit(one.name, one.figures, with_foods) for one in nutrients
+             if one.figures and one.figures["status"] == "high"]
+    if with_foods:
+        notes += [_foods(one, one.figures) for one in nutrients if one.figures]
     if any(one.figures and one.figures["is_floor"] for one in nutrients):
         notes.append(_AT_LEAST)
     if supplements != "ok":
@@ -129,13 +155,26 @@ def _amount(value: float) -> str:
     return f"{round(value, 1):.1f}".removesuffix(".0")
 
 
-def _limit(name: str, figures: NutrientResult) -> str:
-    """The line for a nutrient above its limit."""
+def _foods(one: Nutrient, figures: NutrientResult) -> str:
+    """The line for the foods with the most of a nutrient. The supplement counts in the shares, and has a column."""
+    foods = figures["food_amounts"]
+    if not foods:
+        return f"{one_line(one.name)}: none from food."
+    total = sum(food["amount"] for food in foods) + (one.supplement or 0)
+    shares = ", ".join(f"{one_line(food['name'])} {whole(100 * food['amount'] / total)}%"
+                       for food in foods[:_MOST_SOURCES])
+    return f"{one_line(one.name)}: most from {shares}."
+
+
+def _limit(name: str, figures: NutrientResult, with_foods: bool) -> str:
+    """The line for a nutrient above its limit. `with_foods` says that the nutrient has a line for its foods too."""
     limit, unit = figures["ul"], figures["unit"]
     amount = f"{one_line(name)}: {_amount(_as_judged(figures['ul_figure'], lambda value: value > limit))} {unit}"
     above = f"is above the limit of {load(limit)} {unit}"
     if figures["ul_applies_to"] == "supplements":
         return f"{amount} a day from supplements {above}, which covers only supplements."
+    if figures["ul_applies_to"] is None and with_foods:  # they would be the same foods
+        return f"{amount} a day {above}."
     sources = ", ".join(f"{one_line(source['name'])} {whole(100 * source['amount'] / figures['ul_figure'])}%"
                         for source in figures["high_sources"][:_MOST_SOURCES])
     most = f" Most from: {sources}." if sources else ""
