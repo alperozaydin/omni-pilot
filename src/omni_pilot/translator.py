@@ -18,7 +18,7 @@ from tenacity import (
 from tinydb import Query, TinyDB
 
 from omni_pilot.config import load_food_mappings
-from omni_pilot.food_entries import is_storable_text, needs_no_lookup_text
+from omni_pilot.food_entries import is_storable_text, needs_no_lookup_text, text_of_kept_match
 from omni_pilot.parser import generate_food_mappings
 
 logger = logging.getLogger(__name__)
@@ -230,7 +230,9 @@ def resolve_and_sync_mappings(
     there is no Gemini key, a request failed or an answer was unusable. They are
     retried next run, and USDA is not searched under their own name.
     A food whose approved match was found by its own name needs no mapping, so
-    it is neither translated nor returned, unless that match is damaged.
+    it is neither translated nor returned, unless that match is damaged. One
+    whose approved match was found by a text that both files have lost gets that
+    text back, because a new one from Gemini would replace the match.
 
     Prints nothing, and leaves both files as they are when nothing is new.
     """
@@ -238,7 +240,10 @@ def resolve_and_sync_mappings(
 
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
     with TinyDB(db_path) as db:
-        needs_none = {entry.get("original_name") for entry in db.all() if needs_no_lookup_text(entry)}
+        entries = db.all()
+        needs_none = {entry.get("original_name") for entry in entries if needs_no_lookup_text(entry)}
+        lost = {entry.get("original_name"): text for entry in entries if (text := text_of_kept_match(entry))}
+        known_mappings.update({f: lost[f] for f in foods if f in lost and f not in known_mappings})
         new_foods = [f for f in foods if f not in known_mappings and f not in needs_none]
         api_key = gemini_key(settings)
         if api_key:

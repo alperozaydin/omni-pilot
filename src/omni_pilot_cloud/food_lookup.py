@@ -22,6 +22,7 @@ from omni_pilot.analysis_inputs import RETINOL_KEY
 from omni_pilot.custom_foods import CustomFoods
 from omni_pilot.enricher import UsdaRun, enrich_all_foods
 from omni_pilot.food_db_merge import INGREDIENTS, MATCHES, lookup_texts, merge_food_db, read_entries
+from omni_pilot.food_entries import text_of_kept_match
 from omni_pilot.matcher import LoggedFoods, logged_macros_for_matching
 from omni_pilot.translator import resolve_and_sync_mappings
 from omni_pilot_cloud import (
@@ -184,8 +185,10 @@ def _put(store: Store, key: str, body: bytes, found: Mapping[str, StoredObject |
 
 
 def _changes(before: FoodFiles, saved: bytes) -> Counter[str]:
-    """What a saved database has that the food files didn't. A text that only the mappings had is not new."""
-    counts = Counter(translated=len(lookup_texts(saved).keys() - before.texts.keys()))
+    """What a saved database has that the food files didn't. A text that only the mappings had, or that an approved
+    match gave its food back, is no translation."""
+    new_texts = lookup_texts(saved).keys() - before.texts.keys()
+    counts = Counter(translated=sum(text_of_kept_match(before.matches.get(food, {})) is None for food in new_texts))
     entries = read_entries(saved)
     for kind, old, new in (("matched", before.matches, entries[MATCHES]),
                            ("ingredients", before.ingredients, entries[INGREDIENTS])):

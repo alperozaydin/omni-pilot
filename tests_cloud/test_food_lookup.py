@@ -270,6 +270,31 @@ def test_a_name_that_gemini_cannot_answer_costs_only_its_own_food(store, service
     assert services.requests == [("gemini", [CORN])]
 
 
+APPROVED = {"usda_query": "maize, raw", "usda_id": 77, "reviewed_fdc_id": 77, **MATCH}
+
+
+@pytest.mark.parametrize("keys", [KEYS, Keys(None, None)])
+def test_an_approved_match_stays_when_its_lookup_text_is_lost(store, services, keys):
+    log(store, BEANS)
+    put_all(store, food_files({BEANS: APPROVED}))
+    assert look_up_foods(store, keys, "model") == LookedUp(0, {}, None, None, saved=True)
+    assert database(store).matches[BEANS]["usda_fdc_id"] == 77
+    assert database(store).texts == mappings(store) == {BEANS: "maize, raw"}
+    assert services.requests == []
+    assert look_up_foods(store, keys, "model") == NOTHING
+
+
+def test_a_match_that_is_approved_meanwhile_gets_its_lost_text_back(store, services):
+    """Gemini gave a new text in the first attempt, which must not come back with the second."""
+    log(store, BEANS)
+    put_all(store, food_files({BEANS: {**APPROVED, "reviewed_fdc_id": None}}))
+    meanwhile(services, lambda: change_match(store, BEANS, lambda match: match.update(reviewed_fdc_id=77)))
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"kept": 1}, None, None, saved=True)
+    assert database(store).matches[BEANS]["usda_fdc_id"] == 77
+    assert database(store).texts == mappings(store) == {BEANS: "maize, raw"}
+    assert [kind for kind, _ in services.requests].count("gemini") == 1
+
+
 def test_without_a_usda_key(store, services):
     keys = Keys(None, "gemini-key")
     log(store, BEANS)

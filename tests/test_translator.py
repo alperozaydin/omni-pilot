@@ -515,8 +515,11 @@ class TestTranslatingNewFoods:
     @pytest.mark.parametrize("match", [
         {"usda_query": "Feta", "usda_fdc_id": 5, "per_100g": {}},
         {"usda_query": "Feta", "usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 6},
-        {"usda_query": "cheese, feta", "usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 5},
+        {"usda_query": "cheese, feta", "usda_fdc_id": 5, "per_100g": {}},
         {"usda_query": "Feta", "usda_fdc_id": 5, "per_100g": {"iron_mg": "x"}, "reviewed_fdc_id": 5},  # damaged
+        {"usda_query": "cheese, feta", "usda_fdc_id": 5, "per_100g": {"iron_mg": "x"}, "reviewed_fdc_id": 5},
+        *({"usda_query": query, "usda_fdc_id": 5, "per_100g": {}, "reviewed_fdc_id": 5}
+          for query in (None, 5, " ", "feta \ud83e")),
     ])
     def test_any_other_match_without_a_lookup_text_is_translated(self, match):
         self.write_db(matches=[{"original_name": "Feta", **match}])
@@ -524,6 +527,20 @@ class TestTranslatingNewFoods:
         mappings, _ = self.resolve(["Feta"])
 
         assert mappings == {"Feta": "Feta, raw"}
+
+    @pytest.mark.parametrize("settings", [WITH_KEY, {}])
+    def test_an_approved_match_gives_its_food_the_text_it_was_found_by(self, settings):
+        """Both files have lost the text. A new one from Gemini would replace what a person approved."""
+        approved = {"usda_fdc_id": 5, "reviewed_fdc_id": 5, "per_100g": {}}
+        self.write_db([{"german": "Test Tea", "english": "tea"}], [
+            {"original_name": name, "usda_query": f"{name}, raw", **approved}
+            for name in ("Feta", "Test Tea", "Not asked for")
+        ])
+
+        mappings, untranslated = self.resolve(["Feta", "Test Tea"], settings)
+
+        assert (self.translate.call_count, untranslated) == (0, set())
+        assert mappings == self.stored() == {"Test Tea": "tea", "Feta": "Feta, raw"}
 
     def test_an_empty_mappings_file_and_a_number_as_a_name(self):
         self.write_mappings("mappings:\n")

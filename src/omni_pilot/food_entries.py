@@ -20,6 +20,13 @@ def needs_no_lookup_text(entry: dict) -> bool:
     return is_kept(entry) and entry.get("usda_query") == entry.get("original_name")
 
 
+def text_of_kept_match(entry: dict) -> str | None:
+    """The lookup text that found the match that stays. None when its food needs none, or when it is no usable text."""
+    text = entry.get("usda_query")
+    usable = is_kept(entry) and not needs_no_lookup_text(entry) and is_storable_text(text) and text.strip()
+    return text if usable else None
+
+
 def is_usable_match(entry: dict) -> bool:
     """Whether every field of a match that gets used has a usable value. A damaged match counts as none.
 
