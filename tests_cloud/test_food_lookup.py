@@ -119,7 +119,7 @@ def meanwhile(services, action: Callable[[], object]) -> None:
 
 def test_a_new_food_is_translated_matched_and_saved(store, services):
     log(store, BEANS)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None, saved=True)
     assert database(store).matches[BEANS]["usda_fdc_id"] == 501
     assert database(store).matches[BEANS]["per_100g"]["iron_mg"] == 2.5
     assert mappings(store) == {BEANS: "beans, raw"}
@@ -142,7 +142,7 @@ def test_a_day_whose_export_lacks_a_column_changes_no_match(store, services):
     incomplete = export_file(foods=[meal(BEANS, "2026-01-04", grams=2000), meal(CORN, "2026-01-04")],
                              rename={"Protein (g)": "Something else"})
     share(store, export_file(foods=[meal(BEANS)]), incomplete)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None, saved=True)
     assert database(store).matches[BEANS]["macro_distance"] == pytest.approx(0, abs=0.001)
     assert services.requests == [("gemini", [BEANS]), ("search", "beans, raw"), ("search", "bean")]
 
@@ -179,7 +179,7 @@ def test_a_file_created_meanwhile_is_not_replaced(store, services):
 def test_texts_that_only_the_mappings_have_are_no_translations(store, services):
     log(store, BEANS)
     store.put(MAPPINGS_KEY, food_files({BEANS: {"text": "beans, raw"}})[MAPPINGS_KEY])
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"matched": 1}, None, None, saved=True)
     assert database(store).texts == {BEANS: "beans, raw"}
     assert all_versions(store) == [1, 1, 0]
 
@@ -199,7 +199,7 @@ def test_only_what_changed_is_written(store, services):
     put_all(store, food_files({BEANS: {"text": "beans, raw", "usda_id": 501, **MATCH}}))
     change_match(store, BEANS, lambda match: match["per_100g"].pop("retinol_mcg"))
     services.foods[501]["amounts"]["319"] = 7
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"retinol": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"retinol": 1}, None, None, saved=True)
     assert database(store).matches[BEANS]["per_100g"]["retinol_mcg"] == 7
     assert services.requests == [("food", 501)]
     assert all_versions(store) == [3, 1, 1]
@@ -208,7 +208,8 @@ def test_only_what_changed_is_written(store, services):
 def test_a_food_that_usda_does_not_have(store, services):
     log(store, BEANS)
     services.foods.clear()
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "not_in_usda": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(
+        0, {"translated": 1, "not_in_usda": 1}, None, None, saved=True)
     assert database(store).matches[BEANS]["not_found"] is True
 
 
@@ -218,7 +219,7 @@ def test_ingredients_of_a_recipe(store, services):
     recipe = {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1, 502: 1, 999: 1}}}
     put_all(store, food_files({}, recipe))
     services.left_out = {502}
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"ingredients": 2, "gone": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"ingredients": 2, "gone": 1}, None, None, saved=True)
     assert database(store).ingredients.keys() == {501, 502}
     assert services.requests == [("foods", [501, 502, 999]), ("food", 502), ("food", 999)]
 
@@ -237,7 +238,8 @@ def test_without_a_usable_index_nothing_is_looked_up(store, services):
 def test_what_worked_is_saved_when_usda_stops(store, services):
     log(store, BEANS, CORN, OATS)
     services.statuses["corn, raw"] = 429
-    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"translated": 3, "matched": 1}, "rate_limited", None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(
+        2, {"translated": 3, "matched": 1}, "rate_limited", None, saved=True)
     assert database(store).matches.keys() == {BEANS}
     assert mappings(store) == services.texts
     assert searches(services) == ["beans, raw", "bean", "corn, raw"]
@@ -248,7 +250,7 @@ def test_a_text_with_half_a_character_costs_only_its_own_food(store, services):
     log(store, BEANS, CORN, OATS)
     put_all(store, food_files({OATS: {"text": "oats \ud83e"}}))
     services.texts[CORN] = "corn \ud83e"
-    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"translated": 1, "matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"translated": 1, "matched": 1}, None, None, saved=True)
     assert database(store).matches.keys() == {BEANS}
     assert mappings(store) == {BEANS: "beans, raw", OATS: "oats \ud83e"}
 
@@ -259,14 +261,14 @@ def test_without_a_usda_key(store, services):
     put_all(store, food_files({BEANS: {"text": "beans, raw", **MATCH}}))
     assert look_up_foods(store, keys, "model") == NOTHING
     log(store, BEANS, CORN)
-    assert look_up_foods(store, keys, "model") == LookedUp(1, {"translated": 1}, "no_key", None)
+    assert look_up_foods(store, keys, "model") == LookedUp(1, {"translated": 1}, "no_key", None, saved=True)
     assert services.requests == [("gemini", [CORN])]
 
 
 def test_without_a_gemini_key(store, services):
     log(store, BEANS, CORN)
     put_all(store, food_files({CORN: {"text": "corn, raw"}}))
-    assert look_up_foods(store, Keys("usda-key", None), "model") == LookedUp(1, {"matched": 1}, None, None)
+    assert look_up_foods(store, Keys("usda-key", None), "model") == LookedUp(1, {"matched": 1}, None, None, saved=True)
     assert searches(services) == ["corn, raw", "corn"] and len(services.requests) == 2
     assert database(store).matches.keys() == {CORN}
 
@@ -286,7 +288,7 @@ def test_a_persons_change_of_the_same_food_wins(store, services, tmp_path, edit)
     found = look_up_foods(store, KEYS, "model")
 
     looked_up_again = {} if edit == "approve" else {"matched": 1}
-    assert found == LookedUp(0, {"kept": 1, **looked_up_again}, None, None)
+    assert found == LookedUp(0, {"kept": 1, **looked_up_again}, None, None, saved=edit != "approve")
     match = database(store).matches[BEANS]
     assert {field: match.get(field) for field in ("usda_fdc_id", "usda_query", "reviewed_fdc_id", "deferred_fdc_id")} \
         == {"usda_fdc_id": 501, "usda_query": "beans, raw", "reviewed_fdc_id": None, "deferred_fdc_id": None} | {
@@ -302,7 +304,7 @@ def test_a_change_to_another_food_is_kept_too(store, services):
     log(store, BEANS, CORN)
     put_all(store, food_files({CORN: {"text": "corn, raw", "usda_id": 502, **MATCH}}))
     meanwhile(services, lambda: change_match(store, CORN, lambda match: match.update(reviewed_fdc_id=502)))
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None, saved=True)
     matches = database(store).matches
     assert (matches[BEANS]["usda_fdc_id"], matches[CORN]["reviewed_fdc_id"]) == (501, 502)
     assert mappings(store) == {BEANS: "beans, raw", CORN: "corn, raw"}
@@ -312,7 +314,8 @@ def test_a_change_to_another_food_is_kept_too(store, services):
 def test_a_lookup_text_set_meanwhile_is_looked_up_in_the_same_run(store, services, tmp_path):
     log(store, BEANS, CORN)
     meanwhile(services, lambda: set_text(store, tmp_path, CORN, "maize, raw"))
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 2, "kept": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(
+        0, {"translated": 1, "matched": 2, "kept": 1}, None, None, saved=True)
     assert services.requests[0] == ("gemini", [BEANS, CORN]) and len(services.requests) == 7
     assert searches(services) == ["beans, raw", "bean", "corn, raw", "corn", "maize, raw", "maize"]
     assert database(store).matches[CORN]["usda_fdc_id"] == 504
@@ -327,7 +330,7 @@ def test_a_recipe_added_meanwhile_counts(store, services):
     recipe = {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1, 502: 1}}}
     meanwhile(services, lambda: put_all(store, food_files({OATS: {"text": "oats, dry", **MATCH}}, recipe)))
     assert look_up_foods(store, KEYS, "model") == LookedUp(
-        0, {"translated": 2, "matched": 1, "ingredients": 2}, None, None)
+        0, {"translated": 2, "matched": 1, "ingredients": 2}, None, None, saved=True)
     assert services.requests[-1] == ("foods", [501, 502])
     assert database(store).ingredients.keys() == {501, 502}
 
@@ -340,7 +343,7 @@ def test_a_conflict_on_the_mappings_after_the_database_was_saved(store, services
             set_text(store, tmp_path, CORN, "maize, raw")
 
     tried = before_put(store, monkeypatch, edit, times=2)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 2, "matched": 3}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 2, "matched": 3}, None, None, saved=True)
     assert tried == [FOOD_DB_KEY, MAPPINGS_KEY] * 2
     assert searches(services) == ["beans, raw", "bean", "corn, raw", "corn", "maize, raw", "maize"]
     assert {name: match["usda_fdc_id"] for name, match in database(store).matches.items()} == {BEANS: 501, CORN: 504}
@@ -385,7 +388,7 @@ def test_a_change_that_a_person_takes_back_stays_taken_back(store, services, mon
     edits = [lambda: change_match(store, CORN, lambda match: match.update(reviewed_fdc_id=1001)),
              lambda: store.put(FOOD_DB_KEY, original)]
     before_put(store, monkeypatch, lambda: edits.pop(0)(), times=2)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"translated": 1, "matched": 1}, None, None, saved=True)
     matches = database(store).matches
     assert matches.keys() == {BEANS, CORN} and "reviewed_fdc_id" not in matches[CORN]
 
@@ -403,7 +406,7 @@ def test_a_stopped_run_stays_stopped_after_a_conflict(store, services, monkeypat
         put_all(store, food_files({BEANS: {"text": "beans, raw"}, CORN: {"text": "maize, raw"}}))
 
     before_put(store, monkeypatch, edit)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"matched": 1}, "rate_limited", None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"matched": 1}, "rate_limited", None, saved=True)
     assert services.requests == []
     assert database(store).matches.keys() == {BEANS}
 
@@ -428,7 +431,7 @@ def test_push_works_after_the_cloud_found_a_deferred_food(store, services, tmp_p
     state = sync.state_path(files[0].path)
     sync.pull(client, files, state)
 
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"matched": 1}, None, None)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"matched": 1}, None, None, saved=True)
     local = tmp_path / FOOD_DB_KEY
     whole = json.loads(local.read_bytes())
     whole["_default"]["2"]["reviewed_fdc_id"] = 502

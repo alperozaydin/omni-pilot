@@ -79,6 +79,7 @@ class LookedUp(NamedTuple):
     counts: dict[str, int]  # of what was saved and what else happened, without zeros
     stopped: str | None  # why USDA was asked nothing more
     broken: str | None  # why the food files can't be used, safe to log
+    saved: bool = False  # whether a food file was written, which can happen without anything to count
 
 
 class _Logged(NamedTuple):
@@ -98,6 +99,7 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
     counts: Counter[str] = Counter()
     kept: set[str | int] = set()
     base = mine = None  # the database as it was in S3 last, and with what was found since
+    wrote = False
 
     def answer(untranslated: int = 0, broken: str | None = None) -> LookedUp:
         happened = {**counts, "gone": len(usda.gone), "kept": len(kept)}
@@ -106,6 +108,7 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
             counts={what: number for what, number in happened.items() if number},
             stopped=usda.stopped if usda.failed else None,  # without a key, only when there was something to ask
             broken=broken,
+            saved=wrote,
         )
 
     for _ in range(MAX_ATTEMPTS):
@@ -128,10 +131,12 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
             saved = merge_food_db(theirs, mine, theirs, winner="theirs").body
             if saved != theirs:
                 _put(store, FOOD_DB_KEY, saved, found)
+                wrote = True
                 counts.update(_changes(files, saved))
                 base = mine = saved  # or it would be written again after a person takes it back
             if new_mappings != mappings:
                 _put(store, MAPPINGS_KEY, new_mappings, found)
+                wrote = True
         except WriteConflict:
             continue
         return answer(len(untranslated))

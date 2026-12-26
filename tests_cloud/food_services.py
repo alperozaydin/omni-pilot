@@ -29,7 +29,8 @@ class FoodServices:
         self._send_to_aws = send_to_aws
         self.texts: dict[str, str] = {}  # food -> Gemini's answer; "ERROR" for any other food
         self.foods: dict[int, dict] = {}  # USDA ID -> what `usda_food` returns
-        self.usda: int | str = 200  # another status, "timeout" or "unreachable", for every request
+        # For every request: another status, "timeout", "unreachable", or "no json" for a page that repeats the question
+        self.usda: int | str = 200
         self.gemini: int | str = 200
         self.statuses: dict[str, int] = {}  # search text -> its status
         self.left_out: set[int] = set()  # IDs that are missing in the answer for a group
@@ -64,10 +65,14 @@ class FoodServices:
         self.requests.append((kind, asked))
         if self.on_request is not None:
             self.on_request()
-        if isinstance(status, str):
+        if status in _FAILURES:
             raise _FAILURES[status](f"{status}: {request.url}", request=request)  # as requests names the URL
         response = requests.Response()
-        response.request, response.url, response.status_code = request, request.url, status
+        response.request, response.url = request, request.url
+        if status == "no json":
+            response.status_code, response._content = 200, f"<p>{asked}</p>".encode()
+            return response
+        response.status_code = status
         response._content = json.dumps(content(asked) if status == 200 else {"error": "made up"}).encode()
         return response
 

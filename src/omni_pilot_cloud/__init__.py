@@ -11,7 +11,9 @@ TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
 # SSM: the keys of the two services that new foods are looked up with
 USDA_KEY_PARAMETER = "/omni-pilot/secrets/usda_api_key"
 GEMINI_KEY_PARAMETER = "/omni-pilot/secrets/gemini_api_key"
-MICRONUTRIENTS_SETTING = "MICRONUTRIENTS"  # environment variable of the server: `on` offers get_micronutrients
+# Environment variable of both functions, the switch: only with `on` does the server offer get_micronutrients, and
+# the ingest function look up new foods.
+MICRONUTRIENTS_SETTING = "MICRONUTRIENTS"
 GEMINI_MODEL_SETTING = "GEMINI_MODEL"  # environment variable of the ingest function: which model translates new foods
 
 EXPORT_INBOX_PREFIX = "macrofactor/"

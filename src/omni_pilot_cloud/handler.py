@@ -1,6 +1,7 @@
 """Entry point of the Lambda function: picks the job from the event, and decides if the run failed."""
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections import Counter
@@ -10,16 +11,19 @@ from urllib.parse import unquote_plus
 
 import boto3
 
-from omni_pilot_cloud import TRIGGER_PREFIXES
+from omni_pilot_cloud import GEMINI_MODEL_SETTING, MICRONUTRIENTS_SETTING, TRIGGER_PREFIXES
 from omni_pilot_cloud.errors import IngestError
+from omni_pilot_cloud.food_lookup import Lookups
 from omni_pilot_cloud.ingest_check import Topic, check
-from omni_pilot_cloud.jobs import log, run_file, run_rebuild
+from omni_pilot_cloud.jobs import log, run_file, run_lookups, run_rebuild, starts_lookups
 from omni_pilot_cloud.logs import describe
 from omni_pilot_cloud.store import Store
 
 
 def handler(event: dict, context: object) -> dict:
-    return run(event, _store())
+    logging.disable(logging.CRITICAL)  # the app and urllib3 log lookup texts and URLs. Our own lines are printed.
+    switched_on = os.environ.get(MICRONUTRIENTS_SETTING) == "on"
+    return run(event, _store(), lookups=_lookups() if switched_on else None)
 
 
 @cache
@@ -32,10 +36,17 @@ def _topic() -> Topic:
     return Topic(boto3.client("sns"), os.environ["TOPIC_ARN"])
 
 
-def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | None = None) -> dict:
-    """Do the event's job. Raises IngestError when it, or any of its files, failed.
+@cache
+def _lookups() -> Lookups:
+    return Lookups(boto3.client("ssm"), os.environ[GEMINI_MODEL_SETTING])
+
+
+def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | None = None,
+        lookups: Lookups | None = None) -> dict:
+    """Do the event's job. Raises IngestError when it, any of its files or any lookup failed.
 
     Only the check uses `topic` and `now`: by default the one of the function's settings, and the current time.
+    Without `lookups`, the switch is off and no food is looked up.
     """
     if event.get("command") == "check":
         return _run_check(store, topic, now or datetime.now(UTC))
@@ -47,8 +58,14 @@ def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | N
         raise IngestError("unknown event")
     outcomes = [run_file(store, key, version_id).outcome for key, version_id in objects]
     failed = outcomes.count("failed")
-    if failed:
-        raise IngestError(f"{failed} of {len(outcomes)} files failed, see the log")
+    failures = [f"{failed} of {len(outcomes)} files failed"] if failed else []
+    # Once, after all files are in the index: with USDA down, a step per file could take longer than the function may.
+    if lookups is not None and any(outcome not in ("failed", "ignored") and starts_lookups(store, key, version_id)
+                                   for (key, version_id), outcome in zip(objects, outcomes)):
+        reason = run_lookups(store, lookups)
+        failures += [reason] if reason else []
+    if failures:
+        raise IngestError(f"{' and '.join(failures)}, see the log")
     return {"processed": len(outcomes) - outcomes.count("ignored")}
 
 

@@ -23,6 +23,14 @@ def test_reads_an_overwritten_version(store):
     assert store.get("k").body == b"new"
 
 
+def test_reads_the_metadata_of_an_overwritten_version(store):
+    old = store._client.put_object(Bucket="omni-pilot-data", Key="k", Body=b"old", Metadata={"by": "a"})["VersionId"]
+    store.put("k", b"new", metadata={"by": "b"})
+    assert (store.head("k", old).metadata, store.head("k").metadata) == ({"by": "a"}, {"by": "b"})
+    store._client.delete_object(Bucket="omni-pilot-data", Key="k", VersionId=old)
+    assert store.head("k", old) is None
+
+
 def test_an_object_has_the_time_of_its_upload(store):
     before = datetime.now(UTC).replace(microsecond=0)
     store.put("k", b"1")

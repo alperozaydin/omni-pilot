@@ -1,6 +1,7 @@
-"""Runs one file or a rebuild of the Health Index, and logs it: for an event of S3, a command and the Ingest Check.
+"""Runs one file, a rebuild of the Health Index or the lookup step, and logs it: for an event of S3, a command and the
+Ingest Check, which starts no lookups.
 
-Every file and rebuild gives one JSON line. File names from the phone hold the activity and the
+Every file, rebuild and lookup step gives one JSON line. File names from the phone hold the activity and the
 distance, and error texts of libraries can hold values from a file, so neither is ever logged. Nor are
 the names of columns and sheets that only a file has.
 Errors are raised outside of `except` blocks: Lambda logs what a run raises, with any error it came from.
@@ -12,10 +13,11 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, IN_PLACE, INBOX_PREFIXES
+from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, IN_PLACE, INBOX_PREFIXES, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud.archiver import archive_upload
 from omni_pilot_cloud.errors import FieldError, IngestError
-from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild
+from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, Lookups, look_up_foods
+from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild, refresh_catalog
 from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.store import Store
 
@@ -90,6 +92,55 @@ def run_rebuild(store: Store) -> RebuildResult:
         raise RebuildFailed(str(failure["error"]))
     _log_rebuild(result, started)
     return result
+
+
+def starts_lookups(store: Store, key: str, version_id: str | None) -> bool:
+    """Whether this new file may bring foods to look up: an export, the recipes, or lookup texts from a person.
+
+    The mappings that the lookup step wrote itself start no other one. That is read from the event's own version,
+    because the file may have changed again since. When it can't be read, one step too many does no harm.
+    """
+    if key != MAPPINGS_KEY:
+        return key.startswith(EXPORTS_PREFIX) or key == RECIPES_KEY
+    try:
+        written = store.head(key, version_id)
+    except Exception:  # noqa: BLE001 - see above
+        return True
+    return written is None or not WRITTEN_BY_US.items() <= written.metadata.items()
+
+
+def run_lookups(store: Store, lookups: Lookups) -> str | None:
+    """Run the lookup step and bring the Food Catalog up to date. Logs one line, and raises nothing.
+
+    Returns why the run has to fail, so that AWS tries again. A broken food file is no reason: a retry wouldn't help.
+    """
+    started = time.monotonic()
+    found = failure = None
+    try:
+        found = look_up_foods(store, lookups.keys(), lookups.gemini_model)
+    except Exception as error:  # noqa: BLE001 - its own text must not reach the log
+        failure = describe(error)
+    try:
+        refresh_catalog(store)  # after a failure too: the database may have been saved before it
+    except Exception as error:  # noqa: BLE001 - the same
+        failure = failure or describe(error)
+
+    known: dict[str, object] = {}
+    if found is not None:
+        known = {**found.counts, "failed": found.failed or None, "stopped": found.stopped, "error": found.broken}
+    reason = None
+    if found is not None and found.failed:
+        reason = f"{found.failed} lookups failed"
+    elif failure is not None:
+        reason = f"the lookups failed: {failure['error']}"
+    if reason is not None:
+        outcome = "failed"
+    elif found.broken is not None:
+        outcome = "stopped"
+    else:
+        outcome = "saved" if found.saved else "unchanged"
+    log("lookup", outcome, started, **known | (failure or {}))
+    return reason
 
 
 def _log_rebuild(result: RebuildResult, started: float) -> None:

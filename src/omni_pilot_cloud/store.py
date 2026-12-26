@@ -69,10 +69,11 @@ class Store:
             return _stored(response["Body"].read(), response)
         raise NotChanged("the file in S3 is the version already known")
 
-    def head(self, key: str) -> StoredObject | None:
+    def head(self, key: str, version_id: str | None = None) -> StoredObject | None:
         """Like `get`, but without the content (`body` is empty)."""
+        version = {"VersionId": version_id} if version_id else {}
         try:
-            response = self._client.head_object(Bucket=self._bucket, Key=key)
+            response = self._client.head_object(Bucket=self._bucket, Key=key, **version)
         except ClientError as error:
             if _code(error) in _MISSING:
                 return None

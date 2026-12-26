@@ -1,5 +1,6 @@
 """Fixtures that apply to every test of the cloud package."""
 import asyncio
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -10,9 +11,10 @@ import requests
 from moto import mock_aws
 
 from omni_pilot.translator import translate_new_foods
-from omni_pilot_cloud import health_index
+from omni_pilot_cloud import GEMINI_KEY_PARAMETER, USDA_KEY_PARAMETER, health_index
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
+from omni_pilot_cloud.food_lookup import Lookups
 from omni_pilot_cloud.store import Store
 from tests_cloud.food_services import FoodServices
 
@@ -31,6 +33,13 @@ def _no_real_aws(monkeypatch, tmp_path):
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     with mock_aws():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _logging_on_again():
+    """The function's entry point switches off Python's logging for its whole process."""
+    yield
+    logging.disable(logging.NOTSET)
 
 
 @pytest.fixture
@@ -61,6 +70,14 @@ def services(_no_real_aws):
         patch.setattr(adapter, "send", lambda self, request, **options: fake.send(request, **options))
         patch.setattr(translate_new_foods.retry, "sleep", lambda seconds: None)
         yield fake
+
+
+@pytest.fixture
+def lookups(ssm, services) -> Lookups:
+    """What `run` gets with the switch on: both keys are stored, and `services` answers."""
+    for name in (USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER):
+        ssm.put_parameter(Name=name, Value="SECRET-KEY", Type="SecureString")
+    return Lookups(ssm, "test-model")
 
 
 @pytest.fixture

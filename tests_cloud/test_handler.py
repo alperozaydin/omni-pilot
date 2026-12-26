@@ -1,15 +1,19 @@
 """The function's entry point: which job an event starts, what is logged and when a run fails."""
 import json
+import logging
 import traceback
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from botocore.exceptions import ClientError
 
+from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, INDEX_KEY, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud import handler as handler_module
 from omni_pilot_cloud.errors import IngestError
+from omni_pilot_cloud.food_lookup import WRITTEN_BY_US
 from omni_pilot_cloud.handler import handler, run
 from omni_pilot_cloud.ingest_check import Topic
+from tests_cloud.food_services import usda_food
 from tests_cloud.helpers import (
     VALID_CONFIG,
     FakeSns,
@@ -19,11 +23,14 @@ from tests_cloud.helpers import (
     food_files,
     index_rows,
     quick_day,
+    refuse_puts,
+    s3_error,
     s3_event,
     simple_document,
     store_config,
     store_exports,
     upload,
+    versions,
     watch_file,
 )
 
@@ -499,3 +506,290 @@ def test_the_entry_point_uses_the_topic_from_its_settings(store, monkeypatch):
     assert sns.sent[0]["TopicArn"] == "arn:made-up"
     handler_module._store.cache_clear()
     handler_module._topic.cache_clear()
+
+
+# The lookup step.
+
+BEANS, CORN = "Test Beans", "Test Corn"
+FOUND = {"job": "lookup", "outcome": "saved", "translated": 1, "matched": 1}
+
+
+@pytest.fixture
+def beans(services):
+    """USDA and Gemini know this one food."""
+    services.texts = {BEANS: "beans, raw"}
+    services.foods = {501: usda_food("Beans, raw", protein=8, carbs=20)}
+
+
+def _logged(store, *foods: str, day: str = "2026-01-03") -> tuple[str, None]:
+    """Put an export with these foods into the archive. Returns what its event names."""
+    [key] = store_exports(store, export_file(foods=[food(day, name) for name in foods]))
+    return key, None
+
+
+def _steps(lines: list[dict]) -> list[dict]:
+    return [without_duration(line) for line in lines if line["job"] == "lookup"]
+
+
+def _states(store) -> dict[str, str]:
+    return {row["food_name"]: row["state"] for row in index_rows(store)["food_catalog"]}
+
+
+def test_the_line_of_a_step(store, log, lookups, beans):
+    assert run(s3_event(_logged(store, BEANS)), store, lookups=lookups) == {"processed": 1}
+    line = log()[-1]
+    assert without_duration(line) == {"job": "lookup", "outcome": "saved", "translated": 1, "matched": 1}
+    assert _states(store) == {BEANS: "usda"}
+
+
+def test_the_line_of_a_step_with_failed_lookups(store, log, lookups, services, beans):
+    """What was saved is counted all the same."""
+    services.texts |= {"Test Corn": "corn, raw", "Test Oats": "oats, dry"}
+    services.statuses["corn, raw"] = 429
+    with pytest.raises(IngestError, match="^2 lookups failed, see the log$") as raised:
+        run(s3_event(_logged(store, BEANS, CORN, "Test Oats")), store, lookups=lookups)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    assert _steps(log()) == [{"job": "lookup", "outcome": "failed", "failed": 2, "stopped": "rate_limited",
+                              "translated": 3, "matched": 1}]
+
+
+def test_failed_files_and_failed_lookups_are_one_error(store, log, lookups, services, beans):
+    services.gemini = 500
+    archive(store, BAD)
+    with pytest.raises(IngestError, match="^1 of 2 files failed and 1 lookups failed, see the log$"):
+        run(s3_event(_logged(store, BEANS), (BAD_KEY, None)), store, lookups=lookups)
+    assert _steps(log()) == [{"job": "lookup", "outcome": "failed", "failed": 1}]
+
+
+def test_several_files_of_one_event_cause_one_step(store, log, lookups, services, beans):
+    objects = [_logged(store, BEANS, day=f"2026-01-0{day}") for day in (1, 2, 3)]
+    assert run(s3_event(*objects), store, lookups=lookups) == {"processed": 3}
+    lines = log()
+    assert _steps(lines) == [FOUND] and lines[-1]["job"] == "lookup"
+    assert len(index_rows(store)["macrofactor_exports"]) == 3
+
+
+def test_what_starts_no_lookups(store, log, lookups, services, beans):
+    _logged(store, BEANS)
+    store_config(store)
+    archive(store, GOOD)
+    upload(store, "macrofactor/macrofactor.xlsx", export_file([quick_day("2026-01-03", 2000)]))
+    upload(store, "workouts/a.json", watch_file(GOOD))
+    store.put("exercise_aliases.yaml", b"Test Row: [Old Test Row]")
+    keys = ["macrofactor/macrofactor.xlsx", "workouts/a.json", ARCHIVED, "exercise_aliases.yaml", *VALID_CONFIG]
+    for name in (f"{RECIPES_KEY}.bak", f"{MAPPINGS_KEY}.bak", "exports/"):
+        store.put(name, b"")
+        keys.append(name)
+    for event in (*(s3_event((key, None)) for key in keys), CHECK, {"command": "rebuild"}):
+        run(event, store, Topic(FakeSns(), "arn"), NOW, lookups)
+    assert (_steps(log()), services.requests) == ([], [])
+    assert _states(store) == {BEANS: "untranslated"}
+
+
+def test_a_file_that_failed_starts_no_lookups(store, log, lookups, services, beans):
+    _logged(store, BEANS)
+    store.put("exports/broken.xlsx", b"broken")
+    with pytest.raises(IngestError, match="^1 of 1 files failed, see the log$"):
+        run(s3_event(("exports/broken.xlsx", None)), store, lookups=lookups)
+    assert (_steps(log()), services.requests) == ([], [])
+
+
+@pytest.mark.parametrize("body", [BROKEN_RECIPE, b"- a"])
+def test_a_broken_recipe_file(store, log, lookups, services, beans, body):
+    """A retry wouldn't help an export, so only the event of the file itself fails."""
+    export = _logged(store, BEANS)
+    store.put(RECIPES_KEY, body)
+    with pytest.raises(IngestError, match="^1 of 1 files failed, see the log$"):
+        run(s3_event((RECIPES_KEY, None)), store, lookups=lookups)
+    assert _steps(log()) == []
+    assert run(s3_event(export), store, lookups=lookups) == {"processed": 1}
+    [line] = _steps(log())
+    assert (line["outcome"], line["error"].partition(":")[0]) == ("stopped", RECIPES_KEY)
+    assert services.requests == [] and [versions(store, key) for key in FOOD_FILES] == [1, 0, 0]
+
+
+def test_a_run_with_nothing_to_do_writes_nothing(store, log, lookups, services, beans):
+    event = s3_event(_logged(store, BEANS))
+    run(event, store, lookups=lookups)
+    for _ in range(2):  # the second time after a rebuild
+        services.requests.clear()
+        before = {key: versions(store, key) for key in (INDEX_KEY, *FOOD_FILES)}
+        log()
+        assert run(event, store, lookups=lookups) == {"processed": 1}
+        assert _steps(log()) == [{"job": "lookup", "outcome": "unchanged"}]
+        assert {key: versions(store, key) for key in before} == before
+        assert services.requests == []
+        run({"command": "rebuild"}, store)
+
+
+def test_a_text_that_only_the_mappings_had_is_a_saved_file_without_counts(store, log, lookups, beans):
+    store.put(MAPPINGS_KEY, food_files({"Water": {"text": "skip"}})[MAPPINGS_KEY])
+    run(s3_event(_logged(store, "Water")), store, lookups=lookups)
+    assert _steps(log()) == [{"job": "lookup", "outcome": "saved"}]
+
+
+def test_an_own_write_is_known_by_the_version_of_the_event(store, log, lookups, beans):
+    """The newest version may be another one by now."""
+    _logged(store, BEANS)
+    client, content = store._client, food_files({BEANS: {"text": "beans, raw"}})[MAPPINGS_KEY]
+    person = upload(store, MAPPINGS_KEY, content)
+    own = client.put_object(Bucket="omni-pilot-data", Key=MAPPINGS_KEY, Body=content, Metadata=WRITTEN_BY_US)
+    run(s3_event((MAPPINGS_KEY, own["VersionId"])), store, lookups=lookups)
+    assert _steps(log()) == []
+    run(s3_event((MAPPINGS_KEY, person)), store, lookups=lookups)
+    assert len(_steps(log())) == 1
+
+
+@pytest.mark.parametrize("trouble", ["gone", "error"])
+def test_a_version_that_cannot_be_looked_at_starts_a_step(store, log, lookups, monkeypatch, beans, trouble):
+    _logged(store, BEANS)
+    content = food_files({BEANS: {"text": "beans, raw"}})[MAPPINGS_KEY]
+    store.put(MAPPINGS_KEY, content, metadata=WRITTEN_BY_US)
+    [version] = store._client.list_object_versions(Bucket="omni-pilot-data", Prefix=MAPPINGS_KEY)["Versions"]
+    if trouble == "gone":
+        store.put(MAPPINGS_KEY, content, metadata=WRITTEN_BY_US)
+        store._client.delete_object(Bucket="omni-pilot-data", Key=MAPPINGS_KEY, VersionId=version["VersionId"])
+    else:
+        monkeypatch.setattr(store, "head", _fail_with(s3_error("SlowDown")))
+    run(s3_event((MAPPINGS_KEY, version["VersionId"])), store, lookups=lookups)
+    assert len(_steps(log())) == 1
+
+
+def test_the_catalog_has_what_a_failed_step_saved(store, log, lookups, monkeypatch, beans):
+    refuse_puts(store, monkeypatch, MAPPINGS_KEY)
+    with pytest.raises(IngestError, match="^the lookups failed: ClientError SlowDown, see the log$") as raised:
+        run(s3_event(_logged(store, BEANS)), store, lookups=lookups)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    [line] = _steps(log())
+    assert (line["outcome"], line["error"]) == ("failed", "ClientError SlowDown")
+    assert any(place.startswith("food_lookup.py:") for place in line["at"])
+    assert versions(store, FOOD_DB_KEY) == 1 and _states(store) == {BEANS: "usda"}
+
+
+@pytest.mark.parametrize(("refused", "status", "reason", "logged"), [
+    ((), 200, "the lookups failed: ClientError Index", {"error": "ClientError Index", "translated": 1, "matched": 1}),
+    ((MAPPINGS_KEY,), 200, "the lookups failed: ClientError Mappings", {"error": "ClientError Mappings"}),
+    ((), 500, "1 lookups failed", {"error": "ClientError Index", "failed": 1, "translated": 1}),
+], ids=["only the catalog", "both", "failed lookups"])
+def test_a_catalog_that_cannot_be_updated(store, log, lookups, services, monkeypatch, beans, refused, status, reason,
+                                          logged):
+    """The reason of the lookups comes first."""
+    event = s3_event(_logged(store, BEANS))
+    run(event, store)
+    log()
+    services.usda = status
+    refuse_puts(store, monkeypatch, *refused, code="Mappings")
+    refuse_puts(store, monkeypatch, INDEX_KEY, code="Index")
+    with pytest.raises(IngestError) as raised:
+        run(event, store, lookups=lookups)
+    assert str(raised.value) == f"{reason}, see the log"
+    [line] = _steps(log())
+    assert line.pop("at")
+    assert line == {"job": "lookup", "outcome": "failed", **logged}
+
+
+@pytest.fixture
+def entry_point(store, lookups, monkeypatch):
+    """entry_point(value of the switch) sets the function up as Lambda does. It returns the services it makes clients
+    for."""
+    made, real_client = [], handler_module.boto3.client
+
+    def client(service: str):
+        made.append(service)
+        return real_client(service)
+
+    def set_up(switch: str | None) -> list[str]:
+        settings = {"BUCKET": "omni-pilot-data", "GEMINI_MODEL": "test-model", "MICRONUTRIENTS": switch}
+        for name, value in settings.items():
+            monkeypatch.delenv(name, raising=False)
+            if value is not None:
+                monkeypatch.setenv(name, value)
+        return made
+
+    def forget() -> None:
+        handler_module._store.cache_clear()
+        handler_module._lookups.cache_clear()
+
+    monkeypatch.setattr(handler_module.boto3, "client", client)
+    forget()
+    yield set_up
+    forget()
+
+
+@pytest.mark.parametrize("switch", ["off", None, "ON", "true", ""])
+def test_with_the_switch_off(store, log, services, beans, entry_point, switch):
+    made = entry_point(switch)
+    objects = [_logged(store, BEANS)]
+    for key, body in food_files({}).items():
+        store.put(key, body)
+        objects += [(key, None)] if key != FOOD_DB_KEY else []
+    assert handler(s3_event(*objects), None) == {"processed": 3}
+    assert made == ["s3"] and _steps(log()) == []
+    assert (services.requests, services.keys) == ([], set())
+    assert [versions(store, key) for key in FOOD_FILES] == [1, 1, 1]
+
+
+def test_with_the_switch_on(store, log, services, beans, entry_point):
+    """The clients are kept for the next event, the keys are not."""
+    made = entry_point("on")
+    event = s3_event(_logged(store, BEANS))
+    assert handler(event, None) == {"processed": 1}
+    assert _steps(log()) == [FOUND]
+    assert services.keys == {"SECRET-KEY"}
+    handler_module._lookups()._ssm.put_parameter(
+        Name="/omni-pilot/secrets/usda_api_key", Value="SECRET-NEW-KEY", Type="SecureString", Overwrite=True)
+    services.keys.clear()
+    services.texts[CORN] = "corn, raw"
+    handler(s3_event(_logged(store, CORN)), None)
+    assert services.keys == {"SECRET-KEY", "SECRET-NEW-KEY"}
+    assert made == ["s3", "ssm"]
+
+
+@pytest.mark.parametrize(("trouble", "error", "failed"), [
+    ({}, None, None),
+    ({"usda": 500}, None, 3),
+    ({"usda": 400}, None, 3),
+    ({"usda": 403}, None, 3),
+    ({"usda": "timeout"}, None, 3),
+    ({"usda": "no json"}, None, 3),
+    ({"gemini": 403}, None, 1),
+    ({"gemini": "timeout"}, None, 1),
+    ({"gemini": "no json"}, None, 1),
+    ({"texts": {"SECRET-VALUE 1": 7777}}, None, 1),
+    ({"crash": "omni_pilot.enricher.matcher.pick_best"}, "ValueError", None),
+    ({"crash": "omni_pilot_cloud.food_lookup.Lookups.keys"}, "ValueError", None),
+], ids=str)
+def test_no_name_text_or_key_is_logged(store, capsys, caplog, monkeypatch, services, entry_point, trouble, error,
+                                       failed):
+    """One food has no lookup text yet, one has no match, and one has a recipe with a new ingredient."""
+    entry_point("on")
+    services.texts = {"SECRET-VALUE 1": "secret-value one"}
+    services.foods = {7777: usda_food("SECRET-VALUE, raw")}
+    for name, value in trouble.items():
+        if name == "crash":
+            monkeypatch.setattr(value, _fail_with(ValueError("SECRET-VALUE")))
+        else:
+            setattr(services, name, value)
+    files = food_files({"SECRET-VALUE 2": {"text": "secret-value two"}},
+                       {"SECRET-VALUE": {"foods": ["SECRET-VALUE 3"], "ingredients": {7777: 1}}})
+    for key, body in files.items():
+        store.put(key, body)
+    event = s3_event(_logged(store, "SECRET-VALUE 1", "SECRET-VALUE 2", "SECRET-VALUE 3"), (RECIPES_KEY, None),
+                     (MAPPINGS_KEY, None))
+    caplog.set_level(logging.DEBUG)
+    raised = None
+    try:
+        handler(event, None)
+    except IngestError as failure:
+        raised = failure
+
+    output = capsys.readouterr()
+    [line] = _steps(map(json.loads, output.out.splitlines()))
+    assert (line.get("error"), line.get("failed")) == (error, failed)
+    assert (raised is not None) == bool(error or failed)
+    assert raised is None or (raised.__cause__ is None and raised.__context__ is None)
+    assert services.requests or error == "ValueError"
+    assert (output.err, caplog.records) == ("", [])
+    text = (output.out + "".join(traceback.format_exception(raised) if raised else [])).lower()
+    for private in ("secret", "7777"):
+        assert private not in text
