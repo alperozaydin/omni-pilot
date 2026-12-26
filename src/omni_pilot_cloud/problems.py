@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 
 from omni_pilot.macrofactor import FOOD_LOG_SHEET, QUICK_EXPORT_SHEET
@@ -39,12 +39,17 @@ _WITHOUT = {SUPPLEMENTS_KEY: "supplements aren't counted", RANGES_KEY: "there ar
 _STRENGTH = f"activity_type IN ({', '.join('?' * len(STRENGTH_TYPES))})"
 
 
-def find(connection: sqlite3.Connection | None, repaired: Repaired, today: date) -> list[Problem]:
-    """All open problems, the worst first. Without an index, only those that don't come from its content."""
+def find(connection: sqlite3.Connection | None, repaired: Repaired, today: date,
+         food: Sequence[Problem] = ()) -> list[Problem]:
+    """All open problems, the worst first. Without an index, only those that don't come from its content.
+
+    `food` are those of food_problems.py, which get their place here.
+    """
     arrived = _nutrition_days(connection, today) if connection else set()
     found = [*_index(repaired), *_aliases(repaired)]
     if connection:
         found += _config_files(connection, repaired)
+    found += food
     found += _files(repaired, arrived)
     if connection:
         found += [
@@ -106,7 +111,7 @@ def _files(repaired: Repaired, arrived: set[str]) -> Iterable[Problem]:
             f"A {uploaded} can't be copied to the archive: {file.reason}.", advice, _not_processed(uploaded, affects),
             affects)
     for file in repaired.not_indexed:
-        if file.key not in IN_PLACE:  # the user's own files have their own texts, and food files are only logged
+        if file.key not in IN_PLACE:  # the user's own files and food files have their own texts
             _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)
             yield Problem(
                 f"not_indexed:{_hash(file.key)}", "not_indexed", True,

@@ -400,15 +400,15 @@ def test_a_strength_only_export_updates_strength_and_leaves_nutrition_alone(stor
 
 @pytest.fixture
 def check(store, clock):
-    """check() runs the Ingest Check and returns the emails it sent so far.
+    """check() runs the Ingest Check and returns the emails it sent so far. With `lookups`, the switch is on.
 
     The bucket has valid supplements.yaml and reference_ranges.yaml, which arrive with the first `deliver` or check.
     """
     store_config(store)
     sns = FakeSns()
 
-    def run_check() -> list[dict]:
-        run({"command": "check"}, store, Topic(sns, "arn"), clock.now)
+    def run_check(lookups: Lookups | None = None) -> list[dict]:
+        run({"command": "check"}, store, Topic(sns, "arn"), clock.now, lookups)
         return sns.sent
 
     return run_check
@@ -516,7 +516,7 @@ def test_config_files_arrive_change_break_and_disappear(store, ask, check, clock
 
 
 @pytest.mark.parametrize("body", [b"SECRET: 1", b'"\\ud800": {foods: [A], ingredients: [{fdc_id: 1, amount: 1}]}'])
-def test_a_broken_food_file_is_no_problem_of_the_email_yet(store, clock, check, body):
+def test_with_the_switch_off_a_broken_food_file_is_no_problem_of_the_email(store, clock, check, body):
     share(store, TWO_MONTHS, FOOD_EXPORT)
     arrive(store, ("workouts/a.json", sample_run()))
     for name, content in {**FOOD, "custom_foods.yaml": body}.items():
@@ -748,6 +748,56 @@ def test_a_limit_keeps_what_worked(store, lookups, services, usda_foods):
     run(event_of(store, *store.list_keys("exports/")), store, lookups=lookups)
     assert catalog(store) == {"Test Beans": "usda", "Test Corn": "usda"}
     assert services.requests == [("search", "corn, raw"), ("search", "corn")]
+
+
+@pytest.fixture
+def morning(store, clock, check, lookups):
+    """morning() runs the next day's check with the switch on, and returns the emails it sent. Only foods can be a
+    problem."""
+    share(store, TWO_MONTHS)
+    arrive(store, ("workouts/a.json", sample_run()),
+           *((f"workouts/{day}.json", simple_document(f"ON-{day}", start=f"2026-01-{day}T07:00:00+01:00"))
+             for day in (10, 14, 18)))
+
+    seen: list[str] = []
+
+    def run_check() -> list[str]:
+        clock.now += timedelta(days=1)
+        new = [email["Message"] for email in check(lookups)][len(seen):]
+        seen.extend(new)
+        return new
+
+    return run_check
+
+
+def test_a_broken_recipe_file_is_emailed_until_it_is_corrected(store, lookups, services, usda_foods, morning,
+                                                               ask_micronutrients):
+    upload(store, "custom_foods.yaml", BROKEN_RECIPES)
+    with pytest.raises(IngestError):
+        share(store, eaten("Test Beans", "Test Salad"), lookups=lookups)
+    [email] = morning()
+    assert email.startswith("NEW\n\ncustom_foods.yaml can't be used: recipe 1 isn't valid.\n")
+    assert "`make push`" in email
+    assert morning() == []
+
+    upload(store, "custom_foods.yaml", food_files({}, {"SECRET salad": {
+        "foods": ["Test Salad"], "ingredients": {502: 1}}})["custom_foods.yaml"])
+    assert morning() == []
+    assert json.loads(store.get("index/status.json").body)["problems"] == []
+    assert shown(ask_micronutrients())[0] == "75 mg"
+
+
+def test_a_missing_id_in_a_recipe_that_was_never_logged(store, lookups, services, usda_foods, morning,
+                                                        ask_micronutrients):
+    """It is in the email, but in no answer."""
+    share(store, eaten("Test Beans"), lookups=lookups)
+    upload(store, "custom_foods.yaml", food_files({}, {"SECRET stew": {
+        "foods": ["Test Stew"], "ingredients": {7777: 1}}})["custom_foods.yaml"])
+    [email] = morning()
+    assert "Recipe 1 in custom_foods.yaml uses a USDA food that no longer exists.\n" in email
+    answer = ask_micronutrients()
+    assert shown(answer)[0] == "25 mg" and "Open problem" not in answer
+    assert "7777" not in email and "SECRET" not in email
 
 
 def test_a_changed_recipe_or_text_needs_no_export(store, lookups, services, usda_foods, ask_micronutrients):

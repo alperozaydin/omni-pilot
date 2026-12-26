@@ -1,5 +1,5 @@
 """Entry point of the Lambda function: picks the job from the event, starts the lookup step after new files that may
-bring foods, and decides if the run failed."""
+bring foods, and decides if the run failed. The Ingest Check runs a lookup step of its own."""
 from __future__ import annotations
 
 import logging
@@ -50,7 +50,7 @@ def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | N
     Without `lookups`, the switch is off and no food is looked up.
     """
     if event.get("command") == "check":
-        return _run_check(store, topic, now or datetime.now(UTC))
+        return _run_check(store, topic, now or datetime.now(UTC), lookups)
     if event.get("command") == "rebuild":
         result = run_rebuild(store)
         return {"workouts": result.workouts, "exports": result.exports, "failed": result.failed}
@@ -70,12 +70,12 @@ def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | N
     return {"processed": len(outcomes) - outcomes.count("ignored")}
 
 
-def _run_check(store: Store, topic: Topic | None, now: datetime) -> dict:
+def _run_check(store: Store, topic: Topic | None, now: datetime, lookups: Lookups | None) -> dict:
     """The "finished" line comes last, and only when all went well: an alarm goes off when it is missing."""
     started = time.monotonic()
     failure = None
     try:
-        checked = check(store, topic or _topic(), now)
+        checked = check(store, topic or _topic(), now, lookups)
     except Exception as error:  # noqa: BLE001 - its own text must not reach the log
         failure = describe(error)
     if failure:

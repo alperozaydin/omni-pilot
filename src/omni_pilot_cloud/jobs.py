@@ -1,5 +1,5 @@
 """Runs one file, a rebuild of the Health Index or the lookup step, and logs it: for an event of S3, a command and the
-Ingest Check, which starts no lookups.
+Ingest Check. The check runs the lookup step once, after its repair.
 
 Every file, rebuild and lookup step gives one JSON line. File names from the phone hold the activity and the
 distance, and error texts of libraries can hold values from a file, so neither is ever logged. Nor are

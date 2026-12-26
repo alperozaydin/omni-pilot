@@ -288,7 +288,7 @@ The reason in `food_files` starts with `<key>: `, which the text leaves out. An 
 - Both writes of the status have the counts.
 - `reading` may still give `None` when the index vanished meanwhile: then treat it like an `index_error` for the food problems.
 
-- [ ] **Step 1: Failing tests** in `test_ingest_check.py` (fixture `lookups`, a `run` that takes it):
+- [x] **Step 1: Failing tests** in `test_ingest_check.py` (fixture `lookups`, a `run` that takes it):
   - `test_the_check_looks_up_what_is_missing`, parametrized: a new food; a "not in USDA" answer with `last_updated="2020-01-01"`; a match with `match_version=1`; a `food_db.json` put directly with one match removed. After one check the catalog has `usda`, no problem, no email.
   - `test_failed_lookups_never_fail_the_check`, parametrized over `services.usda` in `"timeout", 500, 429, "wrong key"`, `services.gemini` in the same, and an SSM client that raises: `check` returns, and the status is stored.
   - `test_a_rejected_key_is_emailed_the_first_morning_and_weekly`: emails on day 0 and 7, none on days 1 to 6, for each service, and for a parameter deleted from SSM.
@@ -296,14 +296,14 @@ The reason in `food_files` starts with `<key>: `, which the text leaves out. An 
   - `test_an_outage_causes_no_second_email`: a missing ID and a rejected key, each reported on day 0, USDA down on day 1, the cause still there on day 2: one email in all.
   - `test_a_failed_email_on_the_third_morning`: `sns.error` set, `check` raises, the same day again without it: one email, the count still 3.
   - `test_the_counts_stay_when_the_index_cannot_be_built` and `test_the_switch_turned_off_drops_the_problems_and_counts`.
-- [ ] **Step 2: Failing tests** elsewhere:
+- [x] **Step 2: Failing tests** elsewhere:
   - `test_handler.py`: `test_what_starts_no_lookups` loses `CHECK`; new `test_the_check_runs_one_lookup_step`: one `lookup` line, then the check's line last with `"outcome": "finished"`, also with `services.usda = "timeout"`; `test_no_name_text_or_key_is_logged` and `test_a_check_logs_and_emails_nothing_from_a_file` get a check with `lookups`, and look at the emails and the status too.
   - `test_problems.py`: `test_the_order_and_the_kinds` with `food` → right after `config_file`; `test_a_food_file_is_no_problem_yet` becomes `test_a_food_file_is_no_problem_with_the_switch_off`.
   - `test_integration.py`: `test_a_broken_food_file_is_no_problem_of_the_email_yet` gets a name for the switch turned off. New, with the switch on: a broken recipe file is emailed the first morning, and is gone after it was corrected; a recipe with a missing ID that was never logged is in the email and in no answer.
-- [ ] **Step 3: Run** the four files, expect the new tests to FAIL.
-- [ ] **Step 4: Implement,** and add `food_problems` to the list of `ingest` in `infra/build.sh`, before `problems`.
-- [ ] **Step 5: Run** the cloud tests and `uv run --group infra pytest infra/tests`, expect PASS.
-- [ ] **Step 6: Commit** `feat: look up missing foods in the Ingest Check (BAR-192)`
+- [x] **Step 3: Run** the four files, expect the new tests to FAIL.
+- [x] **Step 4: Implement,** and add `food_problems` to the list of `ingest` in `infra/build.sh`, before `problems`.
+- [x] **Step 5: Run** the cloud tests and `uv run --group infra pytest infra/tests`, expect PASS.
+- [x] **Step 6: Commit** `feat: look up missing foods in the Ingest Check (BAR-192)`
 
 ---
 
