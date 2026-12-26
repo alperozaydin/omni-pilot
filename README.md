@@ -448,6 +448,49 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
 
 Destroying the data stack keeps the bucket and its data.
 
+### Keys for the Food Lookups
+
+The ingest function can look up new foods by itself, with a USDA key and a Gemini key that AWS stores encrypted (SSM parameters under `/omni-pilot/secrets/`). This is switched off for now (`MICRONUTRIENTS_SWITCHED_ON` in `infra/app.py`), and until it is on, the function doesn't read the keys.
+
+1. If an AI agent works in your AWS account with an IAM user of its own, here `claude`, keep the keys from it **before** you store them. In the AWS console, open IAM → Users → `claude` → Permissions → Add permissions → Create inline policy → JSON, and paste this with your account ID:
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Effect": "Deny",
+         "Action": ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory", "ssm:PutParameter",
+                    "ssm:DeleteParameter", "ssm:DeleteParameters"],
+         "Resource": ["arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/secrets",
+                      "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/secrets/*"]
+       },
+       {
+         "Effect": "Deny",
+         "Action": "ssm:GetParametersByPath",
+         "Resource": ["arn:aws:ssm:eu-central-1:<account-id>:parameter/",
+                      "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot",
+                      "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/secrets",
+                      "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/secrets/*"]
+       }
+     ]
+   }
+   ```
+   Listing is denied at every level, because AWS checks only the path that is asked for: who may list `/` or `/omni-pilot` also gets the values of everything below it, even of parameters they are denied.
+2. Store the keys, in a terminal of your own and with your own AWS login, not the one of `claude`:
+   ```bash
+   make set-api-keys
+   ```
+   It asks for the USDA key and then for the Gemini key, and shows neither. An empty answer keeps the stored key, so you can also replace only one. The Gemini key has to belong to a project with billing, or Google may use the names of your foods to train its models.
+3. Check that `claude` can't get at the keys, with the AWS CLI profile of that user (here also `claude`):
+   ```bash
+   aws ssm get-parameter --profile claude --region eu-central-1 --name /omni-pilot/secrets/usda_api_key --query Parameter.Name
+   aws ssm get-parameter --profile claude --region eu-central-1 --name /omni-pilot/secrets/gemini_api_key --query Parameter.Name
+   aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path / --query 'Parameters[].Name'
+   aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path /omni-pilot --query 'Parameters[].Name'
+   aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path /omni-pilot/secrets --query 'Parameters[].Name'
+   ```
+   Each one has to fail with `AccessDeniedException` and "with an explicit deny". If one prints names instead (never a key), the policy is not right yet.
+
 ---
 
 ## Development & Testing

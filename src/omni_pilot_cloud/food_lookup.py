@@ -56,6 +56,16 @@ class Keys(NamedTuple):
     gemini: str | None
 
 
+def usable_key(text: str) -> str | None:
+    """Return the key without white space at both ends, or None when it can't be one.
+
+    That is when it is empty, or has a space or a character that no request could send. `make set-api-keys` refuses
+    the same ones.
+    """
+    key = text.strip()
+    return key if re.fullmatch("[!-~]+", key) else None
+
+
 class Lookups:
     """What the lookup step needs from outside: the keys, and the model that translates."""
 
@@ -64,13 +74,9 @@ class Lookups:
         self.gemini_model = gemini_model
 
     def keys(self) -> Keys:
-        """Read both keys from SSM, every time, so a new one works at once.
-
-        A key is None when it is missing, empty, or has a space or a character that no request could send.
-        """
+        """Read both keys from SSM, every time, so a new one works at once. One that is missing or unusable is None."""
         found = self._ssm.get_parameters(Names=[USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER], WithDecryption=True)
-        values = {parameter["Name"]: parameter["Value"].strip() for parameter in found["Parameters"]}
-        usable = {name: key for name, key in values.items() if re.fullmatch("[!-~]+", key)}
+        usable = {parameter["Name"]: usable_key(parameter["Value"]) for parameter in found["Parameters"]}
         return Keys(usable.get(USDA_KEY_PARAMETER), usable.get(GEMINI_KEY_PARAMETER))
 
 
