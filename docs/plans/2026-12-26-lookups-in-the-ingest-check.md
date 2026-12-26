@@ -250,7 +250,7 @@ Only a problem of kind `missing_id` is kept by the second row: an invalid file t
 
 The reason in `food_files` starts with `<key>: `, which the text leaves out. An error SQLite caused has no such start and is in all three rows.
 
-- [ ] **Step 1: Failing tests** with `connect(tmp_path, export, food=food_files(…))` and made-up `LookupRun`s:
+- [x] **Step 1: Failing tests** with `connect(tmp_path, export, food=food_files(…))` and made-up `LookupRun`s:
   - One per row of the texts table: the whole `Problem`, by `==`.
   - `test_the_third_morning`: days 1 and 2 give no problem, day 3 does; the same day twice counts once; a day in between without a run neither counts nor starts again (Mon, Tue, Thu → reported on Thu).
   - `test_a_food_that_recovers_starts_again`.
@@ -264,10 +264,10 @@ The reason in `food_files` starts with `<key>: `, which the text leaves out. An 
   - `test_a_recipe_that_was_never_logged_affects_no_day`: `affects == ()`.
   - `test_foods_that_usda_does_not_have_are_no_problem`: `not_in_usda`, a weak match and `skipped`, on 3 mornings.
   - `test_nothing_names_a_food`: over all problems and `write_status(Status(…))` no made-up food name, recipe name or USDA ID.
-- [ ] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_food_problems.py`, expect FAIL.
-- [ ] **Step 3: Implement.** The module's docstring says why names never leave it, like the one of `problems.py`.
-- [ ] **Step 4: Run** again, expect PASS.
-- [ ] **Step 5: Commit** `feat: work out the problems with food lookups (BAR-192)`
+- [x] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_food_problems.py`, expect FAIL.
+- [x] **Step 3: Implement.** The module's docstring says why names never leave it, like the one of `problems.py`.
+- [x] **Step 4: Run** again, expect PASS.
+- [x] **Step 5: Commit** `feat: work out the problems with food lookups (BAR-192)`
 
 ---
 
