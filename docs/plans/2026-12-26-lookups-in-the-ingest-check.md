@@ -332,12 +332,12 @@ The reason in `food_files` starts with `<key>: `, which the text leaves out. An 
 
 **Files:** `README.md`, `CLAUDE.md`, `CONTEXT.md`, the docstrings of `jobs.py`, `handler.py`, `problems.py`, `ingest_check.py`
 
-- [ ] **Step 1: README,** "The Daily Check": with the food lookups on, the check looks up what is missing; a row in the table for each of the four problems, and what to do about it; `make ingest-check` can take several minutes. Correct the sentences that say a broken food file or a failed lookup causes no email: they now hold only for the switch turned off.
-- [ ] **Step 2: CLAUDE.md,** in its style and with the names of the tests: `food_problems.py` among the ingest modules; the changed parts of `ingest_check.py`, `problems.py`, `jobs.py`, `handler.py`, `open_problems.py`, `translator.py` and `data_age.py`; the daily data flow; the invariants (when a morning counts, what is left out and why, a problem closes only when a run shows it, an invalid file and a missing ID share one ID, the server leaves out what is solved). Correct "neither the Ingest Check nor a rebuild starts it" and "A broken food file is no problem yet".
-- [ ] **Step 3: CONTEXT.md:** the Ingest Check also looks up missing foods.
-- [ ] **Step 4: Find what is left:** `grep -rn "BAR-192\|no problem yet\|starts no lookups\|looks up nothing\|only in the log" README.md CLAUDE.md src tests_cloud` and correct what no longer holds.
-- [ ] **Step 5: Run** `make test`, `make test-cloud` and `make lint`, expect all to pass.
-- [ ] **Step 6: Commit** `docs: describe the lookups in the Ingest Check (BAR-192)`
+- [x] **Step 1: README,** "The Daily Check": with the food lookups on, the check looks up what is missing; a row in the table for each of the four problems, and what to do about it; `make ingest-check` can take several minutes. Correct the sentences that say a broken food file or a failed lookup causes no email: they now hold only for the switch turned off.
+- [x] **Step 2: CLAUDE.md,** in its style and with the names of the tests: `food_problems.py` among the ingest modules; the changed parts of `ingest_check.py`, `problems.py`, `jobs.py`, `handler.py`, `open_problems.py`, `translator.py` and `data_age.py`; the daily data flow; the invariants (when a morning counts, what is left out and why, a problem closes only when a run shows it, an invalid file and a missing ID share one ID, the server leaves out what is solved). Correct "neither the Ingest Check nor a rebuild starts it" and "A broken food file is no problem yet".
+- [x] **Step 3: CONTEXT.md:** the Ingest Check also looks up missing foods.
+- [x] **Step 4: Find what is left:** `grep -rn "BAR-192\|no problem yet\|starts no lookups\|looks up nothing\|only in the log" README.md CLAUDE.md src tests_cloud` and correct what no longer holds.
+- [x] **Step 5: Run** `make test`, `make test-cloud` and `make lint`, expect all to pass.
+- [x] **Step 6: Commit** `docs: describe the lookups in the Ingest Check (BAR-192)`
 
 ## After the plan
 

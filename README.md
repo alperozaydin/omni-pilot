@@ -225,7 +225,7 @@ The S3 bucket holds the one shared copy of `food_db.json`, `food_mappings.yaml`,
 - **When a push is refused.** The error says `changed in S3 since it was downloaded`, and nothing more is uploaded. This happens when someone else set the lookup text of a food you changed too, or approved or deferred its match (the error names these foods), and when `custom_foods.yaml` changed both here and in S3, because it is never merged. After `analyze`, run it again: it pulls the new version first. After `make push`, run `make pull` (it replaces your local changes), redo them, then push again. Only when the error says that your local changes are kept (S3 changed 4 times in a row), just run `make push` again.
 - **`analyze` saves its results.** After the reports, it uploads the analysed export (named `exports/<first date>_<last date>_<hash>.xlsx`, so the same file is stored once; the dates are those of the logged food, or of the days and workouts when the export has no food) and then the changed data files. If that fails, the reports are still written, a red `Results were not saved to S3: … Run analyze again.` line follows, and the command exits with code 1. If the pull at the start fails, nothing runs and no report is written.
 - **An export without food is kept too.** When a MacroFactor export has only strength data, `analyze` uploads it and writes no report, so `reports/latest.html` stays the last real one. Without S3, or when the file has no dates, it stops with an error (exit code 1). `push --export FILE` uploads such an export as well.
-- The bucket keeps old versions of every file for 30 days after they are replaced, so a bad push can be undone in the AWS console. To undo changed lookup texts, restore `food_db.json` first, because its texts win over those in `food_mappings.yaml`. Then download the old `food_mappings.yaml` and upload it again instead of copying it inside S3: once the [food lookups](#what-am-i-low-in-switched-off-for-now) are on, a copy can count as the function's own file, and then starts no lookups.
+- The bucket keeps old versions of every file for 30 days after they are replaced, so a bad push can be undone in the AWS console. To undo changed lookup texts, restore `food_db.json` first, because its texts win over those in `food_mappings.yaml`. Then download the old `food_mappings.yaml` and upload it again instead of copying it inside S3: once the [food lookups](#what-am-i-low-in-switched-off-for-now) are on, a copy can count as the function's own file, and then starts no lookups before the next daily check.
 
 ---
 
@@ -279,7 +279,7 @@ In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-of
 
 - A new recipe or a changed lookup text reaches the index within seconds after it is in the bucket (`make push`, `make update-mapping` or `analyze`), without a new export. A food with a new lookup text counts again once it has been looked up, and a recipe counts once all of its ingredients have been fetched.
 - When only `food_db.json` changes, the daily check picks it up, unless a new export or a change to one of the other two files comes first.
-- When one of the three files is broken, the nutrients of the last valid files stay in use, and workouts and exports arrive as before. The function's log names the file, and the recipe by its number. The daily check sends no email about a food file yet. After a rebuild of the index there are no nutrients until the file is fixed.
+- When one of the three files is broken, the nutrients of the last valid files stay in use, and workouts and exports arrive as before. The function's log names the file, and the recipe by its number. Once the food lookups are on, the [daily check](#the-daily-check) sends an email about it. While they are off, it doesn't. After a rebuild of the index there are no nutrients until the file is fixed.
 
 The index can always be built again from the archive, your own files (`exercise_aliases.yaml` and the two config files above) and the three food files, with your AWS login:
 
@@ -293,12 +293,18 @@ The ingest function's log (`/aws/lambda/omni-pilot-ingest`, kept 30 days) has on
 
 ### The Daily Check
 
-A file can get lost on the way: S3's event never arrives, a run fails, the phone stops uploading, or nobody shares an export before MacroFactor can't export those days any more (it goes back about 60 days). So every morning at 8:00 Berlin time, the ingest function compares the uploads of the last 60 days, the archive and the index, and processes what is missing. If something is still wrong afterwards, you get one email that says what happened and what to do. No email means that all is well, except for a broken food file (see "Your foods" above), which is only in the log for now. Once the [food lookups](#what-am-i-low-in-switched-off-for-now) are on, foods that couldn't be looked up cause no email either. The check itself looks up nothing: the new foods of a file that it picked up wait for the next export, recipe or lookup text.
+A file can get lost on the way: S3's event never arrives, a run fails, the phone stops uploading, or nobody shares an export before MacroFactor can't export those days any more (it goes back about 60 days). So every morning at 8:00 Berlin time, the ingest function compares the uploads of the last 60 days, the archive and the index, and processes what is missing. If something is still wrong afterwards, you get one email that says what happened and what to do. No email means that all is well.
+
+Once the [food lookups](#what-am-i-low-in-switched-off-for-now) are on, the check also looks up every food that has no nutrients yet, so most failed lookups are made up for by the next morning. You only hear about what you have to fix and what still fails after 3 mornings. While the lookups are off, it looks up nothing, and a broken food file (see "Your foods" above) is only in the function's log.
 
 | The email says | It comes |
 | :--- | :--- |
 | A file can't be copied to the archive or added to the index, `exercise_aliases.yaml` is broken, or the index can't be built | every 7 days until it is solved |
 | `supplements.yaml` or `reference_ranges.yaml` is missing or can't be used | every 7 days until it is solved |
+| With the food lookups on: USDA or Gemini rejects its API key, or the key is missing. Run `make set-api-keys`. It is noticed when a food needs the service | the first morning, then every 7 days until a key works or no food needs it |
+| With the food lookups on: `custom_foods.yaml`, `food_mappings.yaml` or `food_db.json` can't be used, or a recipe uses a USDA food that no longer exists. The email names the recipe by its number in the file. Correct a broken `custom_foods.yaml` between `make pull` and `make push`, and ask Claude Code about the rest | the first morning, then every 7 days until it is solved |
+| With the food lookups on: foods still can't be looked up or translated after 3 mornings in a row. When USDA or Gemini has an outage, there is nothing to do. Otherwise ask Claude Code to give them a lookup text or a recipe. `get_micronutrients` names them | the third morning, then every 7 days until it works |
+| With the food lookups on: the lookups themselves failed on 3 mornings in a row, with the reason. Ask Claude Code to look at it | the third morning, then every 7 days until they work |
 | MacroFactor's export lacks a column that the backend needs | every 7 days until it is solved |
 | No workout has arrived for 5 days or more. After a rest week, there is nothing to do | every 7 days until one arrives |
 | Nutrition is missing for days that are 30 to 60 days old, or the sets of a strength workout on such a day. It names the day your next export has to start from | every 7 days until an export brings them, or the days are too old to export |
@@ -314,7 +320,7 @@ To run the check now, with your AWS login:
 make ingest-check
 ```
 
-It waits for the result and prints how many files it processed, if it sent an email, and every open problem. The exit code is 1 only when the check itself failed.
+It waits for the result and prints how many files it processed, if it sent an email, and every open problem. With the food lookups on, it can take several minutes. The exit code is 1 only when the check itself failed.
 
 If no check has finished for 26 hours, a CloudWatch alarm sends an email that doesn't depend on our code. It arrives up to 3 hours later than that.
 
@@ -370,8 +376,8 @@ A tenth tool, **`get_micronutrients`**, is part of the server but switched off: 
 **New foods are looked up by themselves** once the switch is on. After a new export, a changed recipe or a changed lookup text, `omni-pilot-ingest` translates new foods with Gemini, looks them up at USDA by the rules of `make analyze`, and saves the results to `food_db.json` and `food_mappings.yaml`. So sharing an export from the phone is enough.
 
 - **Your decisions stay:** a match that you or the daily review approved is never picked again, unless you change the lookup text or the entry is damaged. If the lookup text gets lost, the match gives it back. When you change a food while the function is looking it up, your version wins. The function never writes `custom_foods.yaml`.
-- **When USDA or Gemini fails:** calories and workouts are in the index before the lookups start, and what worked is saved. The lookups of one run end after 5 minutes, also when USDA is only slow, and translating ends after 2 of them, so that USDA still has its turn. A food name that Gemini gives no usable answer for stays untranslated and holds up no other food. AWS starts the function up to twice more for the rest. What still fails after that waits for the next export, recipe or lookup text, and the answer names these foods as not counted. The [daily check](#the-daily-check) neither looks up foods nor sends an email about them.
-- **Without a Gemini key** in AWS, new foods aren't translated, so each needs `make update-mapping`. As long as a food has no lookup text, every run that looks up foods counts as failed and is tried twice more.
+- **When USDA or Gemini fails:** calories and workouts are in the index before the lookups start, and what worked is saved. The lookups of one run end after 5 minutes, also when USDA is only slow, and translating ends after 2 of them, so that USDA still has its turn. A food name that Gemini gives no usable answer for stays untranslated and holds up no other food. AWS starts the function up to twice more for the rest. What still fails after that is tried again by the [daily check](#the-daily-check) every morning, and with the next export, recipe or lookup text. Until then the answer names these foods as not counted. The check sends an email when a key doesn't work, or when a food still fails after 3 mornings.
+- **Without a Gemini key** in AWS, new foods aren't translated, so each needs `make update-mapping`. As long as a food has no lookup text, every run that looks up foods counts as failed and is tried twice more, and the daily check reminds you of the missing key every week.
 
 The version that brings this tool has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
 
