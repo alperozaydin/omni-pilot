@@ -1,10 +1,10 @@
 # Removing the old `analyze`, the HTML report and a-Shell
 
-BAR-194, part of BAR-185 ("What is removed and what stays", "Launch order"). Written on 26 Dec 2026. The approach was chosen by the user, the design isn't approved yet.
+BAR-194, part of BAR-185 ("What is removed and what stays", "Launch order"). Approach and design approved on 26 Dec 2026.
 
 It builds on `2026-12-26-analyze-in-the-cloud-design.md` (BAR-193) and prepares the switch day (BAR-195). Terms are the ones in `CONTEXT.md`.
 
-**Build it after BAR-193 is merged.** This design was written when BAR-193 had a design and a plan, but no code. Its module names come from that plan. Before the build, check the lists below against `main`.
+The lists below were checked again after BAR-193 was merged (`a542124`).
 
 ## Why
 
@@ -147,7 +147,7 @@ A food in a recipe keeps today's note that the lookup text has no effect, withou
 - The texts of `update-mapping` for the three cases, and for a food in a recipe.
 - The messages of `recipe_tool.py`.
 
-**All of these pass on the branch:** `make test`, `make test-cloud`, `make lint`. A search for `a-Shell`, `sync-iphone`, `requirements.txt`, `jinja`, `latest.html`, `analyze-cloud`, `prefer_ipv4` and `next analyze` finds nothing outside `docs/`.
+**All of these pass on the branch:** `make test`, `make test-cloud`, `make lint`. A search for `a-Shell`, `sync-iphone`, `requirements.txt`, `jinja`, `latest.html`, `analyze-cloud`, `prefer_ipv4` and `next analyze` finds nothing outside `docs/` and `uv.lock`, where `moto` still brings `jinja2` for the tests.
 
 **Tried by hand before the ticket is done:**
 
@@ -157,7 +157,7 @@ A food in a recipe keeps today's note that the lookup text has no effect, withou
 
 ## What the switch day gets from this
 
-BAR-195 stays as it is up to the comparison. "If every difference is explained" then has this order:
+BAR-195 stays as it was up to the comparison. "If every difference is explained" has this order, which is in the ticket too:
 
 1. **Record the figures** with the new command, before anything is merged: once with `END=` yesterday, which covers both period lengths, and once for the days of a compared export. If a run looked up foods, repeat it first. The output goes to a temporary folder.
 2. **Merge the switch,** then the pull request in `my-skills`.
