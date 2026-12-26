@@ -36,7 +36,7 @@ The old version (`bdab75d`) ran offline over copies of all 55 exports, against a
 
 **Corrected later the same evening:** the old `analyze` ran for the newest export, as planned under "Before the day". All 5 foods have a lookup text and a match since then, and no older match changed. But the run also fetched all 42 missing ingredients, because `analyze` looks at every recipe, not only at those of its export. So the cloud's first lookup would find nothing to do. This is how the lookups are still tested:
 
-- **Run A starts from a copy of the database without these ingredients.** The old code then asks USDA for each ID alone. The files in S3 have what the current code fetched in groups, and the function uses the same code. Both have to be the same.
+- **Run A starts from a copy of the database without these ingredients.** The old code then asks USDA for each ID alone. The files in S3 have what the current code fetched in groups, and the function uses the same code. Both have to be the same. The report compares with the complete saved files, or with run A's copy if the ingredients are taken out of S3 (next point).
 - **What this leaves open** is the function itself: its request to USDA from AWS, with its own key, and the saving. For that, the ingredients would have to be taken out of the database in S3 before the switch, so that the first `make ingest-check` fetches them again. **The user decides this on the switch day.** Without it, the first new food after the switch tests it.
 
 ## Approaches
@@ -111,11 +111,11 @@ As of 26 Dec 2026:
 | Both functions are deployed with the switch off, the index is current | Done |
 | Both API keys are stored, the `Deny` is tested | Done (BAR-191) |
 | Supplements and targets are the same locally and in S3 | Done, checked again on the day |
-| The daily food review has worked since the go-live | To confirm |
+| The daily food review has worked since the go-live | Done, 26 Dec at 9:03, nothing new to review |
 | The old `analyze` has worked since the go-live | Done, 26 Dec at 23:31 |
 | Both pull requests of BAR-194 are ready | Done. Both merge cleanly with their `main` as of today |
-| The switch's own pull request is ready | Open |
-| The script is rehearsed | Open |
+| The switch's own pull request is ready | Done |
+| The script is rehearsed | Done, everything is explained, and all four planted mistakes were found. All 42 ingredients, asked for one by one with the old code, are the same as in S3 |
 
 - **Recently logged food is no condition** (decided with the user). The comparison uses past days. But 29 of the 35 nutrients look back at most 14 days, so without recent food an overview up to today shows them with few days or as "no data", which is right. Questions and commands that need full figures therefore end on the last fully logged day.
 - **The switch's pull request** changes `MICRONUTRIENTS_SWITCHED_ON` to `True` and the two tests that expect `False`, which are then called `test_the_switch_is_on`. It changes no text, also not in `CLAUDE.md`: #56 already describes the switch as on and no longer names these tests. It is a draft and says that it isn't merged before the switch day.
