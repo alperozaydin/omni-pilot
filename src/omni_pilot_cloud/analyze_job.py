@@ -1,4 +1,4 @@
-"""The command `analyze`, for `make analyze-cloud`: look up new foods, then analyze the archived history.
+"""The command `analyze`, for `make analyze`: look up new foods, then analyze the archived history.
 
 Whatever fails in the lookups is part of the answer and doesn't stop the figures. A refusal is an answer too, because
 its text can name dates, and Lambda logs the text of an error.

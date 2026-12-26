@@ -2,8 +2,7 @@
 
 Standard library and matcher.py only: the MCP server runs the analysis too, and
 its package has none of the app's dependencies. The modules these names came
-from (enricher.py, parser.py, config.py, custom_foods.py, reporter.py) still
-offer them.
+from (enricher.py, custom_foods.py) still offer them.
 """
 from __future__ import annotations
 
@@ -54,7 +53,6 @@ class UsdaFood(TypedDict):
 
 class RecipePart(TypedDict):
     share: float
-    fdc_id: int
     usda_name: str
     per_100g: dict[str, float | None]
 
@@ -87,7 +85,7 @@ class EnrichmentResult(TypedDict):
     # (that finds nothing, or a wrong food), retried next run.
     untranslated: set[str]
     # Resolved foods whose USDA match fits the logged macros poorly. They stay
-    # in profiles and are counted; the report names them.
+    # in profiles and are counted; the answers name them.
     low_confidence: dict[str, LowConfidenceMatch]
     # Foods covered by a custom recipe, built from its ingredients. They are
     # never in profiles: the analyzer counts them ingredient by ingredient, so
@@ -97,15 +95,6 @@ class EnrichmentResult(TypedDict):
     # recipe's combined ones. Placeholder weights are fitted against them
     # (matcher.estimate_weights). A USDA food without stored macros is absent.
     matched_macros: dict[str, UsdaMacros]
-
-
-class LastDayCheck(TypedDict):
-    date: str
-    logged_kcal: float
-    # The day's MacroFactor expenditure (TDEE); None when the export has none for it.
-    expenditure_kcal: float | None
-    # Logged under PARTIAL_DAY_SHARE of the expenditure: the day was still being logged.
-    partial: bool
 
 
 def get_nutrient_target(
@@ -176,7 +165,7 @@ def custom_food_match(
     return CustomFoodMatch(
         recipe=recipe_name,
         parts=[
-            RecipePart(share=share, fdc_id=food["fdc_id"], usda_name=food["usda_name"], per_100g=food["per_100g"])
+            RecipePart(share=share, usda_name=food["usda_name"], per_100g=food["per_100g"])
             for share, food in ingredients
         ],
         macro_distance=distance,

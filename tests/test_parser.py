@@ -1,28 +1,18 @@
 from __future__ import annotations
 
-import logging
-from datetime import datetime
-
-import openpyxl
 import pytest
 import yaml
 
-from omni_pilot.macrofactor import MacroFactorError
+from omni_pilot.macrofactor import MacroFactorError, is_placeholder_weight
 from omni_pilot.parser import (
-    check_last_day,
-    extract_unique_foods,
     food_names_in_exports,
     generate_food_mappings,
-    is_placeholder_weight,
-    parse_daily_expenditure,
     parse_food_log,
     parse_food_logs,
 )
 from tests.helpers import (
     FOOD_LOG_HEADERS,
-    QUICK_EXPORT_HEADERS,
     WORKOUT_LOG_HEADERS,
-    food_entry,
     food_row,
     sheet,
     write_food_log,
@@ -77,20 +67,6 @@ class TestParseLoggedFiber:
         assert parse_food_log(path)[0]["fiber_g"] is None
 
 
-class TestExtractUniqueFoods:
-    def test_returns_sorted_unique_names(self):
-        entries = [
-            {"food_name": "Banana", "date": "2026-01-01"},
-            {"food_name": "Apple", "date": "2026-01-01"},
-            {"food_name": "Banana", "date": "2026-01-02"},
-        ]
-        result = extract_unique_foods(entries)
-        assert result == ["Apple", "Banana"]
-
-    def test_empty_entries(self):
-        assert extract_unique_foods([]) == []
-
-
 class TestGenerateFoodMappings:
     def test_creates_empty_mappings_when_no_valid_mappings(self, tmp_path):
         output_path = str(tmp_path / "food_mappings.yaml")
@@ -137,40 +113,6 @@ class TestGenerateFoodMappings:
         assert mtime_after == mtime_before
 
 
-def _write_export(path, quick_export: list[list] | None) -> str:
-    """Write a Food Log sheet and, unless None, a "Quick Export" sheet with the given rows."""
-    wb = openpyxl.Workbook()
-    wb.active.title = "Food Log"
-    if quick_export is not None:
-        ws = wb.create_sheet("Quick Export")
-        ws.append(["Date", "Expenditure", "Trend Weight (kg)", "Calories (kcal)", "Target Calories (kcal)"])
-        for row in quick_export:
-            ws.append(row)
-    wb.save(path)
-    return str(path)
-
-
-class TestParseDailyExpenditure:
-    def test_reads_expenditure_by_date(self, tmp_path):
-        path = _write_export(tmp_path / "export.xlsx", [
-            [datetime(2026, 8, 8), 2570.0, 74.9, 2400.0, 2600.0],
-            [datetime(2026, 8, 9), 2565.0, 74.9, None, 2600.0],
-        ])
-        assert parse_daily_expenditure(path) == {"2026-08-08": 2570.0, "2026-08-09": 2565.0}
-
-    def test_falls_back_to_target_calories(self, tmp_path):
-        path = _write_export(tmp_path / "export.xlsx", [[datetime(2026, 8, 9), None, 74.9, None, 2600.0]])
-        assert parse_daily_expenditure(path) == {"2026-08-09": 2600.0}
-
-    def test_leaves_out_days_with_neither_figure(self, tmp_path):
-        path = _write_export(tmp_path / "export.xlsx", [[datetime(2026, 8, 9), None, 74.9, None, None]])
-        assert parse_daily_expenditure(path) == {}
-
-    def test_export_without_quick_export_sheet_has_no_expenditure(self, tmp_path):
-        path = _write_export(tmp_path / "export.xlsx", None)
-        assert parse_daily_expenditure(path) == {}
-
-
 class TestPlaceholderWeight:
     @pytest.mark.parametrize("serving_g, total_g, p, f, c, expected", [
         (100.0, 100.0, 53, 56, 54, True),     # King's Steakhouse: 163 g of macros in 100 g
@@ -191,70 +133,11 @@ class TestPlaceholderWeight:
         assert [e["weight_is_placeholder"] for e in entries] == [True, False]
 
 
-class TestCheckLastDay:
-    def _entries(self, kcal_by_date: dict[str, float]) -> list:
-        return [food_entry("Reis", date=d, calories_kcal=kcal) for d, kcal in kcal_by_date.items()]
-
-    def test_last_day_under_70_percent_of_expenditure_is_partial(self):
-        entries = self._entries({"2026-08-08": 2500.0, "2026-08-09": 1196.0})
-        check = check_last_day(entries, {"2026-08-08": 2570.0, "2026-08-09": 2570.0})
-        assert check == {"date": "2026-08-09", "logged_kcal": 1196.0, "expenditure_kcal": 2570.0, "partial": True}
-
-    def test_lunch_only_export_just_over_half_is_partial(self):
-        """The 2026-10-21 export: breakfast and lunch logged, 52% of the expenditure."""
-        entries = self._entries({"2026-10-20": 2922.0, "2026-10-21": 1410.0})
-        check = check_last_day(entries, {"2026-10-21": 2712.0})
-        assert check is not None and check["partial"] is True
-
-    def test_last_day_at_or_over_70_percent_of_expenditure_counts(self):
-        entries = self._entries({"2026-08-08": 2500.0, "2026-08-09": 1800.0})
-        check = check_last_day(entries, {"2026-08-09": 2570.0})
-        assert check is not None and check["partial"] is False
-
-    def test_lowest_full_day_seen_counts(self):
-        """The lowest full day in the exports so far reached 79% of its expenditure."""
-        entries = self._entries({"2026-08-08": 2500.0, "2026-08-09": 2030.0})
-        check = check_last_day(entries, {"2026-08-09": 2570.0})
-        assert check is not None and check["partial"] is False
-
-    def test_sums_every_entry_of_the_last_day(self):
-        entries = self._entries({"2026-08-08": 2500.0}) + [
-            food_entry("Reis", date="2026-08-09", calories_kcal=1000.0),
-            food_entry("Quick Add", date="2026-08-09", calories_kcal=900.0),
-        ]
-        check = check_last_day(entries, {"2026-08-09": 2570.0})
-        assert check is not None
-        assert check["logged_kcal"] == 1900.0
-        assert check["partial"] is False
-
-    def test_last_day_without_expenditure_counts(self):
-        entries = self._entries({"2026-08-08": 2500.0, "2026-08-09": 300.0})
-        check = check_last_day(entries, {"2026-08-08": 2570.0})
-        assert check == {"date": "2026-08-09", "logged_kcal": 300.0, "expenditure_kcal": None, "partial": False}
-
-    def test_only_day_is_never_partial(self):
-        """Leaving out the only day would leave nothing to analyse."""
-        assert check_last_day(self._entries({"2026-08-09": 300.0}), {"2026-08-09": 2570.0}) is None
-
-    def test_no_entries(self):
-        assert check_last_day([], {}) is None
-
-
 def test_food_names_in_exports_unions_every_file(tmp_path):
     a = write_food_log(tmp_path / "a.xlsx", [food_row("Apfel"), food_row("Haferflocken")])
     b = write_food_log(tmp_path / "b.xlsx", [food_row("Haferflocken"), food_row("Milch")])
 
     assert food_names_in_exports([a, b]) == {"Apfel", "Haferflocken", "Milch"}
-
-
-def test_food_names_in_exports_does_not_warn_about_quick_add(tmp_path, caplog):
-    path = write_food_log(tmp_path / "a.xlsx", [food_row("Quick Add"), food_row("Apfel")])
-
-    with caplog.at_level(logging.WARNING):
-        names = food_names_in_exports([path])
-
-    assert names == {"Apfel", "Quick Add"}
-    assert caplog.records == []
 
 
 NEEDED = [
@@ -303,38 +186,18 @@ def test_several_missing_needed_columns_are_all_named(tmp_path):
     )
 
 
-@pytest.mark.parametrize("sheet_name, headers, row, column, parse", [
-    ("Food Log", FOOD_LOG_HEADERS, {"Food Name": "Test Porridge", "Serving Qty": "many"}, "Serving Qty",
-     parse_food_log),
-    ("Quick Export", QUICK_EXPORT_HEADERS, {"Date": "2026-01-05", "Expenditure": "many"}, "Expenditure",
-     parse_daily_expenditure),
-])
-def test_an_unusable_cell_is_named_with_the_file(tmp_path, sheet_name, headers, row, column, parse):
-    path = write_workbook(tmp_path / "e.xlsx", {sheet_name: sheet(headers, row)})
+def test_an_unusable_cell_is_named_with_the_file(tmp_path):
+    row = {"Food Name": "Test Porridge", "Serving Qty": "many"}
+    path = write_workbook(tmp_path / "e.xlsx", {"Food Log": sheet(FOOD_LOG_HEADERS, row)})
     with pytest.raises(MacroFactorError) as exc:
-        parse(path)
-    assert str(exc.value) == f'{path}: {sheet_name}, row 2: "{column}" is not a number'
+        parse_food_log(path)
+    assert str(exc.value) == f'{path}: Food Log, row 2: "Serving Qty" is not a number'
 
 
 def test_rows_without_a_food_never_stop_reading_food(tmp_path):
     rows = sheet(FOOD_LOG_HEADERS, {"Date": "Total", "Calories (kcal)": "-"})
     path = write_workbook(tmp_path / "e.xlsx", {"Food Log": [*rows, food_row("Test Porridge")]})
     assert [e["food_name"] for e in parse_food_log(path)] == ["Test Porridge"]
-
-
-def test_only_date_expenditure_and_target_matter_in_quick_export(tmp_path):
-    path = write_workbook(tmp_path / "e.xlsx", {"Quick Export": sheet(
-        QUICK_EXPORT_HEADERS,
-        {"Date": "2026-01-05", "Expenditure": 2500, "Steps": "n/a"},
-        {"Date": "Average", "Expenditure": 2400},
-    )})
-    assert parse_daily_expenditure(path) == {"2026-01-05": 2500.0}
-
-
-def test_quick_add_warning_names_the_row_in_the_sheet(tmp_path, caplog):
-    rows = [food_row("Test Porridge"), [None], food_row(None), food_row("Quick Add")]
-    parse_food_log(write_food_log(tmp_path / "e.xlsx", rows))
-    assert [r.getMessage()[:7] for r in caplog.records] == ["Row 5: "]
 
 
 def test_a_food_log_with_an_empty_header_row_stops_the_run(tmp_path):

@@ -1,4 +1,4 @@
-"""Find USDA ingredients and check omni-pilot custom food recipes before an analyze run.
+"""Find USDA ingredients and check omni-pilot custom food recipes before they are pushed.
 
 Run from the omni-pilot repo root, where config/settings.yaml lives:
 
@@ -21,7 +21,7 @@ Commands:
 Every command is read-only except `approve` and `defer`, which write only their
 mark (`reviewed_fdc_id`; `deferred_fdc_id` / `deferred_query` / `deferred_reason`)
 and write nothing when any name is refused. Ingredients
-fetched here are not cached, so the app still fetches and caches them itself.
+fetched here are not cached, so the cloud still fetches and caches them itself.
 """
 from __future__ import annotations
 
@@ -67,6 +67,8 @@ REVIEWED = "reviewed_fdc_id"  # the USDA ID a reviewer judged to be the logged f
 DEFERRED_FDC = "deferred_fdc_id"  # the match the daily review left for the user
 DEFERRED_QUERY = "deferred_query"  # the lookup text of a not-found record it left for the user
 DEFERRED_REASON = "deferred_reason"  # "impossible" or "no_macros": why it was left, when that can go away
+NO_USDA_ID = ("has no USDA ID yet; the cloud looks it up with the next export or in the check at 8:00, "
+              "then run `make pull`")
 
 
 def _is_approved(entry: dict) -> bool:
@@ -328,7 +330,8 @@ def cmd_review(args: argparse.Namespace) -> None:
     for name in groups["custom"]:
         print(f"{header(name)}  → {custom['by_food'][name]}")
     if groups["not looked up"]:
-        print(f"\n== Not looked up yet ({len(groups['not looked up'])}): the next analyze run will")
+        print(f"\n== Not looked up yet ({len(groups['not looked up'])}): "
+              "the cloud does it with the next export or in the check at 8:00, then run `make pull`")
         for name in groups["not looked up"]:
             print(header(name))
 
@@ -509,7 +512,7 @@ def _approval_problem(name: str, entry: dict | None, custom: dict, mappings: dic
         off = "?" if distance is None else f"{distance:.0%}"
         return f"is a weak match (macros off {off}); give it a recipe or leave it for the user"
     if entry.get("usda_fdc_id") is None:
-        return "has no USDA ID yet; run analyze first"
+        return NO_USDA_ID
     return None
 
 
@@ -558,7 +561,7 @@ def _defer_problem(name: str, entry: dict | None, custom: dict, mappings: dict[s
     if _is_approved(entry):
         return "is approved; nothing to leave"
     if entry.get("usda_fdc_id") is None:
-        return "has no USDA ID yet; run analyze first"
+        return NO_USDA_ID
     return None
 
 

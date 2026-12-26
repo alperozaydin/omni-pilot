@@ -38,7 +38,7 @@ PYTHONPATH=src uv run python $T <command>
 ## Never
 
 - Ask the user a question, or wait for an answer.
-- Run `analyze` or `update-mapping`, or edit `config/food_mappings.yaml`.
+- Run `make analyze` or `update-mapping`, or edit `config/food_mappings.yaml`.
 - Commit, push or open anything in git. Everything this run changes lives in S3.
 - Change an existing recipe in `config/custom_foods.yaml`: no edit, re-tune,
   rename or removal, and no name added to an existing `foods:` list. This
@@ -142,14 +142,14 @@ pushed.
 make push
 ```
 
-If S3 refuses the upload ("changed in S3 since it was downloaded"), the user's
-`analyze` or a manual skill run wrote S3 during this run. Try once more:
+If S3 refuses the upload ("changed in S3 since it was downloaded"), someone
+changed the recipes, or edited the same food, during this run. Try once more:
 
 1. Copy the recipes this run appended into the scratch file (they are lost on
    pull).
 2. `make pull`.
 3. Run `pending` again, without `--limit`. Repeat each decision only for foods
-   it still lists with the same match. Drop the rest: the user or the app
+   it still lists with the same match. Drop the rest: the user or the cloud
    settled or changed them meanwhile. Drop a recipe whose food is now in
    another recipe.
 4. Append the kept recipes again, `check`, `make push`.

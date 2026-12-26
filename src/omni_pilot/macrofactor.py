@@ -253,33 +253,14 @@ def read_export(file_bytes: bytes) -> MacroFactorExport:
     return export
 
 
-def read_food_log(file: str | BinaryIO) -> tuple[dict[int, FoodRow], list[str]]:
-    """Read only the logged food, by row number in the "Food Log" sheet, and the known columns the sheet lacks.
+def read_food_log(file: str | BinaryIO) -> tuple[list[FoodRow], list[str]]:
+    """Read only the logged food of the "Food Log" sheet, and the known columns the sheet lacks.
 
     For the app: a row without a food name is left out unread, so an odd cell in it can't stop a run.
     """
     with _open(file) as wb:
         table = _read_table(wb, FOOD_LOG_SHEET)
-    return {row.row_number: _food(row) for row in table.rows if row.name("Food Name")}, table.missing
-
-
-def read_daily_expenditure(file: str | BinaryIO) -> dict[str, float]:
-    """Read only each day's expenditure from "Quick Export", or its target calories when it has none.
-
-    For the app: no other column is looked at, so an odd cell there can't stop a run.
-    """
-    with _open(file) as wb:
-        table = _read_table(wb, QUICK_EXPORT_SHEET)
-    expenditure: dict[str, float] = {}
-    for row in table.rows:
-        try:
-            day = row.date("Date")
-        except MacroFactorError:
-            continue  # not a day, such as a row with averages
-        kcal = row.number("Expenditure") or row.number("Target Calories (kcal)")
-        if day and kcal:
-            expenditure[day] = kcal
-    return expenditure
+    return [_food(row) for row in table.rows if row.name("Food Name")], table.missing
 
 
 def export_key(file_bytes: bytes, export: MacroFactorExport) -> str | None:

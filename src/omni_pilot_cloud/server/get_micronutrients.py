@@ -1,7 +1,7 @@
 """The tool get_micronutrients: nutrients against the user's targets and limits, and what the figures lack.
 
 The figures and the statuses are the analysis's own (`micronutrients.py`). Here they only become text.
-`make analyze-cloud` says the same in the same words: the texts it shares take plain values (`analysis_table.py`).
+`make analyze` says the same in the same words: the texts it shares take plain values (`analysis_table.py`).
 """
 from __future__ import annotations
 

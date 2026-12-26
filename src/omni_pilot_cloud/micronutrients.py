@@ -343,7 +343,7 @@ def _doubts(entries: list[dict], enrichment: EnrichmentResult) -> Doubts:
 
 
 def _fits_poorly(match: CustomFoodMatch) -> bool:
-    """By the app's own thresholds, as its report marks a recipe."""
+    """By the app's own thresholds."""
     distance = match["macro_distance"]  # None when there is nothing to compare the recipe with
     return distance is not None and distance > (GOOD_FIT_DISTANCE if match["weight_unknown"] else GOOD_DISTANCE)
 

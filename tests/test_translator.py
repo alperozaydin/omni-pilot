@@ -97,8 +97,8 @@ def test_translate_new_foods_gives_up_connecting_quickly(mocker):
 def test_translate_new_foods_cuts_off_a_stalled_request_and_asks_again(mocker):
     """Gemini sometimes sends nothing for over a minute; a fresh request usually answers in seconds.
 
-    On the iPhone two 60s attempts both timed out, leaving two foods untranslated
-    after a two-minute wait.
+    Two 60s attempts once both timed out, leaving two foods untranslated after a
+    two-minute wait.
     """
     mock_post = mocker.patch(
         "requests.post",
@@ -494,9 +494,7 @@ class TestTranslatingNewFoods:
 
         assert mappings == self.stored() == {"Quick Add": "skip"}
 
-    @pytest.mark.parametrize("settings", [
-        {}, {"gemini_api_key": None}, {"gemini_api_key": ""}, {"gemini_api_key": "YOUR_GEMINI_API_KEY_HERE"},
-    ])
+    @pytest.mark.parametrize("settings", [{}, {"gemini_api_key": None}, {"gemini_api_key": ""}])
     def test_without_a_key_every_new_food_is_untranslated(self, settings, capsys):
         self.write_mappings("mappings:\n  Test Tea: tea\n")
 

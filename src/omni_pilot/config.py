@@ -7,9 +7,6 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from omni_pilot.analysis_inputs import UL_APPLIES_TO as UL_APPLIES_TO
-from omni_pilot.analysis_inputs import get_nutrient_target as get_nutrient_target
-
 
 def load_settings(path: str) -> dict:
     """Load settings.yaml and return as dict.
@@ -20,33 +17,6 @@ def load_settings(path: str) -> dict:
         raise FileNotFoundError(f"Settings file not found: {path}")
     with open(path) as f:
         return yaml.safe_load(f)
-
-
-class ReferenceRangesError(Exception):
-    """reference_ranges.yaml is invalid."""
-
-
-def load_reference_ranges(path: str) -> dict:
-    """Load reference_ranges.yaml and return as dict.
-
-    Raises FileNotFoundError if file does not exist, ReferenceRangesError if a
-    nutrient is not a mapping or its ul_applies_to is not one of UL_APPLIES_TO.
-    """
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"Reference ranges file not found: {path}")
-    with open(path) as f:
-        data = yaml.safe_load(f)
-    for key, nutrient in ((data or {}).get("nutrients") or {}).items():
-        if not isinstance(nutrient, dict):
-            raise ReferenceRangesError(f"{key}: entry must be a mapping, not {nutrient!r}")
-        applies_to = nutrient.get("ul_applies_to")
-        if applies_to is not None and not isinstance(applies_to, str):
-            raise ReferenceRangesError(f"{key}: ul_applies_to must be a string (supplements or retinol)")
-        if applies_to is not None and applies_to not in UL_APPLIES_TO:
-            raise ReferenceRangesError(
-                f"{key}: unknown ul_applies_to '{applies_to}' (use supplements or retinol)"
-            )
-    return data
 
 
 def load_food_mappings(path: str) -> dict[str, str]:
@@ -63,18 +33,6 @@ def load_food_mappings(path: str) -> dict[str, str]:
     if data is None or "mappings" not in data or data["mappings"] is None:
         return {}
     return {food: text for food, text in data["mappings"].items() if isinstance(food, str)}
-
-
-def load_supplements(path: str) -> dict:
-    """Load supplements.yaml and return the mapping dict.
-
-    Returns empty dict if file does not exist.
-    """
-    if not os.path.exists(path):
-        return {}
-    with open(path) as f:
-        data = yaml.safe_load(f)
-    return data if data is not None else {}
 
 
 def resolve_path(
