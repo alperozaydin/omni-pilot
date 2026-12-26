@@ -186,6 +186,15 @@ def test_no_index(store, lookups, monkeypatch):
         "lookups": {**FINE, "error": NO_INDEX}}
 
 
+def test_a_broken_file_is_named_when_the_index_cannot_be_updated(store, lookups, monkeypatch):
+    """The index still calls the file valid, but the lookups couldn't use it."""
+    share(store, BREAD)
+    store.put(RECIPES_KEY, b"salad: 5")
+    refuse_puts(store, monkeypatch, INDEX_KEY)
+    assert analyze(store, lookups, None, TODAY).answer["lookups"] == {
+        **FINE, "broken": ["custom_foods.yaml: recipe 1 isn't valid"], "error": "ClientError SlowDown"}
+
+
 def test_switched_off(store, ssm, services, monkeypatch):
     share(store, BREAD, BEANS)
     before = versions_of_all(store)

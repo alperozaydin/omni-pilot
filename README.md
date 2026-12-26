@@ -273,7 +273,7 @@ It opens the file in your editor (`$VISUAL`, else `$EDITOR`, else `nano`), check
 
 A change reaches the index within seconds. When a file is missing or invalid (you can still upload one some other way), nothing of it is used, everything else keeps working, and the daily check tells you. The messages name the line and the field, never a value.
 
-In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-off-for-now) uses the two files, and it is switched off for now. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
+In the cloud, only the tool [`get_micronutrients`](#what-am-i-low-in-switched-off-for-now) and `make analyze-cloud` use the two files, and both are switched off for now. `make analyze` still reads the local `config/supplements.yaml` and `config/reference_ranges.yaml`, so until the analysis moves to the cloud, make every change in both places.
 
 **Your foods:** the index also has the nutrients of every food you logged. They come from the app's three food files in the bucket: `food_db.json`, `food_mappings.yaml` and `custom_foods.yaml`. While the [food lookups](#what-am-i-low-in-switched-off-for-now) are switched off, the function only reads them. It looks up nothing at USDA and translates nothing, so a new food has no nutrients there until `analyze` has looked it up or a recipe covers it.
 
@@ -389,7 +389,7 @@ make analyze-cloud START=2026-12-01 END=2026-12-14   # exactly these days; witho
 
 It prints all 35 nutrients by category, with the same figures and statuses as Claude's answers. Below them it names every food that wasn't counted and every uncertain one, also below 10% of the calories, with the details: the USDA food and how far its macros are off, or the logged and the estimated weight. It also shows the recipes with their ingredients, the skipped foods and the share of fiber that MacroFactor logged. The function looks up new foods first, so it can take several minutes. When lookups fail, the table comes all the same, with the reason below it. A busy function is asked again for up to 2 minutes. The command needs no export and no local files, and it is switched off together with the tool.
 
-The version that brings this tool has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
+The version that brings `get_micronutrients` has new tables in the index, also while the tool is switched off. So deploy both functions and then run `make rebuild-index`. Until the rebuild, every tool only answers that it is needed.
 
 ### Connect Claude
 

@@ -409,6 +409,10 @@ def tool_rows(connection: sqlite3.Connection, first: date | None, last: date) ->
     return rows
 
 
+def limit_sentences(text: str) -> set[str]:
+    return {line for line in text.splitlines() if "above the limit of" in line}
+
+
 def sample_index(tmp_path, **changes: dict) -> sqlite3.Connection:
     """40 days with a complete food, one that USDA knows little about, and one it doesn't know. Today is partly logged.
     `changes` are changes to nutrients in the ranges."""
@@ -444,6 +448,12 @@ def test_the_same_figures_as_the_tool(tmp_path, first, last, supplements):
     found = json.loads(json.dumps(full_analysis(connection, first, last)))
     rows = {name: rest[:-1] for name, *rest in map(cells, found["nutrients"])}
     assert len(rows) == 35 and rows == tool_rows(connection, first, last)
+
+    sentences = limit_sentences("\n".join(printed(answer(**found))))
+    assert sentences == limit_sentences(
+        get_micronutrients(connection, TODAY, None, first and first.isoformat(), last.isoformat()))
+    if first is None:  # two of the figures lie so close to their limits that rounding them again would reach it
+        assert {"Zinc", "Sodium", "Vitamin A"} <= {line.partition(":")[0] for line in sentences}
 
 
 def test_the_same_figures_as_the_tool_when_a_period_has_no_day(tmp_path):
