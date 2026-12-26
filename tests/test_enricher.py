@@ -1618,6 +1618,24 @@ class TestUsdaRun:
         assert usda.sent == ["beans, raw", "bean"]
         assert result["profiles"].keys() == {"A"} and run.failed == {"A"}
 
+    def test_a_repick_from_one_of_two_searches_is_asked_again(self, usda, db, run):
+        # The old match is current, so its match_version must not stay on the new one
+        texts, weight_unknown = {"A": "beans, raw"}, {"A": KINGS}
+        db.insert(_old_match("A", usda_query="beans, raw", matched_by="per_100g", left_over=1))
+        usda.answers = {"bean": 500}
+        enrich_all_foods(["A"], texts, {}, db, "key", weight_unknown=weight_unknown, run=run)
+        [entry] = db.all()
+        assert (entry["usda_fdc_id"], entry["matched_by"], entry["left_over"]) == (501, "proportions", 1)
+        assert "match_version" not in entry and run.failed == {"A"}
+        assert count_outdated_matches(["A"], texts, db, weight_unknown) == 1
+
+        usda.answers, usda.sent = {}, []
+        enrich_all_foods(["A"], texts, {}, db, "key", weight_unknown=weight_unknown, run=run)
+
+        assert (usda.sent, run.failed) == (["beans, raw", "bean"], set())
+        assert db.all()[0]["match_version"] == MATCH_VERSION
+        assert count_outdated_matches(["A"], texts, db, weight_unknown) == 0
+
     def test_retinol_that_could_not_be_filled_counts_as_failed(self, usda, db, run):
         db.insert(_old_match("A", per_100g={"iron_mg": 1.0}))
         usda.answers = {601: 500}

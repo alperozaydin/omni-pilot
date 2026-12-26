@@ -11,6 +11,7 @@ from typing import Any, Literal, TypedDict
 
 import requests
 from tinydb import Query, TinyDB
+from tinydb.operations import delete
 from tinydb.queries import QueryLike
 from tinydb.table import Table
 
@@ -672,15 +673,18 @@ def _write_entry(db: TinyDB, entry: dict, old: dict | None) -> None:
     """Write a food's cache entry over the `old` one, if any.
 
     A usable match is updated in place, which keeps the fields the app doesn't
-    write. Of a not-found record or a damaged match only the marks of a person
-    or the daily review stay: a leftover `not_found` or damaged field would
-    count for the new entry too, and a lost mark would read as a person's edit
-    when `push` merges.
+    write. Its `match_version` goes when the new pick has none, or that pick
+    would count as final. Of a not-found record or a damaged match only the
+    marks of a person or the daily review stay: a leftover `not_found` or
+    damaged field would count for the new entry too, and a lost mark would read
+    as a person's edit when `push` merges.
     """
     cond = Query().original_name == entry["original_name"]
     if old is not None and (old.get("not_found") or not is_usable_match(old)):
         db.remove(cond)
         entry = {**{mark: old[mark] for mark in PERSON_MARKS if mark in old}, **entry}
+    elif old is not None and "match_version" in old and "match_version" not in entry:
+        db.update(delete("match_version"), cond)
     db.upsert(entry, cond)
 
 
