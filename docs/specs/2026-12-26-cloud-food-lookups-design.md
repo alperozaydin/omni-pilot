@@ -1,6 +1,6 @@
 # New and changed foods are looked up in the cloud
 
-BAR-191, part of BAR-185 ("What starts a run", "Food Enrichment", "Sharing the food files with people", "Settings and keys"). Status: waiting for approval.
+BAR-191, part of BAR-185 ("What starts a run", "Food Enrichment", "Sharing the food files with people", "Settings and keys"). Approved on 26 Dec 2026.
 
 Terms are the ones in `CONTEXT.md`.
 
