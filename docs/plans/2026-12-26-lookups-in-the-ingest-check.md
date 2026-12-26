@@ -177,11 +177,11 @@ FOOD_KINDS = frozenset({FOOD_FILE, MISSING_ID, API_KEY, FAILING_FOODS, LOOKUPS})
 def food_file_problem_id(key: str) -> str:  # f"food_file:{key}"
 ```
 
-- [ ] **Step 1: Failing tests:** a status with both new fields is read as it was written; a body without `failing` and `crashed` gives `({}, None)`; added to `test_anything_else_is_no_status`: `failing` as a list, a count that is text, a count of 0, a `last` that is no day, `crashed` as text.
-- [ ] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_open_problems.py`, expect FAIL.
-- [ ] **Step 3: Implement** in `write_status` and `read_status`. In JSON, a `Mornings` is `{"count": 2, "last": "2026-01-12"}`.
-- [ ] **Step 4: Run** again, expect PASS.
-- [ ] **Step 5: Commit** `feat: count mornings in the status file (BAR-192)`
+- [x] **Step 1: Failing tests:** a status with both new fields is read as it was written; a body without `failing` and `crashed` gives `({}, None)`; added to `test_anything_else_is_no_status`: `failing` as a list, a count that is text, a count of 0, a `last` that is no day, `crashed` as text.
+- [x] **Step 2: Run** `uv run --group cloud pytest tests_cloud/test_open_problems.py`, expect FAIL.
+- [x] **Step 3: Implement** in `write_status` and `read_status`. In JSON, a `Mornings` is `{"count": 2, "last": "2026-01-12"}`.
+- [x] **Step 4: Run** again, expect PASS.
+- [x] **Step 5: Commit** `feat: count mornings in the status file (BAR-192)`
 
 ---
 
