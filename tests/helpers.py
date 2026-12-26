@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterable
-from datetime import datetime
 
 import openpyxl
 
@@ -123,24 +122,6 @@ def write_strength_export(path) -> str:
         "Date": "2026-10-04", "Workout Duration": 3000.0, "Workout": "Test Workout", "Exercise": "Test Squat",
         "Set Type": "Standard Set", "Weight (kg)": 50, "Reps": 8, "RIR": 2.0,
     })})
-
-
-def write_example_export(path) -> str:
-    """Write a small export of two fully logged days: four food entries, three foods."""
-    return write_workbook(path, {
-        "Quick Export": sheet(
-            QUICK_EXPORT_HEADERS,
-            {"Date": datetime(2026, 8, 1), "Expenditure": 500.0},
-            {"Date": datetime(2026, 8, 2), "Expenditure": 500.0},
-        ),
-        "Food Log": [
-            FOOD_LOG_HEADERS,
-            ["2026-08-01", "08:00", "Boiled Eggs", "egg", 3, 56, 260.0, 17.8, 1.8, 21.2],
-            ["2026-08-01", "13:00", "Rice, Cooked", "g", 200, 1, 260.0, 0.6, 56.0, 5.4],
-            ["2026-08-02", "08:00", "Boiled Eggs", "egg", 2, 56, 174.0, 11.9, 1.2, 14.1],
-            ["2026-08-02", "20:00", "Quick Add", "serving", 1, 0, 300.0, 10.0, 40.0, 12.0],
-        ],
-    })
 
 
 def food_row(

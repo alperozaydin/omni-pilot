@@ -1,4 +1,4 @@
-"""What `make analyze-cloud` prints for an answer of the function, and that its figures are the MCP tool's."""
+"""What `make analyze` prints for an answer of the function, and that its figures are the MCP tool's."""
 from __future__ import annotations
 
 import io

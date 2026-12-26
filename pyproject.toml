@@ -7,11 +7,9 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
-    "jinja2>=3.1.0",
     "openpyxl>=3.1.0",
     "pyyaml>=6.0",
     "requests>=2.31.0",
-    "rich>=13.0.0",
     "tenacity>=9.1.4",
     "tinydb>=4.8.0",
 ]
@@ -45,6 +43,7 @@ cloud = [
     { include-group = "server" },
     "boto3>=1.45.0",
     "moto[s3,ssm]>=5.2.7",
+    "rich>=13.0.0",  # only for the table of `make analyze`
 ]
 
 [tool.pytest.ini_options]

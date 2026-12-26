@@ -596,7 +596,7 @@ def test_each_period_has_its_own_doubts(tmp_path):
 
 
 def test_a_small_share_is_given_too(tmp_path):
-    """The tool leaves it out below 10%, `make analyze-cloud` doesn't."""
+    """The tool leaves it out below 10%, `make analyze` doesn't."""
     files = food_files({"Test Bread": BREAD, "Test Feta": WEAK})
     foods = [*bread(0, kcal=980), food(TODAY.isoformat(), "Test Feta", 20)]
     period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]

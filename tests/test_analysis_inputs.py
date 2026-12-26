@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from omni_pilot import analysis_inputs, config, custom_foods, enricher, parser, reporter
+from omni_pilot import analysis_inputs, config, custom_foods, enricher, parser
 
 SRC = Path(__file__).parent.parent / "src"
 ANALYSIS = ("analysis_inputs", "analyzer", "matcher")
@@ -52,7 +52,6 @@ def test_no_import_is_hidden_in_a_function(module):
     (parser, "LastDayCheck"),
     (config, "get_nutrient_target"),
     (custom_foods, "recipe_macros"),
-    (reporter, "NUTRIENT_CATEGORIES"),
     (config, "UL_APPLIES_TO"),
 ])
 def test_moved_names_stay_available_in_their_old_module(module, name):

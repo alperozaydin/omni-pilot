@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index ingest-check analyze-cloud edit-config mcp-token mcp-token-remove set-api-keys
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config mcp-token mcp-token-remove set-api-keys
 
 ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
 
@@ -8,7 +8,7 @@ shell_quote = '$(subst ','"'"',$(value $(1)))'
 
 help:
 	@echo "Available commands:"
-	@echo "  make analyze FILE=<path> - Analyze micronutrient intake (with HTML report)"
+	@echo "  make analyze             - Print all nutrients over the archived history (START= and END= for certain days)"
 	@echo "  make pull                - Download data files and MacroFactor exports from S3"
 	@echo "  make push                - Upload changed data files to S3"
 	@echo "  make update-mapping FOOD=<name> QUERY=<text> - Set a food's USDA lookup text (\"skip\" excludes it)"
@@ -21,18 +21,22 @@ help:
 	@echo "  make infra-deploy        - Build the functions and deploy the AWS stacks (STACK=<name> for one)"
 	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
 	@echo "  make ingest-check        - Process missed files and look up missing foods now, and email about problems"
-	@echo "  make analyze-cloud       - Print all nutrients over the archived history (START= and END= for certain days; switched off for now)"
 	@echo "  make edit-config NAME=supplements - Edit supplements or reference_ranges in S3 (FROM=<file> for the first upload)"
 	@echo "  make mcp-token NAME=<client>        - Make a token for an MCP client and copy it to the clipboard"
 	@echo "  make mcp-token-remove NAME=<client> - Remove a client's token"
 	@echo "  make set-api-keys        - Store the USDA and Gemini keys for the food lookups in AWS"
 
+define FILE_ERROR
+FILE is no longer used: make analyze covers everything in S3.
+To add an export, share it from the phone, or run:
+  PYTHONPATH=src uv run python -m omni_pilot.cli push --export <file>
+endef
+
 analyze:
-ifndef FILE
-	$(error FILE is not set. Usage: make analyze FILE=data/your-export.xlsx)
+ifdef FILE
+	$(error $(FILE_ERROR))
 endif
-	@test -f "$(FILE)" || (echo "Error: File '$(FILE)' does not exist." && exit 1)
-	PYTHONPATH=src uv run python -m omni_pilot.cli analyze "$(FILE)" --html
+	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands analyze $(if $(value START),--start=$(call shell_quote,START)) $(if $(value END),--end=$(call shell_quote,END))
 
 pull:
 	PYTHONPATH=src uv run python -m omni_pilot.cli pull --exports
@@ -76,9 +80,6 @@ rebuild-index:
 
 ingest-check:
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands ingest-check
-
-analyze-cloud:
-	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands analyze $(if $(value START),--start=$(call shell_quote,START)) $(if $(value END),--end=$(call shell_quote,END))
 
 edit-config:
 ifndef NAME

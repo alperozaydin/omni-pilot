@@ -2,8 +2,7 @@
 
 Standard library and matcher.py only: the MCP server runs the analysis too, and
 its package has none of the app's dependencies. The modules these names came
-from (enricher.py, parser.py, config.py, custom_foods.py, reporter.py) still
-offer them.
+from (enricher.py, parser.py, config.py, custom_foods.py) still offer them.
 """
 from __future__ import annotations
 

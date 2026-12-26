@@ -18,7 +18,7 @@ from omni_pilot_cloud import REGION  # noqa: E402
 CHECK_SWITCHED_ON = True
 
 # The tool get_micronutrients of the MCP server, and in the ingest function the lookups of new foods and the command
-# behind `make analyze-cloud`.
+# behind `make analyze`.
 MICRONUTRIENTS_SWITCHED_ON = False
 # Translates new foods in the ingest function.
 GEMINI_MODEL = "gemini-3.1-flash-lite"
