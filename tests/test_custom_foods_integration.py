@@ -10,17 +10,17 @@ import yaml
 from tinydb import TinyDB
 
 import omni_pilot.cli as cli
-from omni_pilot.enricher import USDA_SEARCH_URL
+from omni_pilot.enricher import USDA_FOODS_URL, USDA_SEARCH_URL
 
 REF_RANGES_PATH = str(Path(__file__).resolve().parents[1] / "config" / "reference_ranges.yaml")
 
 
 def _nutrients(**by_number: float) -> list[dict]:
-    """Abridged /food/{id} nutrients from {"n203": 0.88, ...}."""
+    """Abridged nutrients, as a food fetched by its ID has them, from {"n203": 0.88, ...}."""
     return [{"number": key[1:], "amount": value} for key, value in by_number.items()]
 
 
-# Abridged /food/{id} responses. Values are real SR Legacy figures, trimmed.
+# Foods as the abridged /foods answer has them. Values are real SR Legacy figures, trimmed.
 USDA_FOODS = {
     170457: {"fdcId": 170457, "description": "Tomatoes, red, ripe, raw, year round average", "dataType": "SR Legacy",
              "foodNutrients": _nutrients(n203=0.88, n204=0.2, n205=3.89, n291=1.2, n301=10.0, n430=7.9)},
@@ -41,22 +41,21 @@ RICE_HIT = {
 
 
 class FakeUsda:
-    """Stands in for USDA FoodData Central (search and fetch-by-ID), recording every request."""
+    """Stands in for USDA FoodData Central (search and foods by ID), recording every request."""
 
     def __init__(self):
         self.searches: list[str] = []
-        self.fetched_ids: list[int] = []
+        self.groups: list[list[int]] = []
 
-    def __call__(self, url, params=None, headers=None, timeout=None):
-        response = Mock(status_code=200)
-        if url == USDA_SEARCH_URL:
-            self.searches.append(params["query"])
-            response.json.return_value = {"foods": [RICE_HIT]}
-        else:
-            fdc_id = int(url.rsplit("/", 1)[1])
-            self.fetched_ids.append(fdc_id)
-            response.json.return_value = USDA_FOODS[fdc_id]
-        return response
+    def get(self, url, params=None, headers=None, timeout=None):
+        assert url == USDA_SEARCH_URL
+        self.searches.append(params["query"])
+        return Mock(status_code=200, json=lambda: {"foods": [RICE_HIT]})
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        assert url == USDA_FOODS_URL
+        self.groups.append(json["fdcIds"])
+        return Mock(status_code=200, json=lambda: [USDA_FOODS[fdc_id] for fdc_id in json["fdcIds"]])
 
 
 def _write_export(path: Path) -> None:
@@ -109,7 +108,8 @@ def workspace(tmp_path, monkeypatch, mocker):
     monkeypatch.setenv("COLUMNS", "300")  # keep Rich from wrapping the Custom foods line
 
     usda = FakeUsda()
-    mocker.patch("omni_pilot.enricher._SESSION.get", side_effect=usda)
+    mocker.patch("omni_pilot.enricher._SESSION.get", side_effect=usda.get)
+    mocker.patch("omni_pilot.enricher._SESSION.post", side_effect=usda.post)
     mocker.patch(
         "omni_pilot.translator.requests.post",
         side_effect=AssertionError("Gemini must never be called in tests"),
@@ -132,11 +132,11 @@ def workspace(tmp_path, monkeypatch, mocker):
 def test_custom_foods_end_to_end(workspace, capsys):
     tmp_path, usda, run = workspace
 
-    # --- Run 1: ingredients fetched once by ID; custom foods never searched or translated
+    # --- Run 1: ingredients fetched by ID in one request; custom foods never searched or translated
     result, html = run()
     out = capsys.readouterr().out
 
-    assert sorted(usda.fetched_ids) == [169249, 170457, 170845]
+    assert usda.groups == [[169249, 170457, 170845]]
     assert usda.searches and all("rice" in query for query in usda.searches)
     assert "3/4 foods resolved." in out
     # Recipes are listed heaviest first: caprese (264 g) before green_salad (250 g)
@@ -165,15 +165,15 @@ def test_custom_foods_end_to_end(workspace, capsys):
     assert mappings["Salat Caprese"] == "caprese salad"
 
     # --- Run 2: nothing changed, so USDA isn't contacted at all
-    fetched, searched = len(usda.fetched_ids), len(usda.searches)
+    searched = len(usda.searches)
     run()
-    assert (len(usda.fetched_ids), len(usda.searches)) == (fetched, searched)
+    assert (len(usda.groups), len(usda.searches)) == (1, searched)
 
     # --- Run 3: amounts tuned in the YAML; recomputed from the cache, no USDA requests
     _write_custom_foods(tmp_path / "custom_foods.yaml", tomato=82, mozzarella=18)
     result, html = run()
 
-    assert (len(usda.fetched_ids), len(usda.searches)) == (fetched, searched)
+    assert (len(usda.groups), len(usda.searches)) == (1, searched)
     # 216.48 g tomato x 10 + 47.52 g mozzarella x 505 + lettuce 90 + rice 20
     assert result["nutrients"]["calcium_mg"]["daily_avg"] == pytest.approx(371.62)
     assert "Salat Caprese — 264 g — macros off 4%" in html
