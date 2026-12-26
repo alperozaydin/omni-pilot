@@ -67,7 +67,7 @@ Vitamin A: most from carrots 48%, eggs 21%, feta 9%.
 ### The foods of a nutrient
 
 - Only with `nutrients`: the 3 foods with the largest amounts. A custom food is one food.
-- The shares are of the whole daily amount, supplement included. The supplement isn't one of the 3; it has its own column.
+- The shares are of the whole daily amount, supplement included. A share that rounds to 0 reads `under 1%`. The supplement isn't one of the 3; it has its own column.
 - `Vitamin D: none from food.` when no food has any. When USDA lacks a value for some of the food, it reads `Vitamin D: no known amount from food.`, because a missing value isn't zero.
 - A nutrient above a limit that covers all of its intake names its sources once, in this line. One above a limit for retinol keeps the sources of the retinol too.
 
@@ -77,7 +77,7 @@ Vitamin A: most from carrots 48%, eggs 21%, feta 9%.
 - An entry is uncertain when its food has a weak match, its weight is MacroFactor's placeholder, or its recipe's macros are further off than the app's own threshold (`GOOD_DISTANCE`, for a fitted weight `GOOD_FIT_DISTANCE`). It counts once.
 - `micronutrients.py` gives the share whatever it is, because `make analyze` shows it below 10% too. The tool applies the threshold.
 - On the local exports up to 16 Dec 2026, the line would have appeared for 6 of 71 28-day periods, 29 of 92 7-day periods and 36 of 98 single days.
-- A nutrient below target with incomplete data shows the share of the food, by weight, that has a value: `(USDA data: 41%)`. The sentence about "at least" also names foods that weren't counted as a reason.
+- A nutrient below target with incomplete data shows the share of the food, by weight, that has a value: `(USDA data: 41%)`. Over named days, every nutrient without a status shows it and reads "at least", also one at or above its target: there is no verdict, so the amount is the whole answer. The sentence about "at least" also names foods that weren't counted as a reason.
 
 ### The description
 
