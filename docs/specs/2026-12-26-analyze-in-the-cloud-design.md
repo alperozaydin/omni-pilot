@@ -115,7 +115,7 @@ Fiber: 38% from MacroFactor's logged values, the rest from USDA.
     muesli   recipe fits poorly (off 28%)
 
 Recipes used
-  muesli: oats 60%, raisins 25%, almonds 15%
+  muesli: oats 60%; raisins 25%; almonds 15%
     muesli ⚠ off 28%, bircher off 6%
 Skipped: water, creatine
 ```

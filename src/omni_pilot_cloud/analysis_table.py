@@ -194,7 +194,7 @@ def _foods(analysis: FullAnalysis) -> Iterator[str]:
 
 
 def _recipe(recipe: Recipe) -> Iterable[str]:
-    ingredients = ", ".join(f"{_plain(name)} {_percent(share)}" for name, share in recipe["ingredients"])
+    ingredients = "; ".join(f"{_plain(name)} {_percent(share)}" for name, share in recipe["ingredients"])
     foods = ", ".join(
         _plain(food["name"])
         + (" (not checked)" if food["off"] is None

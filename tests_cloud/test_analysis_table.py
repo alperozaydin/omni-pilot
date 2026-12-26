@@ -87,7 +87,7 @@ def test_the_whole_output():
                     uncertain("ramen", "estimated weight", estimates=[{"logged_g": 100, "estimated_g": 419.6}]),
                     uncertain("muesli", "recipe fits poorly", recipe_off=0.28)]),
         ),
-        recipes=[{"name": "muesli", "ingredients": [("oats", 60), ("raisins", 25), ("almonds", 15)],
+        recipes=[{"name": "muesli", "ingredients": [("Cereals, oats, dry", 60), ("raisins", 25), ("almonds", 15)],
                   "foods": [{"name": "muesli", "off": 0.28, "fits_poorly": True},
                             {"name": "bircher", "off": 0.06, "fits_poorly": False}]}],
         skipped=["creatine", "water"], logged_fiber_pct=38, supplements="missing",
@@ -123,7 +123,7 @@ Fiber: 38% from MacroFactor's logged values, the rest from USDA.
     muesli: recipe fits poorly (off 28%)
 
 Recipes used:
-  muesli: oats 60%, raisins 25%, almonds 15%
+  muesli: Cereals, oats, dry 60%; raisins 25%; almonds 15%
     for muesli (⚠ off 28%), bircher (off 6%)
 Skipped: creatine, water
 
@@ -269,7 +269,7 @@ def test_a_recipe_that_was_not_checked():
     recipe = {"name": "salad", "ingredients": [("oats", 99.7), ("salt", 0.3)],
               "foods": [{"name": "bowl", "off": None, "fits_poorly": False}]}
     assert after_the_table(answer(recipes=[recipe]))[1:] == [
-        "Recipes used:", "  salad: oats 100%, salt under 1%", "    for bowl (not checked)"]
+        "Recipes used:", "  salad: oats 100%; salt under 1%", "    for bowl (not checked)"]
 
 
 @pytest.mark.parametrize(("percent", "line"), [
