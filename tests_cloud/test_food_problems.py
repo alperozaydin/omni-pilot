@@ -231,9 +231,9 @@ def test_another_food_changes_only_the_number(mornings):
 
 @pytest.mark.parametrize(("cause", "name"), [
     ({"usda_key": "rejected"}, CORN), ({"usda_key": "missing"}, CORN), ({"gemini_key": "rejected"}, TEA),
-    ({"gemini_key": "missing"}, TEA), ({"gone": (GoneRecipe(2, "salad"),)}, SALAD),
+    ({"gemini_key": "missing"}, TEA),
 ], ids=str)
-def test_foods_with_a_known_cause_are_left_out(mornings, cause, name):
+def test_foods_that_wait_for_a_key_are_left_out(mornings, cause, name):
     """That morning says nothing about them, so their number stays, and one without a number gets none."""
     first, *_, left_out, last = mornings(
         (12, looked_up(**cause)), (13, looked_up()), (14, looked_up()), (15, looked_up(**cause)), (16, looked_up()),
@@ -242,6 +242,16 @@ def test_foods_with_a_known_cause_are_left_out(mornings, cause, name):
     assert left_out.failing[hashed(name)] == Mornings(2, "2026-01-14")
     assert last.failing[hashed(name)] == Mornings(3, "2026-01-16")
     assert "failing_foods" in kinds(last)
+
+
+def test_a_food_whose_ingredient_does_not_exist_starts_again(mornings):
+    """USDA answered, so that wasn't a failed lookup. Only outages in a row count, or a flaky USDA would cause an email
+    about failing foods every few days, for as long as the recipe isn't corrected."""
+    gone, down = looked_up(gone=(GoneRecipe(2, "salad"),)), looked_up(usda_key="unknown", gone_unknown=True)
+    flaky = mornings(*((day, down if day % 2 else gone) for day in range(12, 22)), files=FILES)
+    assert [found.failing.get(hashed(SALAD)) for found in flaky[-2:]] == [None, Mornings(1, "2026-01-21")]
+    *_, last = mornings((12, gone), (13, down), (14, down), (15, down), files=FILES)
+    assert last.failing[hashed(SALAD)] == Mornings(3, "2026-01-15")
 
 
 def test_a_known_cause_leaves_the_other_foods_in(mornings):

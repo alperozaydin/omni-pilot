@@ -68,7 +68,7 @@ New foods are looked up when an export arrives, and AWS tries a failed run twice
 
 ### Failing foods
 
-A food is failing when the Food Catalog has it as `lookup_failed` or `untranslated` after the lookups. Some of these have a cause that is reported already, so they don't count here:
+A food is failing when the Food Catalog has it as `lookup_failed` or `untranslated` after the lookups. One that was logged only on days whose export lacks a needed column isn't: it is never looked up, no answer counts these days, and the missing column has its own email. Some of these have a cause that is reported already, so they don't count here:
 
 | Cause | Foods left out |
 | -- | -- |
@@ -82,7 +82,7 @@ A food is failing when the Food Catalog has it as `lookup_failed` or `untranslat
 - `index/status.json` keeps for every failing food a hash of its name, the number of mornings, and the last day that counted.
 - A day in Berlin counts once, however often the check runs. A day on which no check ran neither counts nor starts the count again.
 - A food that isn't failing any more is removed, so it starts again at zero.
-- A food that is left out keeps its number: that morning says nothing about it.
+- A food that is left out keeps its number: that morning says nothing about it. The foods of a recipe with a missing USDA ID start again at zero instead, because USDA did answer. If they kept their number, a USDA that is down now and then would add up to 3.
 - The crash is counted in the same way. A run without a crash starts it again at zero.
 - Without a readable status, everything starts at zero.
 
@@ -93,7 +93,7 @@ The problem names the number of foods with 3 mornings or more. It stays the same
 If USDA can't be reached one morning, nobody knows whether a missing ID or a rejected key is corrected. Closing the problem and finding it again the next day would send a second "new" email.
 
 - **Rejected key:** stays open when foods still need the service and it answered no request that would show whether the key works. It closes when the service accepted the key, or when nothing needs it any more.
-- **USDA ID:** stays open when the request for an ID that a recipe still needs failed or wasn't sent.
+- **USDA ID:** stays open when the request for an ID that a recipe still needs, and that isn't stored yet, failed or wasn't sent.
 - **Failing foods:** stays as it was on a morning when the lookups crashed. When a rejected key, a broken file or a missing ID takes over as the cause, those foods are no longer named here, and the problem closes if none is left.
 - **All four kinds** stay as they were when the index couldn't be built, like the other problems that come from the index.
 
@@ -172,6 +172,13 @@ The first check with the switch on belongs to the switch day (BAR-195).
 - **README:** the new emails and what to do, and that `make ingest-check` can take several minutes.
 - **CLAUDE.md:** the check runs the lookup step now, the new problems, the counts and their rules.
 - **CONTEXT.md:** the Ingest Check also looks up missing foods.
+
+## Changed during the build
+
+| Approved first | Now | Why |
+| -- | -- | -- |
+| Every such food in the Food Catalog can be failing | Not one that was logged only on days whose export lacks a needed column | It is never looked up, so it would cause a weekly email with the wrong advice |
+| The foods of a recipe with a missing USDA ID keep their number of mornings | They start again at zero | Found in the review: with the recipe uncorrected, a flaky USDA would have sent several "new" emails |
 
 ## Left to the builder
 

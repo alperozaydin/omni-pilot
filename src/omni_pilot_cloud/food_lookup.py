@@ -23,7 +23,7 @@ from omni_pilot.analysis_inputs import RETINOL_KEY
 from omni_pilot.custom_foods import CustomFoods
 from omni_pilot.enricher import UsdaRun, enrich_all_foods
 from omni_pilot.food_db_merge import INGREDIENTS, MATCHES, lookup_texts, merge_food_db, read_entries
-from omni_pilot.food_entries import text_of_kept_match
+from omni_pilot.food_entries import is_usable_ingredient, text_of_kept_match
 from omni_pilot.matcher import LoggedFoods, logged_macros_for_matching
 from omni_pilot.translator import GeminiRun, resolve_and_sync_mappings
 from omni_pilot_cloud import (
@@ -162,13 +162,16 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
         )
 
     def causes(recipes: CustomFoods, untranslated: int) -> dict[str, object]:
+        stored = read_entries(mine)[INGREDIENTS]
         return {
             "usda_key": _usda_key(usda),
             "gemini_key": _gemini_key(keys, gemini) if untranslated else None,
             "gone": tuple(GoneRecipe(number, recipe["name"])
                           for number, recipe in enumerate(recipes["recipes"].values(), start=1)
                           if any(ingredient["fdc_id"] in usda.gone for ingredient in recipe["ingredients"])),
-            "gone_unknown": any(isinstance(failed, int) for failed in usda.failed),
+            # A stored ingredient fails too when its retinol can't be filled in, but USDA has it
+            "gone_unknown": any(isinstance(failed, int) and not is_usable_ingredient(stored.get(failed, {}))
+                                for failed in usda.failed),
         }
 
     for _ in range(MAX_ATTEMPTS):

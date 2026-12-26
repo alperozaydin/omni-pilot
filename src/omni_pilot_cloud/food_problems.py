@@ -82,7 +82,11 @@ def find_food_problems(connection: sqlite3.Connection, repaired: Repaired, run: 
             problems.append(_crash(crashed.count, run.error, waiting))
         return FoodProblems(problems, failing, crashed)
     if known is not None and not any(one.kind == FOOD_FILE for one in problems):  # else the catalog is an old one
-        left_out = _with_known_cause(known, waiting, {one.id for one in problems})
+        recipes = {recipe.name for recipe in known.gone}
+        # USDA answered for these, so they start again at zero. If they kept their number, a USDA that is down now and
+        # then would add up to an email about failing foods, although it never failed for long.
+        waiting = [one for one in waiting if one.recipe_name not in recipes]
+        left_out = _waiting_for_a_key(waiting, {one.id for one in problems})
         failing = _count(waiting, left_out, failing, today)
         problems += _failing_foods([one for one in waiting if one.name not in left_out
                                     and failing[_hash(one.name)].count >= REPORTED_AFTER])
@@ -139,11 +143,10 @@ def _key(service: _Service, trouble: KeyTrouble | None, waiting: Sequence[Waitin
         _days_of(one for one in waiting if one.state == service.state))
 
 
-def _with_known_cause(known: LookedUp, waiting: Sequence[WaitingFood], open_ids: Collection[str]) -> set[str]:
-    """The foods that fail because of a problem that is open already."""
+def _waiting_for_a_key(waiting: Sequence[WaitingFood], open_ids: Collection[str]) -> set[str]:
+    """The foods that fail because of a key whose problem is open already."""
     states = {service.state for service in (_USDA, _GEMINI) if service.problem_id in open_ids}
-    recipes = {recipe.name for recipe in known.gone}
-    return {one.name for one in waiting if one.state in states or one.recipe_name in recipes}
+    return {one.name for one in waiting if one.state in states}
 
 
 def _count(waiting: Sequence[WaitingFood], left_out: Collection[str], before: Mapping[str, Mornings],

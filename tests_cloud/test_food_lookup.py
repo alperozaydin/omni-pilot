@@ -393,6 +393,19 @@ def test_recipes_with_a_missing_id(store, services):
     assert (found.gone, found.gone_unknown) == ((GoneRecipe(2, "soup"), GoneRecipe(3, "stew")), False)
 
 
+def test_an_ingredient_that_only_lacks_retinol_is_not_missing(store, services):
+    log(store, "Test Salad")
+    put_all(store, food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1}}}))
+    look_up_foods(store, KEYS, "model")
+    whole = json.loads(store.get(FOOD_DB_KEY).body)
+    for entry in whole["usda_foods"].values():
+        del entry["per_100g"]["retinol_mcg"]
+    store.put(FOOD_DB_KEY, json.dumps(whole).encode())
+    services.usda = 500
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.failed, found.gone_unknown) == (1, False)
+
+
 def test_a_recipe_corrected_meanwhile_has_no_missing_id(store, services):
     """The recipes of the last attempt count."""
     log(store, BEANS, "Test Salad")

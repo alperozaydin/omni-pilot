@@ -306,6 +306,18 @@ def test_an_outage_causes_no_second_email(store, run_on, sns, services, cause):
     assert len(sns.sent) == 1
 
 
+def test_a_flaky_usda_causes_no_email_while_an_id_is_missing(store, run_on, sns, services):
+    """Only the weekly emails about the recipe come."""
+    eat(store, BEANS, SALAD)
+    put_foods(store, {}, {"salad": {"foods": [SALAD], "ingredients": {999: 1}}})
+    emailed = []
+    for day in range(12):
+        services.usda = 500 if day % 2 else 200
+        emailed += [day] if run_on(day).emailed else []
+        assert [problem.kind for problem in status(store).problems] == ["missing_id"]
+    assert emailed == [0, 7]
+
+
 def test_a_failed_email_on_the_third_morning(store, run_on, sns, services):
     """Lambda runs the check again. The morning counts once, and the email still arrives."""
     services.usda = 500
@@ -341,6 +353,19 @@ def test_the_counts_stay_when_the_index_cannot_be_built(store, run_on, services,
     assert (status(store).failing, status(store).crashed) == (counted.failing, None)
 
     assert [problem.kind for problem in run_on(3).problems] == ["api_key", "failing_foods"]
+
+
+def test_nothing_is_looked_up_when_only_an_old_index_is_left(store, run_on, services, monkeypatch):
+    """The lookups could still read it, but it doesn't have what is in the archive now."""
+    services.usda = 500
+    run_on(0)
+    counted = status(store).failing
+    store._client.delete_object(Bucket="omni-pilot-data", Key="supplements.yaml")  # so the index is built again
+    refuse_puts(store, monkeypatch, "index/health.sqlite")
+    services.requests.clear()
+    assert [problem.kind for problem in run_on(1).problems][0] == "index"
+    assert store.get("index/health.sqlite") is not None
+    assert (services.requests, status(store).failing) == ([], counted)
 
 
 def test_the_crashes_stay_counted_when_the_index_cannot_be_built(store, run_on, monkeypatch):

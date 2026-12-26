@@ -77,5 +77,5 @@ The daily comparison of the Upload Inbox, the Raw Archive and the Health Index. 
 _Avoid_: health check, monitor, reconciliation
 
 **Open Problem**:
-Something the Ingest Check could not repair, with the data and the days it affects. It stays open until a later check finds it solved.
+Something the Ingest Check could not repair, with the data and the days it affects. It stays open until a later check finds it solved, or finds another cause for it.
 _Avoid_: error, incident, alert
