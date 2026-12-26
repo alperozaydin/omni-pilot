@@ -444,27 +444,32 @@ def fetch_usda_food(fdc_id: int, api_key: str, run: UsdaRun | None = None) -> di
 
 
 def _fetch_group(fdc_ids: list[int], api_key: str, run: UsdaRun) -> list[dict] | None:
-    """The foods USDA has of up to USDA_GROUP IDs, in the form of search hits; None when the request failed."""
+    """The usable foods USDA gives for up to USDA_GROUP IDs, in the form of search hits; None when the request failed.
+
+    A group that USDA refuses has none, because a single mistyped ID can be the reason.
+    """
     try:
         resp = _ask_usda(
             _SESSION.post, USDA_FOODS_URL, api_key, run, json={"fdcIds": fdc_ids, "format": "abridged"},
         )
-        if resp.status_code == 404:
+        if 400 <= resp.status_code < 500 and run.stopped is None:
+            logger.warning("USDA gave no foods for a group of FDC IDs (%s), asking for each alone", resp.status_code)
             return []
         resp.raise_for_status()
-        foods = _usda_json(resp, lambda raw: isinstance(raw, list) and all(map(_is_abridged_food, raw)), run)
+        foods = _usda_json(resp, lambda raw: isinstance(raw, list), run)
     except requests.RequestException as e:
         logger.error("USDA request failed for FDC IDs %s: %s", ", ".join(map(str, fdc_ids)), e)
         return None
-    return [_in_search_shape(food) for food in foods]
+    return [_in_search_shape(food) for food in foods if _is_abridged_food(food)]
 
 
 def fetch_missing_ingredients(custom_foods: CustomFoods, db: TinyDB, api_key: str, run: UsdaRun) -> None:
     """Store every ingredient of every recipe that the `usda_foods` table lacks or has damaged.
 
-    An ID that a group's answer leaves out is asked for alone, because only
-    then does a 404 say that USDA doesn't have it. Such an ID isn't asked for
-    again in this run. A failed request stores nothing, so the next run retries it.
+    An ID without a usable food in its group's answer is asked for alone: one
+    bad ID must not block the others, and only then does a 404 say that USDA
+    doesn't have it. One it doesn't have isn't asked for again in this run. A
+    failed request stores nothing, so the next run retries it.
     """
     table = db.table(USDA_FOODS_TABLE)
     stored = [entry.get("fdc_id") for entry in table.all() if is_usable_ingredient(entry)]

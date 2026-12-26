@@ -1470,7 +1470,7 @@ class FakeUsda:
         return self._answer(url, tuple(json["fdcIds"]), [self._food(fdc_id) for fdc_id in known])
 
     def _food(self, fdc_id: int) -> dict:
-        return self.foods.get(fdc_id, {"fdcId": fdc_id, "foodNutrients": [{"number": "319", "amount": 7.0}]})
+        return self.foods.get(fdc_id, _usda_food(fdc_id))
 
     def _answer(self, url: str, asked: str | int | tuple[int, ...], usual: object) -> requests.Response:
         self.sent.append(asked)
@@ -1522,6 +1522,11 @@ def _recipes(**ids_by_food: Collection[int]) -> dict:
 
 def _recipe_for_a(*fdc_ids: int) -> dict:
     return _recipes(A=fdc_ids)
+
+
+def _usda_food(fdc_id: int) -> dict:
+    """A food with retinol, as USDA gives it by its ID."""
+    return {"fdcId": fdc_id, "foodNutrients": [{"number": "319", "amount": 7.0}]}
 
 
 def _ingredient(fdc_id: int, **extra) -> dict:
@@ -1954,18 +1959,44 @@ class TestFetchMissingIngredients:
         assert (self._stored(db), run.failed) == (list(range(1, 21)), set(range(21, 46)))
 
     @pytest.mark.parametrize("answer", [
-        "<html>down</html>", "null", {}, {"fdcId": 11, "foodNutrients": []}, [None], [[]], [{"error": "down"}],
-        # One unusable food is enough
-        [{"fdcId": 11, "foodNutrients": []}, {"fdcId": 12}],
-        [{"fdcId": 11, "foodNutrients": []}, {"fdcId": 12, "foodNutrients": [{"number": "303", "amount": "x"}]}],
+        "<html>down</html>", "null", {}, {"fdcId": 11, "foodNutrients": []}, 500, requests.Timeout("slow"),
     ])
-    def test_a_group_that_cannot_be_read_failed_as_a_whole(self, usda, db, run, answer):
+    def test_a_group_without_a_list_of_foods_failed_as_a_whole(self, usda, db, run, answer):
         usda.answers = {(11, 12): answer}
         fetch_missing_ingredients(_recipe_for_a(11, 12), db, "key", run)
         assert (usda.sent, self._stored(db), run.failed) == ([(11, 12)], [], {11, 12})
 
+    @pytest.mark.parametrize("unusable", [
+        None, [], {"error": "down"}, {"fdcId": 12}, {"fdcId": 12, "foodNutrients": [{"number": "303", "amount": "x"}]},
+    ])
+    def test_an_unusable_food_in_a_group_is_asked_for_alone(self, usda, db, run, unusable):
+        usda.answers = {(11, 12, 13): [_usda_food(11), unusable, _usda_food(13)]}
+        fetch_missing_ingredients(_recipe_for_a(11, 12, 13), db, "key", run)
+        assert (usda.sent, self._stored(db), run.failed) == ([(11, 12, 13), 12], [11, 12, 13], set())
+
+    def test_one_bad_id_does_not_block_its_group(self, usda, db, run):
+        usda.answers = {(11, 12, 13): 400, 12: 400}
+        for _ in range(2):
+            fetch_missing_ingredients(_recipe_for_a(11, 12, 13), db, "key", run)
+            assert (self._stored(db), run.failed, run.stopped) == ([11, 13], {12}, None)
+        # The second time only the bad ID is left
+        assert usda.sent == [(11, 12, 13), 11, 12, 13, (12,), 12]
+
+    def test_a_refused_group_does_not_change_the_count(self, usda, db, run):
+        groups = [tuple(range(start, start + 20)) for start in range(1, 81, 20)]
+        usda.answers = {groups[0]: 500, groups[1]: 500, groups[2]: 400, 41: 500}
+        fetch_missing_ingredients(_recipe_for_a(*range(1, 81)), db, "key", run)
+        assert (run.stopped, usda.sent) == ("failures", [*groups[:3], 41])
+
+    @pytest.mark.parametrize("status", [429, 401, 403])
+    def test_a_stopped_run_asks_for_no_id_alone(self, usda, db, run, status):
+        usda.left_out = {12, 13}
+        usda.answers = {12: status}
+        fetch_missing_ingredients(_recipe_for_a(11, 12, 13), db, "key", run)
+        assert (usda.sent, self._stored(db), run.failed) == ([(11, 12, 13), 12], [11], {12, 13})
+
     def test_a_food_nobody_asked_for_is_ignored(self, usda, db, run):
-        usda.answers = {(11,): [{"fdcId": 11, "foodNutrients": []}, {"fdcId": 99, "foodNutrients": []}]}
+        usda.answers = {(11,): [_usda_food(11), _usda_food(99)]}
         fetch_missing_ingredients(_recipe_for_a(11), db, "key", run)
         assert (usda.sent, self._stored(db)) == ([(11,)], [11])
 
