@@ -94,6 +94,21 @@ def rebuild(store: Store) -> RebuildResult:
     return _update(store, lambda stored, path: (True, _build(store, path)))
 
 
+def refresh_catalog(store: Store) -> None:
+    """Bring the Food Catalog up to date with the food files in S3. Without a usable index, build it from all files."""
+
+    def change(stored: StoredObject | None, path: Path):
+        connection = _open(stored, path)
+        if connection is None:
+            _build(store, path)
+            return True, None
+        with closing(connection):
+            changed, _ = _refresh_foods(store, connection)
+        return changed, None
+
+    _update(store, change)
+
+
 @contextmanager
 def reading(store: Store) -> Iterator[sqlite3.Connection | None]:
     """The stored index, only for reading. None when it is missing, broken or outdated."""

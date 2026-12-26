@@ -8,7 +8,11 @@ BUCKET_NAME = "omni-pilot-data"
 FUNCTION_NAME = "omni-pilot-ingest"
 SERVER_FUNCTION_NAME = "omni-pilot-server"
 TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
+# SSM: the keys of the two services that new foods are looked up with
+USDA_KEY_PARAMETER = "/omni-pilot/secrets/usda_api_key"
+GEMINI_KEY_PARAMETER = "/omni-pilot/secrets/gemini_api_key"
 MICRONUTRIENTS_SETTING = "MICRONUTRIENTS"  # environment variable of the server: `on` offers get_micronutrients
+GEMINI_MODEL_SETTING = "GEMINI_MODEL"  # environment variable of the ingest function: which model translates new foods
 
 EXPORT_INBOX_PREFIX = "macrofactor/"
 INBOX_PREFIXES = ("workouts/", "manual/", EXPORT_INBOX_PREFIX)  # the Upload Inbox
@@ -19,7 +23,7 @@ SUPPLEMENTS_KEY = "supplements.yaml"  # daily supplements, edited by the user wi
 RANGES_KEY = "reference_ranges.yaml"  # targets and upper limits per nutrient, edited the same way
 CONFIG_KEYS = (SUPPLEMENTS_KEY, RANGES_KEY)
 USER_FILES = (ALIASES_KEY, *CONFIG_KEYS)  # indexed from where they are, not copied to the archive
-# The app's food files. Nothing in this package writes them.
+# The app's food files. food_lookup.py writes the first two, and nothing in this package writes the recipes.
 FOOD_DB_KEY = "food_db.json"  # lookup texts and USDA matches
 MAPPINGS_KEY = "food_mappings.yaml"
 RECIPES_KEY = "custom_foods.yaml"  # recipes, written by the user

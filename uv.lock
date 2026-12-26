@@ -627,6 +627,9 @@ cloud = [
     { name = "moto", extra = ["s3", "ssm"] },
     { name = "openpyxl" },
     { name = "pyyaml" },
+    { name = "requests" },
+    { name = "tenacity" },
+    { name = "tinydb" },
     { name = "tzdata" },
 ]
 dev = [
@@ -641,6 +644,9 @@ infra = [
 ingest = [
     { name = "openpyxl" },
     { name = "pyyaml" },
+    { name = "requests" },
+    { name = "tenacity" },
+    { name = "tinydb" },
     { name = "tzdata" },
 ]
 server = [
@@ -668,6 +674,9 @@ cloud = [
     { name = "moto", extras = ["s3", "ssm"], specifier = ">=5.2.7" },
     { name = "openpyxl", specifier = ">=3.1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "requests", specifier = ">=2.31.0" },
+    { name = "tenacity", specifier = ">=9.1.4" },
+    { name = "tinydb", specifier = ">=4.8.0" },
     { name = "tzdata", specifier = ">=2026.1" },
 ]
 dev = [
@@ -682,6 +691,9 @@ infra = [
 ingest = [
     { name = "openpyxl", specifier = ">=3.1.0" },
     { name = "pyyaml", specifier = ">=6.0" },
+    { name = "requests", specifier = ">=2.31.0" },
+    { name = "tenacity", specifier = ">=9.1.4" },
+    { name = "tinydb", specifier = ">=4.8.0" },
     { name = "tzdata", specifier = ">=2026.1" },
 ]
 server = [

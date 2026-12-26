@@ -21,7 +21,7 @@ from omni_pilot_cloud import (
 )
 from omni_pilot_cloud.config_files import read_config
 from omni_pilot_cloud.errors import FieldError, IngestError, UnreadableFile, WriteConflict
-from omni_pilot_cloud.indexer import Indexed, RebuildResult, index_file, rebuild
+from omni_pilot_cloud.indexer import Indexed, RebuildResult, index_file, rebuild, refresh_catalog
 from omni_pilot_cloud.workout_file import read_workout
 from tests_cloud.helpers import (
     VALID_CONFIG,
@@ -826,6 +826,25 @@ def test_after_a_conflict_the_food_files_are_read_again(store, monkeypatch):
     before_put(store, monkeypatch, meanwhile)
     index_file(store, first)
     assert catalog(store) == {**CATALOG, "Test Soup": "untranslated"}
+
+
+def test_refresh_catalog_writes_the_index_only_when_a_food_file_changed(store):
+    """A changed database has no event of its own."""
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, food_files({}))
+    rebuild(store)
+    refresh_catalog(store)
+    assert versions(store, INDEX) == 1
+    put_all(store, GOOD_FOOD)
+    refresh_catalog(store)
+    assert (catalog(store), versions(store, INDEX)) == (CATALOG, 2)
+
+
+def test_refresh_catalog_builds_a_missing_index(store):
+    store_exports(store, FOOD_EXPORT)
+    put_all(store, GOOD_FOOD)
+    refresh_catalog(store)
+    assert catalog(store) == CATALOG
 
 
 def test_an_s3_error_while_reading_a_food_file_stores_nothing(store, monkeypatch):

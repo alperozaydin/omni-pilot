@@ -1,0 +1,188 @@
+"""The lookup step: translate and match the logged foods that have no nutrients yet, and save what was found.
+
+It runs the app's own loop on a temporary copy of the database and the mappings, over all days in the Health Index. The
+copies go back to S3 only if nothing else wrote the files since. Otherwise what was found is merged into the new version
+and the loop runs again, so that a person's change always stays and only what is new is looked up.
+
+No error here names a food, a recipe, a lookup text or a key.
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections import Counter
+from collections.abc import Mapping
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import NamedTuple
+
+from tinydb import TinyDB
+
+from omni_pilot.analysis_inputs import RETINOL_KEY
+from omni_pilot.custom_foods import CustomFoods
+from omni_pilot.enricher import UsdaRun, enrich_all_foods
+from omni_pilot.food_db_merge import INGREDIENTS, MATCHES, lookup_texts, merge_food_db, read_entries
+from omni_pilot.matcher import LoggedFoods, logged_macros_for_matching
+from omni_pilot.translator import resolve_and_sync_mappings
+from omni_pilot_cloud import (
+    FOOD_DB_KEY,
+    FOOD_FILES,
+    FUNCTION_NAME,
+    GEMINI_KEY_PARAMETER,
+    MAPPINGS_KEY,
+    USDA_KEY_PARAMETER,
+)
+from omni_pilot_cloud.archiver import MAX_ATTEMPTS
+from omni_pilot_cloud.errors import IngestError, WriteConflict
+from omni_pilot_cloud.food_catalog import FoodFiles, read_food_files
+from omni_pilot_cloud.indexer import reading
+from omni_pilot_cloud.store import Store, StoredObject
+
+# The metadata of both files when this function wrote them: its own mappings must not start it again.
+WRITTEN_BY_US = {"written-by": FUNCTION_NAME}
+
+# Not from days whose export lacks a needed column: their macros would count as zero and lead to a wrong match.
+_LOGGED = """
+SELECT food_name, weight_is_placeholder, ifnull(total_weight_g, 0.0) AS total_weight_g,
+    ifnull(calories_kcal, 0.0) AS calories_kcal, ifnull(protein_g, 0.0) AS protein_g, ifnull(fat_g, 0.0) AS fat_g,
+    ifnull(carbs_g, 0.0) AS carbs_g
+FROM food_log_entries JOIN food_log_days USING (date) JOIN macrofactor_exports USING (source_key)
+WHERE food_log_complete ORDER BY date, position
+"""
+
+
+class Keys(NamedTuple):
+    usda: str | None
+    gemini: str | None
+
+
+class Lookups:
+    """What the lookup step needs from outside: the keys, and the model that translates."""
+
+    def __init__(self, ssm, gemini_model: str):
+        self._ssm = ssm
+        self.gemini_model = gemini_model
+
+    def keys(self) -> Keys:
+        """Read both keys from SSM, every time, so a new one works at once. A missing or empty one is None."""
+        found = self._ssm.get_parameters(Names=[USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER], WithDecryption=True)
+        values = {parameter["Name"]: parameter["Value"].strip() for parameter in found["Parameters"]}
+        return Keys(values.get(USDA_KEY_PARAMETER) or None, values.get(GEMINI_KEY_PARAMETER) or None)
+
+
+class LookedUp(NamedTuple):
+    failed: int  # lookups to try again, those that a stop kept from being sent included
+    counts: dict[str, int]  # of what was saved and what else happened, without zeros
+    stopped: str | None  # why USDA was asked nothing more
+    broken: str | None  # why the food files can't be used, safe to log
+
+
+class _Logged(NamedTuple):
+    names: list[str]  # of all foods, in the order they are looked up
+    macros: LoggedFoods
+
+
+def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
+    """Look up every logged food that needs it, and save the database and the mappings where they changed.
+
+    What failed is counted, not raised. With a broken food file, nothing is looked up. Raises WriteConflict when S3's
+    files changed during each of MAX_ATTEMPTS attempts, and IngestError without a usable Health Index.
+    """
+    logged = _logged(store)
+    settings = {"usda_api_key": keys.usda, "gemini_api_key": keys.gemini, "gemini_model": gemini_model}
+    usda = UsdaRun(stopped=None if keys.usda else "no_key")  # for all attempts: once stopped, it stays stopped
+    counts: Counter[str] = Counter()
+    kept: set[str | int] = set()
+    base = mine = None  # the database as the last attempt read it, and as it left it
+
+    def answer(untranslated: int = 0, broken: str | None = None) -> LookedUp:
+        happened = {**counts, "gone": len(usda.gone), "kept": len(kept)}
+        return LookedUp(
+            failed=len(usda.failed) + untranslated,
+            counts={what: number for what, number in happened.items() if number},
+            stopped=usda.stopped if usda.failed else None,  # without a key, only when there was something to ask
+            broken=broken,
+        )
+
+    for _ in range(MAX_ATTEMPTS):
+        usda.failed.clear()  # every attempt goes through all foods again
+        found = {key: store.get(key) for key in FOOD_FILES}
+        files = read_food_files({key: stored and stored.body for key, stored in found.items()})
+        if files.error is not None:
+            return answer(broken=files.error)
+        theirs = found[FOOD_DB_KEY].body if found[FOOD_DB_KEY] else b"{}"
+        start = theirs
+        if mine is not None:
+            start, lost = merge_food_db(base, mine, theirs, winner="theirs")
+            kept.update(lost)
+        mappings = found[MAPPINGS_KEY].body if found[MAPPINGS_KEY] else None
+        base = theirs
+        mine, new_mappings, untranslated = _run_app(start, mappings, files.recipes, logged, settings, usda)
+        if untranslated:
+            settings["gemini_api_key"] = None  # like USDA: what it didn't answer isn't asked again in this run
+        try:
+            saved = merge_food_db(theirs, mine, theirs, winner="theirs").body
+            if saved != theirs:
+                _put(store, FOOD_DB_KEY, saved, found)
+                counts.update(_changes(files, saved))
+            if new_mappings != mappings:
+                _put(store, MAPPINGS_KEY, new_mappings, found)
+        except WriteConflict:
+            continue
+        return answer(len(untranslated))
+    raise WriteConflict("the food files in S3 kept changing")
+
+
+def _logged(store: Store) -> _Logged:
+    with reading(store) as connection:
+        if connection is not None:
+            connection.row_factory = sqlite3.Row
+            entries = [dict(row) for row in connection.execute(_LOGGED)]
+            return _Logged(sorted({entry["food_name"] for entry in entries}), logged_macros_for_matching(entries))
+    raise IngestError("no foods can be looked up without a usable Health Index")
+
+
+def _run_app(database: bytes, mappings: bytes | None, recipes: CustomFoods, logged: _Logged, settings: dict,
+             usda: UsdaRun) -> tuple[bytes, bytes | None, set[str]]:
+    """Run the app's loop on copies of the database and the mappings.
+
+    Returns both as it left them, the mappings None when there are still none, and the foods without a lookup text.
+    """
+    with TemporaryDirectory() as folder:
+        db_path, mappings_path = Path(folder) / FOOD_DB_KEY, Path(folder) / MAPPINGS_KEY
+        db_path.write_bytes(database)
+        if mappings is not None:
+            mappings_path.write_bytes(mappings)
+        without_recipe = [name for name in logged.names if name not in recipes["by_food"]]
+        texts, untranslated = resolve_and_sync_mappings(without_recipe, str(db_path), str(mappings_path), settings)
+        with TinyDB(db_path) as db:
+            enrich_all_foods(logged.names, texts, logged.macros["per_100g"], db, settings["usda_api_key"], recipes,
+                             logged.macros["weight_unknown"], usda)
+        return db_path.read_bytes(), mappings_path.read_bytes() if mappings_path.exists() else None, untranslated
+
+
+def _put(store: Store, key: str, body: bytes, found: Mapping[str, StoredObject | None]) -> None:
+    """Write the file, unless S3 no longer has what was found."""
+    stored = found[key]
+    store.put(key, body, if_match=stored.etag if stored else None, if_absent=stored is None, metadata=WRITTEN_BY_US)
+
+
+def _changes(before: FoodFiles, saved: bytes) -> Counter[str]:
+    """What a saved database has that the food files didn't. A text that only the mappings had is not new."""
+    counts = Counter(translated=len(lookup_texts(saved).keys() - before.texts.keys()))
+    entries = read_entries(saved)
+    for kind, old, new in (("matched", before.matches, entries[MATCHES]),
+                           ("ingredients", before.ingredients, entries[INGREDIENTS])):
+        for key, entry in new.items():
+            if entry == old.get(key):
+                continue
+            if entry.get("not_found"):
+                counts["not_in_usda"] += 1
+            elif _without_retinol(entry) == old.get(key):
+                counts["retinol"] += 1
+            else:
+                counts[kind] += 1
+    return counts
+
+
+def _without_retinol(entry: dict) -> dict:
+    return {**entry, "per_100g": {key: value for key, value in entry["per_100g"].items() if key != RETINOL_KEY}}

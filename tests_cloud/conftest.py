@@ -6,12 +6,15 @@ from datetime import UTC, datetime
 
 import boto3
 import pytest
+import requests
 from moto import mock_aws
 
+from omni_pilot.translator import translate_new_foods
 from omni_pilot_cloud import health_index
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.export_index import add_export
 from omni_pilot_cloud.store import Store
+from tests_cloud.food_services import FoodServices
 
 BUCKET = "omni-pilot-data"
 UPLOADED = datetime(2026, 1, 10, tzinfo=UTC)
@@ -43,6 +46,21 @@ def store(_no_real_aws) -> Store:
 def ssm(_no_real_aws):
     """SSM as moto fakes it, in the app's region."""
     return boto3.client("ssm", region_name="eu-central-1")
+
+
+@pytest.fixture
+def services(_no_real_aws):
+    """USDA and Gemini, both empty and working. No wait between two tries.
+
+    moto replaces the same method, so this one comes after it and goes before it, which `monkeypatch` wouldn't.
+    """
+    adapter = requests.adapters.HTTPAdapter
+    moto_send = adapter.send
+    fake = FoodServices(send_to_aws=lambda request, **options: moto_send(adapter(), request, **options))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(adapter, "send", lambda self, request, **options: fake.send(request, **options))
+        patch.setattr(translate_new_foods.retry, "sleep", lambda seconds: None)
+        yield fake
 
 
 @pytest.fixture

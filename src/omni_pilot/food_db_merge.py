@@ -1,9 +1,8 @@
 """Merges two versions of the food database (`food_db.json`) that come from the same one.
 
-No I/O and only the standard library, because the cloud needs it too: it reads the
-database with `read_entries` already, and will merge later. What is compared is a
-whole food (its lookup text and its match, which depend on each other) or a whole
-recipe ingredient, never a single entry of a table.
+No I/O and only the standard library, because the cloud needs it too, to save what it
+looked up. What is compared is a whole food (its lookup text and its match, which
+depend on each other) or a whole recipe ingredient, never a single entry of a table.
 """
 
 import json

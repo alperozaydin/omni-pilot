@@ -3,7 +3,7 @@ No S3.
 
 It is worked out from the app's three food files, which are always used together, because a food's state depends on
 all of them. Nothing is looked up at USDA or translated here. A broken file keeps the last valid catalog as a whole.
-This package only reads the files; they change on the user's devices and in the daily review.
+The files change on the user's devices, in the daily review and in food_lookup.py.
 
 Reasons and errors name the file and at most the number of a recipe, never a food, a recipe or a value: they end up in
 logs and in the index.
