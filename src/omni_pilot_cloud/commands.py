@@ -119,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
         except BotoCoreError as error:
             print(f"Could not log in to AWS: {type(error).__name__}")
             return 1
+        except KeyboardInterrupt:
+            print("\nCancelled. Nothing was stored.")
+            return 1
         return api_keys.set_api_keys(client)
     if arguments.command == "ingest-check":
         return ingest_check(lambda_client())

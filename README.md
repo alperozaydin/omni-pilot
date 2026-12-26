@@ -469,13 +469,14 @@ The ingest function can look up new foods by itself, with a USDA key and a Gemin
          "Action": "ssm:GetParametersByPath",
          "Resource": ["arn:aws:ssm:eu-central-1:<account-id>:parameter/",
                       "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot",
+                      "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/",
                       "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/secrets",
                       "arn:aws:ssm:eu-central-1:<account-id>:parameter/omni-pilot/secrets/*"]
        }
      ]
    }
    ```
-   Listing is denied at every level, because AWS checks only the path that is asked for: who may list `/` or `/omni-pilot` also gets the values of everything below it, even of parameters they are denied.
+   Listing is denied at every level, because AWS checks only the path that is asked for: who may list `/` or `/omni-pilot` also gets the values of everything below it, even of parameters they are denied. The `Deny` holds only while `claude` can't change its own IAM policies, or the code or the role of the ingest function.
 2. Store the keys, in a terminal of your own and with your own AWS login, not the one of `claude`:
    ```bash
    make set-api-keys
@@ -485,8 +486,12 @@ The ingest function can look up new foods by itself, with a USDA key and a Gemin
    ```bash
    aws ssm get-parameter --profile claude --region eu-central-1 --name /omni-pilot/secrets/usda_api_key --query Parameter.Name
    aws ssm get-parameter --profile claude --region eu-central-1 --name /omni-pilot/secrets/gemini_api_key --query Parameter.Name
+   aws ssm get-parameters --profile claude --region eu-central-1 --names /omni-pilot/secrets/usda_api_key /omni-pilot/secrets/gemini_api_key --query 'Parameters[].Name'
+   aws ssm get-parameter-history --profile claude --region eu-central-1 --name /omni-pilot/secrets/usda_api_key --query 'Parameters[].Name'
+   aws ssm get-parameter-history --profile claude --region eu-central-1 --name /omni-pilot/secrets/gemini_api_key --query 'Parameters[].Name'
    aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path / --query 'Parameters[].Name'
    aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path /omni-pilot --query 'Parameters[].Name'
+   aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path /omni-pilot/ --query 'Parameters[].Name'
    aws ssm get-parameters-by-path --profile claude --region eu-central-1 --recursive --path /omni-pilot/secrets --query 'Parameters[].Name'
    ```
    Each one has to fail with `AccessDeniedException` and "with an explicit deny". If one prints names instead (never a key), the policy is not right yet.

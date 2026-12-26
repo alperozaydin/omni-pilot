@@ -2,12 +2,13 @@
 import getpass
 import io
 import sys
+import traceback
 import warnings
 
 import pytest
-from botocore.exceptions import ClientError, HTTPClientError, ParamValidationError, ProfileNotFound
+from botocore.exceptions import ClientError, HTTPClientError, ProfileNotFound, ReadTimeoutError
 
-from omni_pilot_cloud import GEMINI_KEY_PARAMETER, USDA_KEY_PARAMETER, commands
+from omni_pilot_cloud import GEMINI_KEY_PARAMETER, USDA_KEY_PARAMETER, api_keys, commands
 from omni_pilot_cloud.api_keys import CannotHide, ask_hidden, set_api_keys
 from omni_pilot_cloud.food_lookup import Keys, Lookups
 
@@ -99,18 +100,60 @@ def test_the_function_can_use_every_key_that_is_stored(ssm):
 def test_an_error_of_aws_shows_only_its_code(capsys):
     ssm = FailingSsm(USDA_KEY_PARAMETER, refused(f"Value {USDA} at 'value' failed"))
     assert set_api_keys(ssm, answers(USDA, GEMINI)) == 1
-    assert printed(capsys) == "Storing the USDA key failed: ValidationException. Stored before that: nothing.\n"
+    assert printed(capsys) == "\nStoring the USDA key failed: ValidationException. Nothing was stored.\n"
     assert ssm.stored == []
 
 
-@pytest.mark.parametrize("error", [
-    ParamValidationError(report=USDA), HTTPClientError(error=USDA), RuntimeError(USDA), KeyboardInterrupt(),
+def test_an_error_of_aws_without_a_code(capsys):
+    assert set_api_keys(FailingSsm(USDA_KEY_PARAMETER, ClientError({}, "PutParameter")), answers(USDA, "")) == 1
+    assert "Storing the USDA key failed: unknown error." in printed(capsys)
+
+
+@pytest.mark.parametrize(("error", "shown"), [
+    (ReadTimeoutError(endpoint_url=GEMINI), "Stopped by an error: ReadTimeoutError."),
+    (HTTPClientError(error=GEMINI), "Stopped by an error: HTTPClientError."),
+    (RuntimeError(GEMINI), "Stopped by an error: RuntimeError."),
+    (KeyboardInterrupt(), "Cancelled."),
 ])
-def test_any_other_error_shows_only_its_kind(capsys, error):
-    assert set_api_keys(FailingSsm(USDA_KEY_PARAMETER, error), answers(USDA, "")) == 1
+def test_without_an_answer_of_aws_the_key_may_be_stored_or_not(capsys, error, shown):
+    assert set_api_keys(FailingSsm(GEMINI_KEY_PARAMETER, error), answers(USDA, GEMINI)) == 1
     output = printed(capsys)
-    assert f"failed: {type(error).__name__}." in output
-    assert USDA not in output
+    assert (f"{shown} The Gemini key may be stored or not, so run the command again. "
+            "Stored before that: the USDA key.\n") in output
+    assert "failed" not in output
+    assert USDA not in output and GEMINI not in output
+
+
+def test_the_first_key_may_be_stored_or_not(capsys):
+    assert set_api_keys(FailingSsm(USDA_KEY_PARAMETER, KeyboardInterrupt()), answers(USDA, GEMINI)) == 1
+    assert "The USDA key may be stored or not, so run the command again. Nothing was stored before that." \
+        in printed(capsys)
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, OSError])
+@pytest.mark.parametrize(("ssm_error", "second"), [
+    (refused(USDA), GEMINI), (RuntimeError(USDA), GEMINI), (None, RuntimeError(USDA)),
+])
+def test_no_key_is_in_a_traceback_when_the_output_fails(monkeypatch, stop, ssm_error, second):
+    class Closed(io.StringIO):
+        def write(self, text):
+            raise stop
+
+    monkeypatch.setattr(sys, "stdout", Closed())
+    with pytest.raises(stop) as raised:
+        set_api_keys(FailingSsm(USDA_KEY_PARAMETER, ssm_error), answers(USDA, second))
+    assert USDA not in "".join(traceback.format_exception(raised.value))
+
+
+def test_cancelling_between_the_two_keys_says_what_is_stored(ssm, monkeypatch, capsys):
+    def cancelled_once(text):
+        monkeypatch.delattr(api_keys, "print")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(api_keys, "print", cancelled_once, raising=False)
+    assert set_api_keys(ssm, answers(USDA, GEMINI)) == 1
+    assert stored(ssm) == {USDA_KEY_PARAMETER: USDA}
+    assert "Cancelled. Stored before that: the USDA key.\n" in printed(capsys)
 
 
 def test_the_second_key_fails(capsys):
@@ -165,11 +208,15 @@ def test_main_runs_the_command(ssm, monkeypatch):
     assert stored(ssm) == {USDA_KEY_PARAMETER: USDA, GEMINI_KEY_PARAMETER: GEMINI}
 
 
-def test_without_a_login_nothing_is_asked(monkeypatch, capsys):
+@pytest.mark.parametrize(("error", "shown"), [
+    (ProfileNotFound(profile="made-up-profile"), "Could not log in to AWS: ProfileNotFound\n"),
+    (KeyboardInterrupt(), "\nCancelled. Nothing was stored.\n"),
+])
+def test_without_a_client_nothing_is_asked(monkeypatch, capsys, error, shown):
     def no_client():
-        raise ProfileNotFound(profile="made-up-profile")
+        raise error
 
     monkeypatch.setattr(commands, "ssm_client", no_client)
     monkeypatch.setattr(getpass, "getpass", lambda prompt: pytest.fail("asked for a key"))
     assert commands.main(["set-api-keys"]) == 1
-    assert printed(capsys) == "Could not log in to AWS: ProfileNotFound\n"
+    assert printed(capsys) == shown
