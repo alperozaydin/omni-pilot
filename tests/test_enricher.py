@@ -1266,19 +1266,18 @@ class TestFillRetinol:
         db = TinyDB(str(tmp_path / "test_db.json"))
         fetch = mocker.patch("omni_pilot.enricher.fetch_usda_food_or_miss")
         has_key = {"retinol_mcg": None}
-        assert fill_retinol(db, Query().x == 1, has_key, 1, "k", "Food") == (has_key, None)
+        assert fill_retinol(db, Query().x == 1, has_key, 1, "k", "Food") == has_key
         no_key = {"iron_mg": 1.0}
-        assert fill_retinol(db, Query().x == 1, no_key, None, "k", "Food") == (no_key, None)
+        assert fill_retinol(db, Query().x == 1, no_key, None, "k", "Food") == no_key
         fetch.assert_not_called()
 
-    def test_miss_is_returned_and_logged_with_the_label(self, mocker, tmp_path, caplog):
+    def test_a_miss_changes_nothing_and_is_logged_with_the_label(self, mocker, tmp_path, caplog):
         db = TinyDB(str(tmp_path / "test_db.json"))
         mocker.patch("omni_pilot.enricher.fetch_usda_food_or_miss", return_value="rate_limited")
         per_100g = {"iron_mg": 1.0}
 
-        result, miss = fill_retinol(db, Query().x == 1, per_100g, 1, "k", "Rinderleber")
+        assert fill_retinol(db, Query().x == 1, per_100g, 1, "k", "Rinderleber") == per_100g
 
-        assert (result, miss) == (per_100g, "rate_limited")
         assert "Rinderleber" in caplog.text
 
 

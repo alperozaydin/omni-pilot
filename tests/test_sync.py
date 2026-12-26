@@ -226,7 +226,7 @@ def test_conflict_on_database_stops_before_mappings(tmp_path):
     assert e.value.kind == "conflict"
     msg = str(e.value)
     assert msg == (
-        "food_db.json changed in S3 since it was downloaded (another device or the daily routine "
+        "food_db.json changed in S3 since it was downloaded (the cloud, another device or the daily routine "
         "wrote it). Nothing more was uploaded."
     )
     assert [p["key"] for p in client.puts] == ["food_db.json"]
@@ -454,7 +454,7 @@ def assert_refused(food_files, key="food_db.json"):
         food_files.push()
     assert e.value.kind == "conflict"
     assert str(e.value) == (
-        f"{key} changed in S3 since it was downloaded (another device or the daily routine "
+        f"{key} changed in S3 since it was downloaded (the cloud, another device or the daily routine "
         "wrote it). Nothing more was uploaded."
     )
     assert food_files.local() == local

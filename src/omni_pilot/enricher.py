@@ -534,7 +534,7 @@ def fill_retinol(
     api_key: str,
     label: str,
     run: UsdaRun | None = None,
-) -> tuple[dict, FetchMiss | None]:
+) -> dict:
     """Add retinol to a cached profile written before it was stored.
 
     A profile without the `retinol_mcg` key (not one with a None value, which
@@ -542,28 +542,12 @@ def fill_retinol(
     re-matching, and written back to the entries `cond` selects in `table`:
     only `per_100g`, since `upsert` merges top-level fields only. A 404 stores
     None, so a gone ID is not fetched again every run; any other miss writes
-    nothing, leaving the key absent for the next run. Returns the profile to use
-    and the miss, if any. An entry without a USDA ID is left as it is.
+    nothing, leaving the key absent for the next run. Returns the profile to
+    use. An entry without a USDA ID is left as it is.
     """
     if RETINOL_KEY in per_100g or fdc_id is None:
-        return per_100g, None
+        return per_100g
     raw = fetch_usda_food_or_miss(fdc_id, api_key, run)
-    return _write_retinol(table, cond, per_100g, fdc_id, raw, label)
-
-
-def _write_retinol(
-    table: Table | TinyDB,
-    cond: QueryLike,
-    per_100g: dict,
-    fdc_id: int,
-    raw: dict | FetchMiss,
-    label: str,
-) -> tuple[dict, FetchMiss | None]:
-    """Write the outcome of a retinol fetch back.
-
-    `raw` is what `fetch_usda_food_or_miss` returned for `fdc_id`. A food stores
-    its retinol, a "gone" ID stores None, any other miss writes nothing.
-    """
     if raw == "gone":
         logger.warning("Retinol for '%s' not filled: its USDA ID %s no longer exists", label, fdc_id)
         retinol = None
@@ -571,10 +555,10 @@ def _write_retinol(
         retinol = extract_micros_from_usda(raw)[RETINOL_KEY]
     else:
         logger.warning("Retinol for '%s' not filled (USDA lookup %s); retrying next run", label, raw)
-        return per_100g, raw
+        return per_100g
     extended = {**per_100g, RETINOL_KEY: retinol}
     table.update({"per_100g": extended}, cond)
-    return extended, ("gone" if raw == "gone" else None)
+    return extended
 
 
 def _stored_ingredient(fdc_id: int, db: TinyDB, api_key: str, run: UsdaRun) -> UsdaFood | None:
@@ -589,7 +573,7 @@ def _stored_ingredient(fdc_id: int, db: TinyDB, api_key: str, run: UsdaRun) -> U
     if entry is None:
         return None
     with run.lookup(fdc_id):
-        per_100g, _ = fill_retinol(table, cond, entry["per_100g"], fdc_id, api_key, f"FDC {fdc_id}", run)
+        per_100g = fill_retinol(table, cond, entry["per_100g"], fdc_id, api_key, f"FDC {fdc_id}", run)
     return UsdaFood(
         fdc_id=fdc_id,
         usda_name=entry.get("usda_name") or "",
@@ -641,7 +625,7 @@ def _with_retinol(
     A failed fill leaves the entry as it was: the food is still used, with its
     retinol counted as zero for the run.
     """
-    per_100g, _ = fill_retinol(
+    per_100g = fill_retinol(
         db, Query().original_name == food_name, entry["per_100g"],
         entry.get("usda_fdc_id"), api_key, food_name, run,
     )

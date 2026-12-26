@@ -91,6 +91,11 @@ class TestAnalyze:
         # 298/900 = 33.1% which is < 50%, so deficient
         assert vit_a["status"] == "deficient"
 
+    def test_the_daily_average_has_two_decimals(self):
+        entries = [self._make_entry("Eggs", "2026-07-13", 111.0)]
+        result = analyze(entries, enrichment({"Eggs": {"vitamin_a_mcg": 1.2405}}), self._make_ref_ranges())
+        assert result["nutrients"]["vitamin_a_mcg"]["daily_avg"] == 1.38  # 1.376955
+
     def test_skipped_foods_excluded(self):
         entries = [
             self._make_entry("Eggs", "2026-07-13", 200.0),
@@ -126,7 +131,7 @@ class TestAnalyze:
 
         coverage = result["coverage"]
         # "You told it to ignore this", "USDA has no such food" and "USDA could
-        # not be asked" are different report lines.
+        # not be asked" are different things to tell the user.
         assert coverage["skipped_foods"] == ["Water"]
         assert coverage["not_in_usda_foods"] == ["Braun Linsen"]
         assert coverage["lookup_failed_foods"] == ["Lachs"]
@@ -202,7 +207,7 @@ class TestAnalyzeSupplements:
 
 
 class TestStatusOnShownValue:
-    """The reports show one decimal, so the status is judged on that figure."""
+    """One decimal is shown, so the status is judged on that figure."""
 
     @staticmethod
     def _vitamin_c(per_100g: float) -> dict:

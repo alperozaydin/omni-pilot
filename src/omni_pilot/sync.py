@@ -169,8 +169,8 @@ def push(client: S3Client, files: list[DataFile], state_file: str) -> list[str]:
 def _changed_in_s3(key: str) -> S3Error:
     return S3Error(
         "conflict",
-        f"{key} changed in S3 since it was downloaded (another device or the "
-        "daily routine wrote it). Nothing more was uploaded.",
+        f"{key} changed in S3 since it was downloaded (the cloud, another device "
+        "or the daily routine wrote it). Nothing more was uploaded.",
     )
 
 

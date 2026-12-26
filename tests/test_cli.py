@@ -241,8 +241,8 @@ class TestCLIPullPush:
         assert exc.value.code == 1
         out = capsys.readouterr().out
         assert (
-            "food_db.json changed in S3 since it was downloaded (another device or the daily routine "
-            "wrote it). Nothing more was uploaded. Run `make pull` (it replaces your local changes), "
+            "food_db.json changed in S3 since it was downloaded (the cloud, another device or the "
+            "daily routine wrote it). Nothing more was uploaded. Run `make pull` (it replaces your local changes), "
             "redo them, then push again." in out
         )
 
@@ -457,7 +457,23 @@ class TestCLIUpdateMapping:
         code = self.run(mocker, tmp_path, "Haferflocken", "cereals, oats, dry")
 
         assert code == 0
-        assert "so it was not checked for a recipe" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "so it was not checked for a recipe" in out
+        assert out.splitlines()[-1] == self.ONLY_LOCAL
+
+    @pytest.mark.parametrize("query", ["cereals, oats, dry", "skip"])
+    def test_with_s3_an_invalid_recipes_file_stops_the_cloud(self, mocker, tmp_path, capsys, query):
+        """The cloud looks up nothing and updates no figure while a food file is broken."""
+        fake = self.fake(mocker)
+        fake.objects["custom_foods.yaml"] = (b"caprese: [", '"rec-1"')
+
+        code = self.run(mocker, tmp_path, "Haferflocken", query, s3=self.FULL_S3)
+
+        assert code == 0
+        assert query.encode() in fake.objects["food_db.json"][0]
+        assert capsys.readouterr().out.splitlines()[-1] == (
+            "This has no effect in the cloud until custom_foods.yaml is corrected."
+        )
 
     def test_with_s3_pulls_first_and_pushes_the_change(self, mocker, tmp_path, capsys):
         fake = self.fake(mocker)

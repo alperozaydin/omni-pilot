@@ -210,6 +210,8 @@ def cmd_update_mapping(args: argparse.Namespace) -> None:
         return  # the note above says that nothing changes for it
     if s3 is None:
         print("Only the local files have changed.")
+    elif recipe_error is not None:  # the cloud uses no food file while one of them is broken
+        print("This has no effect in the cloud until custom_foods.yaml is corrected.")
     elif query == "skip":
         print("The cloud leaves it out now, which can take a few minutes.")
     else:
