@@ -130,9 +130,9 @@ USDA_FOOD_URL = "https://api.nal.usda.gov/fdc/v1/food/{fdc_id}"
 USDA_FOODS_URL = "https://api.nal.usda.gov/fdc/v1/foods"
 USDA_GROUP = 20  # IDs per request; USDA takes no more
 # Ingredients of custom foods, keyed by FDC ID. An ID always names the same
-# food, so entries here are never invalidated. The one change an entry can see is
-# a missing value being filled in (retinol, `fill_retinol`); the food it names
-# never changes.
+# food, so entries here don't expire. One changes only when a missing value is
+# filled in (retinol, `fill_retinol`) or when it is damaged and fetched again;
+# the food it names never changes.
 USDA_FOODS_TABLE = "usda_foods"
 
 

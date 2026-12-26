@@ -609,7 +609,7 @@ class TestNotFoundCache:
         assert entry["match_version"] == MATCH_VERSION
 
     def test_a_food_found_later_keeps_the_marks_of_its_not_found_record(self, usda, tmp_path):
-        # Without them, a merge would take their absence for a person's edit and refuse the next push
+        # Without them, their absence would read as a person's edit, and a push that changed this food too be refused
         db = self._db(tmp_path, {
             **self._not_found(days_old=NOT_FOUND_TTL_DAYS, deferred_query="beans", deferred_reason="impossible"),
             "usda_query": "beans", "left_over": 1,

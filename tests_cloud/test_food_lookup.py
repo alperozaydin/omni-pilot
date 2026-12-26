@@ -422,7 +422,8 @@ def test_the_recipes_are_never_written(store, services, monkeypatch):
 
 
 def test_push_works_after_the_cloud_found_a_deferred_food(store, services, tmp_path):
-    """The daily review had left a food for the user that wasn't in USDA. A person approves another one meanwhile."""
+    """The daily review had left a food for the user that wasn't in USDA. Meanwhile, a review on a device adds the
+    reason to the mark, and approves another food. If the cloud dropped the mark, the push would be refused."""
     log(store, BEANS, CORN)
     put_all(store, food_files({BEANS: {"text": "beans, raw", "not_found": True, "deferred_query": "beans, raw"},
                                CORN: {"text": "corn, raw", "usda_id": 502, **MATCH}}))
@@ -432,15 +433,17 @@ def test_push_works_after_the_cloud_found_a_deferred_food(store, services, tmp_p
     sync.pull(client, files, state)
 
     assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"matched": 1}, None, None, saved=True)
+    match = database(store).matches[BEANS]
+    assert (match["usda_fdc_id"], match["deferred_query"]) == (501, "beans, raw")
     local = tmp_path / FOOD_DB_KEY
     whole = json.loads(local.read_bytes())
+    whole["_default"]["1"]["deferred_reason"] = "no_macros"
     whole["_default"]["2"]["reviewed_fdc_id"] = 502
     local.write_text(json.dumps(whole))
     sync.push(client, files, state)
 
     matches = database(store).matches
-    assert (matches[BEANS]["usda_fdc_id"], matches[CORN]["reviewed_fdc_id"]) == (501, 502)
-    assert matches[BEANS]["deferred_query"] == "beans, raw"
+    assert (matches[BEANS]["deferred_reason"], matches[CORN]["reviewed_fdc_id"]) == ("no_macros", 502)
 
 
 def test_the_keys_are_read_from_ssm(ssm):
