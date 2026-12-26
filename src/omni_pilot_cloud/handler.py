@@ -6,13 +6,14 @@ import logging
 import os
 import time
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import cache
 from urllib.parse import unquote_plus
 
 import boto3
 
 from omni_pilot_cloud import GEMINI_MODEL_SETTING, MICRONUTRIENTS_SETTING, TRIGGER_PREFIXES
+from omni_pilot_cloud.analyze_job import Answer, analyze
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.food_lookup import Lookups
 from omni_pilot_cloud.ingest_check import Topic, check
@@ -54,6 +55,8 @@ def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | N
     if event.get("command") == "rebuild":
         result = run_rebuild(store)
         return {"workouts": result.workouts, "exports": result.exports, "failed": result.failed}
+    if event.get("command") == "analyze":
+        return _run_analysis(event, store, lookups)
     objects = _new_objects(event)
     if not objects:
         raise IngestError("unknown event")
@@ -85,6 +88,26 @@ def _run_check(store: Store, topic: Topic | None, now: datetime, lookups: Lookup
         emailed=checked.emailed)
     return {"repaired": checked.repaired, "emailed": checked.emailed,
             "problems": [{"text": one.text, "advice": one.advice} for one in checked.problems]}
+
+
+def _run_analysis(event: dict, store: Store, lookups: Lookups | None) -> Answer:
+    """The event has the last day and, for named days, the first one. A refusal is an answer, no error."""
+    started = time.monotonic()
+    failure = None
+    try:
+        first = event["first"] and date.fromisoformat(event["first"])
+        answer, reason = analyze(store, lookups, first, date.fromisoformat(event["last"]))
+    except Exception as error:  # noqa: BLE001 - its own text must not reach the log
+        failure = describe(error)
+    if failure:
+        log("analyze", "failed", started, **failure)
+        raise IngestError(f"the analysis failed: {failure['error']}")
+    analysis = answer["analysis"]
+    if analysis is None:
+        log("analyze", "refused", started, reason=reason)
+    else:
+        log("analyze", "shown", started, not_counted=len(analysis["periods"][-1]["not_counted"]) or None)
+    return answer
 
 
 def _new_objects(event: dict) -> list[tuple[str, str | None]]:

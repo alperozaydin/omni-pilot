@@ -56,8 +56,8 @@ def test_compiled_packages_are_for_lambda(builds, name):
 
 def test_each_function_has_only_the_code_of_the_app_it_uses(builds):
     held = {name: sorted(path.name for path in (builds[0] / name / "omni_pilot").glob("*.py")) for name in NAMES}
-    ingest = ["__init__.py", "analysis_inputs.py", "config.py", "custom_foods.py", "enricher.py", "food_db_merge.py",
-              "food_entries.py", "macrofactor.py", "matcher.py", "parser.py", "translator.py"]
+    ingest = ["__init__.py", "analysis_inputs.py", "analyzer.py", "config.py", "custom_foods.py", "enricher.py",
+              "food_db_merge.py", "food_entries.py", "macrofactor.py", "matcher.py", "parser.py", "translator.py"]
     server = ["__init__.py", "analysis_inputs.py", "analyzer.py", "matcher.py"]
     assert held == {"ingest": ingest, "server": server}
 

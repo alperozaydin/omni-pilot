@@ -226,7 +226,7 @@ def analyze(store: Store, lookups: Lookups | None, first: date | None, last: dat
 - `NoFigures` → its text and its `reason`.
 - `handler.run` logs one line after the one of the lookup step: `log("analyze", outcome, started, reason=…, not_counted=…)`. The outcome is `shown`, `refused` or `failed`, and `not_counted` is the number of foods in the longest period, left out when zero. It returns the `Answer`. A crash logs `describe(error)` and raises `IngestError(f"the analysis failed: {failure['error']}")`, like `_run_check`.
 
-- [ ] **Step 1: Failing tests** in `test_analyze_job.py`, with the fixtures `store`, `lookups`, `services`, and exports and config files delivered with `deliver`:
+- [x] **Step 1: Failing tests** in `test_analyze_job.py`, with the fixtures `store`, `lookups`, `services`, and exports and config files delivered with `deliver`:
   - `test_a_new_food_is_looked_up_and_counted`: `not_counted == []`, and the food's vitamin C is in the row.
   - `test_the_figures_come_although_lookups_failed`, parametrized: USDA `"timeout"`, `"wrong key"`, 429; Gemini `"wrong key"`; a key deleted from SSM; a broken recipe file; an SSM client that raises. Each gives an `analysis`, and the whole `LookupTrouble` by `==`.
   - `test_a_file_that_only_the_index_refuses`: a number SQLite can't store (see `test_what_sqlite_refuses_in_a_food_file_is_a_broken_file`) → `broken` has its reason.
@@ -236,11 +236,11 @@ def analyze(store: Store, lookups: Lookups | None, first: date | None, last: dat
   - `test_switched_off`: refused, `services` got no request, no key read, no object written.
   - `test_no_status_and_no_email`: `index/status.json` keeps its version.
   - `test_the_same_figures_as_the_tool` belongs to Task 4.
-- [ ] **Step 2: Failing tests** in `test_handler.py`: `test_the_analyze_command` (the lines are the lookup's and `{"job": "analyze", "outcome": "shown"}`), `test_a_refused_analysis_is_no_error` (outcome `refused`, `reason`, nothing raised), `test_a_failed_analysis` (`full_analysis` patched to raise `KeyError("SECRET")` → `IngestError` "the analysis failed: KeyError"), `test_the_analysis_logs_nothing_private` (made-up food, recipe and the dates asked for in none of the lines, for shown, refused and failed), and `analyze` in the test of the switch turned off.
-- [ ] **Step 3: Run** both files, expect the new tests to FAIL.
-- [ ] **Step 4: Implement.** In `infra/build.sh`, `ingest` gets `analyzer` from the app and `micronutrients`, `shown_figures`, `full_analysis`, `analyze_job`. `test_each_function_has_only_the_code_of_the_app_it_uses` gets `analyzer.py` for `ingest`.
-- [ ] **Step 5: Run** the cloud and the infra tests, expect PASS.
-- [ ] **Step 6: Commit** `feat: analyze the archived history in the ingest function (BAR-193)`
+- [x] **Step 2: Failing tests** in `test_handler.py`: `test_the_analyze_command` (the lines are the lookup's and `{"job": "analyze", "outcome": "shown"}`), `test_a_refused_analysis_is_no_error` (outcome `refused`, `reason`, nothing raised), `test_a_failed_analysis` (`full_analysis` patched to raise `KeyError("SECRET")` → `IngestError` "the analysis failed: KeyError"), `test_the_analysis_logs_nothing_private` (made-up food, recipe and the dates asked for in none of the lines, for shown, refused and failed), and `analyze` in the test of the switch turned off.
+- [x] **Step 3: Run** both files, expect the new tests to FAIL.
+- [x] **Step 4: Implement.** In `infra/build.sh`, `ingest` gets `analyzer` from the app and `micronutrients`, `shown_figures`, `full_analysis`, `analyze_job`. `test_each_function_has_only_the_code_of_the_app_it_uses` gets `analyzer.py` for `ingest`.
+- [x] **Step 5: Run** the cloud and the infra tests, expect PASS.
+- [x] **Step 6: Commit** `feat: analyze the archived history in the ingest function (BAR-193)`
 
 ---
 
