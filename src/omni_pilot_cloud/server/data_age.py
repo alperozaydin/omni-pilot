@@ -6,7 +6,15 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 from omni_pilot_cloud.days import day
-from omni_pilot_cloud.open_problems import Data, config_problem_id
+from omni_pilot_cloud.health_index import waiting_foods
+from omni_pilot_cloud.open_problems import (
+    FOOD_FILE,
+    FOOD_KINDS,
+    Data,
+    Problem,
+    config_problem_id,
+    food_file_problem_id,
+)
 
 _MOST_NAMED = 3  # problems in one line; the rest is counted
 
@@ -26,7 +34,7 @@ def data_age(connection: sqlite3.Connection, data: Collection[Data] = (), first:
     """The day of the workout that started last, the last day any export covers and its latest Strength Session.
 
     `data` and the days from `first` to `last` are what the question is about (None: no limit). An open problem that
-    affects them is named, except one about a config file that is valid in the index by now.
+    affects them is named, unless the index shows that it is solved by now.
     """
     workout = connection.execute("SELECT date FROM watch_workouts ORDER BY start_utc DESC, workout_id DESC LIMIT 1")
     [nutrition] = connection.execute("SELECT MAX(date) FROM daily_nutrition_logs").fetchone()
@@ -39,8 +47,7 @@ def _problem_line(connection: sqlite3.Connection, data: Collection[Data], first:
                   last: str | None) -> str | None:
     problems = getattr(connection, "problems", ())  # a server's IndexConnection has them
     touching = [one for one in problems if one.note is not None and one.touches(data, first, last)]
-    solved = {config_problem_id(row["source_key"]) for row in connection.execute(
-        "SELECT source_key FROM config_files WHERE state = 'ok'")} if touching else set()
+    solved = _solved(connection, touching, first, last) if touching else set()
     notes = [one.note for one in touching if one.id not in solved]
     if not notes:
         return None
@@ -48,6 +55,19 @@ def _problem_line(connection: sqlite3.Connection, data: Collection[Data], first:
     if len(notes) > _MOST_NAMED:
         named.append(f"and {len(notes) - _MOST_NAMED} more")
     return f"Open problem{'' if len(notes) == 1 else 's'}: {'; '.join(named)}."
+
+
+def _solved(connection: sqlite3.Connection, problems: list[Problem], first: str | None, last: str | None) -> set[str]:
+    """The IDs of those that a file or a lookup has solved since the last check."""
+    solved = {config_problem_id(row["source_key"]) for row in connection.execute(
+        "SELECT source_key FROM config_files WHERE state = 'ok'")}
+    food = [one for one in problems if one.kind in FOOD_KINDS]
+    if food:
+        invalid = {food_file_problem_id(row["source_key"]) for row in connection.execute(
+            "SELECT source_key FROM food_files WHERE state = 'invalid'")}
+        none_missing = not waiting_foods(connection, first, last)
+        solved |= {one.id for one in food if (one.id not in invalid if one.kind == FOOD_FILE else none_missing)}
+    return solved
 
 
 def data_age_line(age: DataAge) -> str:

@@ -8,10 +8,18 @@ from datetime import date, timedelta
 import pytest
 
 from omni_pilot.enricher import USDA_NUTRIENT_MAP
-from omni_pilot_cloud import RANGES_KEY, RECIPES_KEY, SUPPLEMENTS_KEY
+from omni_pilot_cloud import FOOD_FILES, RANGES_KEY, RECIPES_KEY, SUPPLEMENTS_KEY
 from omni_pilot_cloud.config_files import refuse_config, replace_config
+from omni_pilot_cloud.food_catalog import read_food_files, update_catalog
 from omni_pilot_cloud.micronutrients import analyze_periods
-from omni_pilot_cloud.open_problems import Affected, Problem, config_problem_id
+from omni_pilot_cloud.open_problems import (
+    FOOD_FILE,
+    FOOD_KINDS,
+    Affected,
+    Problem,
+    config_problem_id,
+    food_file_problem_id,
+)
 from omni_pilot_cloud.server.answer import MAX_CHARACTERS, ReadableError
 from omni_pilot_cloud.server.formats import one_line
 from omni_pilot_cloud.server.get_micronutrients import get_micronutrients
@@ -875,3 +883,53 @@ def test_a_problem_that_is_solved_is_not_named(tmp_path):
     set_missing(connection, RANGES_KEY)
     assert "\nOpen problems: supplements.yaml is broken; reference_ranges.yaml is broken; a made-up note.\n" in str(
         readable_error(connection))
+
+
+def test_a_food_file_that_is_valid_by_now_is_not_named(tmp_path):
+    connection = of_bread(tmp_path, {"iron_mg": 1})
+    connection.problems = tuple(
+        Problem(food_file_problem_id(key), FOOD_FILE, True, "Text.", "Advice.", f"{key} can't be used",
+                (Affected("micronutrients"),)) for key in FOOD_FILES)
+    assert "Open problem" not in get_micronutrients(connection, TODAY)
+    connection.execute("UPDATE food_files SET state = 'invalid', reason = 'x' WHERE source_key = ?", (RECIPES_KEY,))
+    assert "\nOpen problem: custom_foods.yaml can't be used.\n" in get_micronutrients(connection, TODAY)
+
+
+def food_problem(kind: str) -> Problem:
+    """As the check found it when the tea and the soup were missing."""
+    return Problem(kind, kind, True, "Text.", "Advice.", f"a note about {kind}", (
+        Affected("micronutrients", back(20), back(20)), Affected("micronutrients", back(0), back(0))))
+
+
+@pytest.mark.parametrize("kind", sorted(FOOD_KINDS - {FOOD_FILE}))
+@pytest.mark.parametrize("missing", [{}, {"text": "tea"}], ids=["untranslated", "lookup_failed"])
+def test_a_food_problem_is_named_only_while_a_food_is_missing(tmp_path, kind, missing):
+    """The soup was eaten 20 days ago, the tea today."""
+    known = {"Test Bread": {"nutrients": {"iron_mg": 1}}}
+    log = [*eaten("Test Bread", *range(28)), *eaten("Test Soup", 20), *eaten("Test Tea", 0)]
+
+    def update(foods: dict) -> None:
+        files = food_files(foods)
+        update_catalog(connection, read_food_files(files), dict.fromkeys(files, '"e"'))
+
+    connection = connect(tmp_path, export_file(foods=log), food=food_files(known))
+    connection.problems = (food_problem(kind),)
+    note = f"\nOpen problem: a note about {kind}.\n"
+    update({**known, "Test Tea": missing, "Test Soup": missing})
+    assert note in get_micronutrients(connection, TODAY, None, back(3))
+    assert "Open problem" not in get_micronutrients(connection, TODAY, None, back(10), back(5))  # not affected
+
+    update({**known, "Test Tea": {"nutrients": {}}, "Test Soup": missing})
+    assert "Open problem" not in get_micronutrients(connection, TODAY, None, back(3))
+    assert note in get_micronutrients(connection, TODAY, None, back(25))
+
+    update({**known, "Test Tea": {"nutrients": {}}, "Test Soup": {"text": "soup", "not_found": True}})
+    assert "Open problem" not in get_micronutrients(connection, TODAY, None, back(25))
+
+
+def test_without_a_catalog_every_food_is_missing(tmp_path):
+    """As in the list of the foods that aren't counted."""
+    connection = of_bread(tmp_path, {"iron_mg": 1})
+    connection.problems = (food_problem("lookups"),)
+    connection.execute("DELETE FROM food_catalog")
+    assert "\nOpen problem: a note about lookups.\n" in str(readable_error(connection))

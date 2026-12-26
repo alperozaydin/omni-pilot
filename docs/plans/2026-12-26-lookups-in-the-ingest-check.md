@@ -320,11 +320,11 @@ The reason in `food_files` starts with `<key>: `, which the text leaves out. An 
 - `missing_id`, `api_key`, `failing_foods`, `lookups`: left out when no food logged from `first` to `last` is `lookup_failed` or `untranslated`. A logged food without a row in the catalog counts as `lookup_failed`, as in `micronutrients.py`.
 - Everything else as today.
 
-- [ ] **Step 1: Failing tests:** in `test_server_get_micronutrients.py`, beside `test_a_problem_that_is_solved_is_not_named`: one test per rule, with the problem named before and left out after the change, and with a missing food only on a day outside of the question. In `test_integration.py`: `test_a_problem_solved_after_the_check_is_not_named`: a check with a wrong Gemini key, the answer has `Open problem: Gemini rejects the API key, so new foods aren't counted.`, the other nine tools don't; then the key works, a new export arrives, and without another check the line is gone.
-- [ ] **Step 2: Run** both files, expect FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the cloud and the infra tests, expect PASS.
-- [ ] **Step 5: Commit** `feat: name a food problem in answers only while it lasts (BAR-192)`
+- [x] **Step 1: Failing tests:** in `test_server_get_micronutrients.py`, beside `test_a_problem_that_is_solved_is_not_named`: one test per rule, with the problem named before and left out after the change, and with a missing food only on a day outside of the question. In `test_integration.py`: `test_a_problem_solved_after_the_check_is_not_named`: a check with a wrong Gemini key, the answer has `Open problem: Gemini rejects the API key, so new foods aren't counted.`, the other nine tools don't; then the key works, a new export arrives, and without another check the line is gone.
+- [x] **Step 2: Run** both files, expect FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** the cloud and the infra tests, expect PASS.
+- [x] **Step 5: Commit** `feat: name a food problem in answers only while it lasts (BAR-192)`
 
 ---
 

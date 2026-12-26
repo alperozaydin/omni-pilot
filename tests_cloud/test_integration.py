@@ -29,6 +29,7 @@ from tests_cloud.helpers import (
     lift,
     muscle_sheets,
     quick_day,
+    s3_error,
     s3_event,
     sample_run,
     simple_document,
@@ -755,9 +756,9 @@ def morning(store, clock, check, lookups):
     """morning() runs the next day's check with the switch on, and returns the emails it sent. Only foods can be a
     problem."""
     share(store, TWO_MONTHS)
-    arrive(store, ("workouts/a.json", sample_run()),
-           *((f"workouts/{day}.json", simple_document(f"ON-{day}", start=f"2026-01-{day}T07:00:00+01:00"))
-             for day in (10, 14, 18)))
+    watch_the_day(store)
+    arrive(store, *((f"workouts/{day}.json", simple_document(f"ON-{day}", start=f"2026-01-{day}T07:00:00+01:00"))
+                    for day in (10, 14, 18)))
 
     seen: list[str] = []
 
@@ -772,13 +773,15 @@ def morning(store, clock, check, lookups):
 
 def test_a_broken_recipe_file_is_emailed_until_it_is_corrected(store, lookups, services, usda_foods, morning,
                                                                ask_micronutrients):
+    services.texts["Test Salad"] = "salad"  # not in USDA
+    share(store, eaten("Test Beans", "Test Salad"), lookups=lookups)
     upload(store, "custom_foods.yaml", BROKEN_RECIPES)
-    with pytest.raises(IngestError):
-        share(store, eaten("Test Beans", "Test Salad"), lookups=lookups)
     [email] = morning()
     assert email.startswith("NEW\n\ncustom_foods.yaml can't be used: recipe 1 isn't valid.\n")
     assert "`make push`" in email
-    assert morning() == []
+    assert ("\nOpen problem: custom_foods.yaml can't be used, so changes to foods don't count yet.\n"
+            in ask_micronutrients())
+    assert [len(morning()) for _ in range(7)] == [0] * 6 + [1]
 
     upload(store, "custom_foods.yaml", food_files({}, {"SECRET salad": {
         "foods": ["Test Salad"], "ingredients": {502: 1}}})["custom_foods.yaml"])
@@ -798,6 +801,51 @@ def test_a_missing_id_in_a_recipe_that_was_never_logged(store, lookups, services
     answer = ask_micronutrients()
     assert shown(answer)[0] == "25 mg" and "Open problem" not in answer
     assert "7777" not in email and "SECRET" not in email
+
+
+@pytest.mark.parametrize(("cause", "mornings", "email_text", "note"), [
+    ("missing ID", 1, "Recipe 1 in custom_foods.yaml uses a USDA food that no longer exists.",
+     "a recipe uses a USDA food that no longer exists, so its foods aren't counted"),
+    ("outage", 3, "1 food still can't be looked up or translated after 3 mornings or more.",
+     "1 food still can't be looked up, so it isn't counted"),
+    ("crash", 3, "The food lookups haven't worked for 3 mornings: ClientError AccessDenied.",
+     "the food lookups don't work at the moment, so new foods aren't counted"),
+])
+def test_a_food_problem_is_emailed_weekly_and_named_in_answers(
+        store, services, usda_foods, morning, ask_micronutrients, monkeypatch, cause, mornings, email_text, note):
+    recipe = {"SECRET salad": {"foods": ["Test Corn"], "ingredients": {7777: 1}}} if cause == "missing ID" else None
+    arrive_foods(store, OATS, recipe)
+    share(store, eaten("Test Porridge", "Test Corn", sets=(strength_set("2026-01-05"),)))
+    services.usda = "timeout" if cause == "outage" else 200
+    if cause == "crash":
+        monkeypatch.setattr(Lookups, "keys", Mock(side_effect=s3_error("AccessDenied")))
+
+    *quiet, [email] = [morning() for _ in range(mornings)]
+    assert quiet == [[]] * (mornings - 1)
+    assert email.startswith(f"NEW\n\n{email_text}\n")
+    assert f"\nOpen problem: {note}.\nData has arrived" in ask_micronutrients()
+    assert [text for text in nine_answers(ask_micronutrients) if "Open problem" in text] == []
+    *quiet, [reminder] = [morning() for _ in range(7)]
+    assert quiet == [[]] * 6 and reminder.startswith("STILL OPEN\n\n")
+    assert "SECRET" not in email + reminder and "Test Corn" not in email + reminder
+
+
+def test_a_problem_solved_after_the_check_is_not_named(store, lookups, services, usda_foods, morning,
+                                                       ask_micronutrients):
+    services.gemini = "wrong key"
+    with pytest.raises(IngestError):
+        share(store, eaten("Test Beans", "Test Porridge", sets=(strength_set("2026-01-05"),)), lookups=lookups)
+    upload(store, FOOD_DB_KEY, food_files(OATS)[FOOD_DB_KEY])
+    [email] = morning()
+    assert "Gemini rejects the API key, so new foods can't be translated.\n" in email
+    line = "\nOpen problem: Gemini rejects the API key, so new foods aren't counted.\nData has arrived"
+    assert line in ask_micronutrients()
+    assert [text for text in nine_answers(ask_micronutrients) if "Open problem" in text] == []
+
+    services.gemini = 200
+    share(store, eaten("Test Beans", "Test Porridge", made="2026-01-06T10:00:00"), lookups=lookups)
+    assert "Open problem" not in ask_micronutrients()
+    assert "api_key:gemini" in store.get("index/status.json").body.decode()
 
 
 def test_a_changed_recipe_or_text_needs_no_export(store, lookups, services, usda_foods, ask_micronutrients):
