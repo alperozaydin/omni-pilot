@@ -68,7 +68,7 @@ Vitamin A: most from carrots 48%, eggs 21%, feta 9%.
 
 - Only with `nutrients`: the 3 foods with the largest amounts. A custom food is one food.
 - The shares are of the whole daily amount, supplement included. The supplement isn't one of the 3; it has its own column.
-- `Vitamin D: none from food.` when no counted food has any.
+- `Vitamin D: none from food.` when no food has any. When USDA lacks a value for some of the food, it reads `Vitamin D: no known amount from food.`, because a missing value isn't zero.
 - A nutrient above a limit that covers all of its intake names its sources once, in this line. One above a limit for retinol keeps the sources of the retinol too.
 
 ### Doubts
