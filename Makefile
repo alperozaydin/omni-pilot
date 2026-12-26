@@ -1,6 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix sync-iphone infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config mcp-token mcp-token-remove set-api-keys
-
-ICLOUD_DEST := $(HOME)/Library/Mobile Documents/iCloud~is~workflow~my~workflows/Documents/omni-pilot
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config mcp-token mcp-token-remove set-api-keys
 
 # A variable's text exactly as typed, single-quoted for the shell: $(value) keeps make from
 # expanding $ in it, and each ' becomes '"'"'. Food names can hold quotes, colons and $.
@@ -16,7 +14,6 @@ help:
 	@echo "  make test-cloud          - Run the tests of the cloud backend and its AWS stacks"
 	@echo "  make lint                - Lint code with ruff"
 	@echo "  make lint-fix            - Lint and auto-fix issues with ruff"
-	@echo "  make sync-iphone         - Sync repo code to iCloud for the a-Shell (iPhone) copy"
 	@echo "  make infra-diff          - Build the functions and show pending changes to the AWS stacks (STACK=<name> for one)"
 	@echo "  make infra-deploy        - Build the functions and deploy the AWS stacks (STACK=<name> for one)"
 	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
@@ -101,25 +98,3 @@ endif
 
 set-api-keys:
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands set-api-keys
-
-sync-iphone:
-	uv pip compile pyproject.toml -o requirements.txt
-	rsync -av --delete \
-		--exclude='.git/' \
-		--exclude='.venv/' \
-		--exclude='__pycache__/' \
-		--exclude='*.pyc' \
-		--exclude='.DS_Store' \
-		--exclude='reports/' \
-		--exclude='.worktrees/' \
-		--exclude='data/' \
-		--exclude='infra/' \
-		--exclude='src/omni_pilot_cloud/' \
-		--exclude='tests_cloud/' \
-		--exclude='db/' \
-		--exclude='config/settings.yaml' \
-		--exclude='config/food_mappings.yaml' \
-		--exclude='config/supplements.yaml' \
-		--exclude='config/custom_foods.yaml' \
-		--exclude='config/exercise_aliases.yaml' \
-		./ "$(ICLOUD_DEST)/"

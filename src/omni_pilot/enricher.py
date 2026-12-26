@@ -559,7 +559,7 @@ def _write_retinol(
     raw: dict | FetchMiss,
     label: str,
 ) -> tuple[dict, FetchMiss | None]:
-    """Write the outcome of a retinol fetch back: the one place that rule lives.
+    """Write the outcome of a retinol fetch back.
 
     `raw` is what `fetch_usda_food_or_miss` returned for `fdc_id`. A food stores
     its retinol, a "gone" ID stores None, any other miss writes nothing.
@@ -575,90 +575,6 @@ def _write_retinol(
     extended = {**per_100g, RETINOL_KEY: retinol}
     table.update({"per_100g": extended}, cond)
     return extended, ("gone" if raw == "gone" else None)
-
-
-class BackfillReport(TypedDict):
-    filled: int
-    no_usda_id: list[str]
-    failed: list[str]
-    gone: list[str]
-    rate_limited: bool
-    stopped_after_failures: bool
-
-
-BACKFILL_MAX_CONSECUTIVE_FAILURES = 5
-BACKFILL_PROGRESS_EVERY = 25
-
-
-def backfill_retinol(
-    db: TinyDB, api_key: str, progress: Callable[[int, int], None] | None = None
-) -> BackfillReport:
-    """Fill retinol into every cached profile that lacks it, fetching each USDA ID once.
-
-    Covers the matches of the main table (not-found records have no profile and
-    are skipped) and then the `usda_foods` entries. An ID shared by several
-    entries is fetched once and written to each. After a rate-limit answer, or
-    `BACKFILL_MAX_CONSECUTIVE_FAILURES` failed fetches in a row, nothing more is
-    fetched (the entries not reached are left without the key, not listed as
-    failed); what was filled stays written. `progress(done, total)` is called
-    after every `BACKFILL_PROGRESS_EVERY` fetches, `total` being the distinct
-    IDs to fetch.
-    """
-    report = BackfillReport(
-        filled=0, no_usda_id=[], failed=[], gone=[], rate_limited=False, stopped_after_failures=False
-    )
-    fetched: dict[int, dict | FetchMiss] = {}
-    sources: list[tuple[Table | TinyDB, list[dict]]] = [
-        (db, db.all()),
-        (db.table(USDA_FOODS_TABLE), db.table(USDA_FOODS_TABLE).all()),
-    ]
-    total = len({
-        e["usda_fdc_id"] if table is db else e["fdc_id"]
-        for table, entries in sources
-        for e in entries
-        if isinstance(e.get("per_100g"), dict)
-        and RETINOL_KEY not in e["per_100g"]
-        and (e.get("usda_fdc_id") if table is db else e["fdc_id"]) is not None
-    })
-    failures_in_a_row = 0
-    for table, entries in sources:
-        for entry in entries:
-            per_100g = entry.get("per_100g")
-            if not isinstance(per_100g, dict) or RETINOL_KEY in per_100g:
-                continue
-            if table is db:
-                label, fdc_id = entry["original_name"], entry.get("usda_fdc_id")
-                cond = Query().original_name == label
-            else:
-                label, fdc_id = f"FDC {entry['fdc_id']}", entry["fdc_id"]
-                cond = Query().fdc_id == fdc_id
-            if fdc_id is None:
-                report["no_usda_id"].append(label)
-                continue
-            if fdc_id not in fetched:
-                if report["rate_limited"] or report["stopped_after_failures"]:
-                    continue
-                fetched[fdc_id] = fetch_usda_food_or_miss(fdc_id, api_key)
-                if progress is not None and len(fetched) % BACKFILL_PROGRESS_EVERY == 0:
-                    progress(len(fetched), total)
-                if fetched[fdc_id] == "failed":
-                    failures_in_a_row += 1
-                    if failures_in_a_row >= BACKFILL_MAX_CONSECUTIVE_FAILURES:
-                        report["stopped_after_failures"] = True
-                elif fetched[fdc_id] != "rate_limited":
-                    failures_in_a_row = 0
-            raw = fetched[fdc_id]
-            if raw == "rate_limited":
-                report["rate_limited"] = True
-                continue
-            _, miss = _write_retinol(table, cond, per_100g, fdc_id, raw, label)
-            if miss == "gone":
-                report["gone"].append(label)
-            elif miss is not None:
-                report["failed"].append(label)
-            else:
-                report["filled"] += 1
-    return report
 
 
 def _stored_ingredient(fdc_id: int, db: TinyDB, api_key: str, run: UsdaRun) -> UsdaFood | None:

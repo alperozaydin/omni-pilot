@@ -17,7 +17,6 @@ from omni_pilot.config import (
 )
 from omni_pilot.custom_foods import CustomFoodsError, load_custom_foods
 from omni_pilot.macrofactor import MacroFactorError
-from omni_pilot.net import prefer_ipv4_connections
 from omni_pilot.parser import food_names_in_exports
 from omni_pilot.s3 import S3Client, S3Error
 from omni_pilot.sync import (
@@ -217,7 +216,6 @@ def cmd_update_mapping(args: argparse.Namespace) -> None:
 
 def main() -> None:
     """Main CLI entry point."""
-    prefer_ipv4_connections()
     logging.basicConfig(
         level=logging.INFO,
         format="%(levelname)s: %(message)s",
