@@ -9,6 +9,7 @@ import pytest
 
 from omni_pilot_cloud import RANGES_KEY, RECIPES_KEY, SUPPLEMENTS_KEY
 from omni_pilot_cloud.config_files import refuse_config, replace_config
+from omni_pilot_cloud.micronutrients import analyze_periods
 from omni_pilot_cloud.open_problems import Affected, Problem, config_problem_id
 from omni_pilot_cloud.server.answer import MAX_CHARACTERS, ReadableError
 from omni_pilot_cloud.server.get_micronutrients import get_micronutrients
@@ -89,15 +90,16 @@ def test_the_sample_answer(tmp_path):
     assert get_micronutrients(connection, TODAY) == """\
 5 nutrients from food and supplements, per day, up to Mon 5 Jan 2026.
 Each is averaged over its own number of fully logged days.
-Nutrient  | Per day        | Target  | Share | Status           | Period        | Supplement
-Sodium    | 2900 mg        | 1500 mg | 193%  | above limit      | 7 days        |
-Vitamin D | at least 6 mcg | 20 mcg  | 30%   | far below target | 19 of 28 days | 5 mcg
-Vitamin C | 99.5 mg        | 110 mg  | 90%   | below target     | 7 days        |
-Calcium   | 1000 mg        | 1000 mg | 100%  | ok               | 7 days        |
-Iron      | 12 mg          | 11 mg   | 109%  | ok               | 19 of 28 days |
+Nutrient  | Per day                           | Target  | Share | Status           | Period        | Supplement
+Sodium    | 2900 mg                           | 1500 mg | 193%  | above limit      | 7 days        |
+Vitamin D | at least 6 mcg (USDA data: 12.3%) | 20 mcg  | 30%   | far below target | 19 of 28 days | 5 mcg
+Vitamin C | 99.5 mg                           | 110 mg  | 90%   | below target     | 7 days        |
+Calcium   | 1000 mg                           | 1000 mg | 100%  | ok               | 7 days        |
+Iron      | 12 mg                             | 11 mg   | 109%  | ok               | 19 of 28 days |
 
 Sodium: 2900 mg a day is above the limit of 2300 mg. Most from: bread 31%, feta 18%, olives 9%.
-"At least" means that USDA has no value for some of the foods eaten, so the true amount can only be higher.
+"At least" means that some of the foods eaten weren't counted or that USDA has no value for them, so the true \
+amount can only be higher. "USDA data" is the share of the food, by weight, that has a value.
 
 7 days: Mon 29 Dec 2025 to Sun 4 Jan 2026.
 Left out: Mon 5 Jan 2026 (no data).
@@ -217,12 +219,70 @@ def test_at_least_only_below_target(tmp_path):
     answer = get_micronutrients(connection, TODAY)
     found = rows(answer)
     assert [found[name][0] for name in ("Vitamin C", "Calcium", "Zinc", "Sodium", "Potassium")] == [
-        "11 mg", "1000 mg", "at least 7 mg", "2400 mg", "at least 0 mg"]
-    explained = '"At least" means that USDA has no value for some of the foods eaten'
+        "11 mg", "1000 mg", "at least 7 mg (USDA data: 50%)", "2400 mg", "at least 0 mg (USDA data: 0%)"]
+    explained = '"At least" means that some of the foods eaten weren\'t counted or that USDA has no value for them'
     assert explained in answer
 
     set_ranges(connection, ("vitamin_c_mg", "calcium_mg", "sodium_mg"))
     assert "at least" not in get_micronutrients(connection, TODAY).lower()
+
+
+def test_the_share_of_usda_data(tmp_path):
+    files = food_files({"Test Bread": {"nutrients": {"zinc_mg": 7, "calcium_mg": 1000}}, "Test Tea": {"nutrients": {}}})
+    log = [*eaten("Test Bread", 0), *eaten("Test Tea", 0, grams=300)]
+    found = rows(get_micronutrients(connect(tmp_path, export_file(foods=log), food=files), TODAY))
+    assert [found[name][0] for name in ("Zinc", "Potassium", "Calcium")] == [
+        "at least 7 mg (USDA data: 25%)", "at least 0 mg (USDA data: 0%)", "1000 mg"]
+
+
+def test_no_share_of_usda_data_without_any_weight(tmp_path):
+    files = food_files({"Test Bread": {"nutrients": {"zinc_mg": 7}}})
+    connection = connect(tmp_path, export_file(foods=eaten("Test Bread", 0, grams=None)), food=files)
+    assert rows(get_micronutrients(connection, TODAY))["Zinc"][0] == "at least 0 mg"
+
+
+@pytest.mark.parametrize(("doubtful", "line"), [
+    (99, None),  # 9.9%
+    (100, "Uncertain: 10% of the calories, most from Test Feta (weak match)."),
+    (109, "Uncertain: 10% of the calories, most from Test Feta (weak match)."),
+])
+def test_doubts_are_named_from_10_percent_of_the_calories(tmp_path, doubtful, line):
+    files = food_files({"Test Bread": {"nutrients": {"iron_mg": 1}},
+                        "Test Feta": {"nutrients": {"iron_mg": 1}, "confidence": "weak"}})
+    log = [food(back(0), "Test Bread", 1000 - doubtful), food(back(0), "Test Feta", doubtful)]
+    answer = get_micronutrients(connect(tmp_path, export_file(foods=log), food=files), TODAY)
+    [short, long] = [part.splitlines() for part in answer.split("\n\n")[-3:-1]]
+    assert ([one for one in short if "Uncertain" in one] == [one for one in long if "Uncertain" in one]
+            == ([line] if line else []))
+
+
+def test_exactly_10_percent_that_python_puts_just_below(tmp_path):
+    files = food_files({"Test Bread": {"nutrients": {}}, "Test Feta": {"nutrients": {}, "confidence": "weak"}})
+    log = [food(back(0), "Test Feta", 0.7), food(back(0), "Test Feta", 0.2), food(back(0), "Test Bread", 8.1)]
+    connection = connect(tmp_path, export_file(foods=log), food=files)
+    assert analyze_periods(connection, TODAY).periods[0].doubts.kcal_pct < 10
+    assert "Uncertain: 10% of the calories" in get_micronutrients(connection, TODAY)
+
+
+def test_the_three_most_uncertain_foods_are_named(tmp_path):
+    weak = {"nutrients": {"iron_mg": 1}, "confidence": "weak"}
+    files = food_files({name: weak for name in ("Test Feta", "Test Wrap", "Test Lasagne", "Test |\nSoup")})
+    log = [food(back(0), "Test Feta", 100), food(back(0), "Test Wrap", 200), food(back(0), "Test |\nSoup", 400),
+           food(back(0), "Test Lasagne", 300, grams=100, protein=45, fat=25, carbs=70),  # a photo meal
+           *eaten("Test Cookie", 0)]
+    answer = get_micronutrients(connect(tmp_path, export_file(foods=log), food=files), TODAY)
+    [_, uncounted, doubts] = answer.split("\n\n")[-2].splitlines()
+    assert uncounted.startswith("Not counted: Test Cookie")
+    assert doubts == ("Uncertain: 100% of the calories, most from Test Soup (weak match), "
+                      "Test Lasagne (weak match, estimated weight), Test Wrap (weak match).")
+
+
+def test_an_uncertain_food_without_calories_is_not_named(tmp_path):
+    """None of the uncertain calories are from it."""
+    weak = {"nutrients": {"iron_mg": 1}, "confidence": "weak"}
+    log = [food(back(0), "Test Feta", 300), food(back(0), "Test Tea", 0)]
+    connection = connect(tmp_path, export_file(foods=log), food=food_files({"Test Feta": weak, "Test Tea": weak}))
+    assert "most from Test Feta (weak match).\n" in get_micronutrients(connection, TODAY)
 
 
 def test_foods_that_were_not_counted(tmp_path):

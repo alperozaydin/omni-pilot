@@ -30,8 +30,10 @@ _COLUMNS = ("Nutrient", "Per day", "Target", "Share", "Status", "Period", "Suppl
 _MOST_SOURCES = 3  # of a figure above its limit
 _MOST_NAMED = 30  # foods per period that weren't counted
 _UNCOUNTED = (("lookup_failed", "lookup failed"), ("untranslated", "not translated"), ("not_in_usda", "not in USDA"))
-_AT_LEAST = ('"At least" means that USDA has no value for some of the foods eaten, so the true amount can only be '
-             "higher.")
+_FEWEST_UNCERTAIN = 10  # percent of a period's calories, below that its doubts aren't mentioned
+_MOST_UNCERTAIN = 3  # foods per period
+_AT_LEAST = ('"At least" means that some of the foods eaten weren\'t counted or that USDA has no value for them, so '
+             'the true amount can only be higher. "USDA data" is the share of the food, by weight, that has a value.')
 _NOTES = Notes(
     sections=lambda names: f"The notes on the averages of {', '.join(names)} don't fit in this answer.",
     rows=lambda count: f"{count} more nutrients don't fit in this answer.",  # never needed: all texts in it are short
@@ -77,13 +79,21 @@ def _place(one: Nutrient) -> tuple[int, bool, int]:
 
 def _row(one: Nutrient, without_supplement: str | None) -> tuple[str | None, ...]:
     share = _share(one)
-    amount = None
-    if one.figures is not None:
-        amount = f"{'at least ' if one.figures['is_floor'] else ''}{_amount(_eaten(one.figures))} {one.unit}"
     supplement = without_supplement if one.supplement is None else f"{_amount(one.supplement)} {one.unit}"
     counted, wanted = len(one.period.days.counted), one.period.days.wanted
-    return (one_line(one.name), amount, f"{load(one.target)} {one.unit}", None if share is None else f"{share}%",
+    return (one_line(one.name), _per_day(one), f"{load(one.target)} {one.unit}", None if share is None else f"{share}%",
             _status(one), _days(wanted) if counted == wanted else f"{counted} of {_days(wanted)}", supplement)
+
+
+def _per_day(one: Nutrient) -> str | None:
+    """The amount. When it may be too low, also how much of the food USDA has a value for."""
+    if one.figures is None:
+        return None
+    amount = f"{_amount(_eaten(one.figures))} {one.unit}"
+    if not one.figures["is_floor"]:
+        return amount
+    measured = one.figures["coverage_pct"]  # None when no food has a weight
+    return f"at least {amount}" + ("" if measured is None else f" (USDA data: {_amount(measured)}%)")
 
 
 def _status(one: Nutrient) -> str:
@@ -135,7 +145,7 @@ def _limit(name: str, figures: NutrientResult) -> str:
 
 
 def _period(period: Period) -> Section:
-    """Which days an average is made of, and which foods are missing from it."""
+    """Which days an average is made of, which foods are missing from it, and how much of the rest is uncertain."""
     days = period.days
     name, counted = _days(days.wanted), len(days.counted)
     if counted:
@@ -151,7 +161,7 @@ def _period(period: Period) -> Section:
     if days.left_out:
         reasons = ", ".join(f"{day_ranges(list(left_out))} ({reason})" for reason, left_out in days.left_out.items())
         lines.append(f"Left out: {reasons}.")
-    lines += _not_counted(period)
+    lines += _not_counted(period) + _uncertain(period)
     return Section(name, ["\n".join(lines)])
 
 
@@ -165,6 +175,17 @@ def _not_counted(period: Period) -> list[str]:
     more = f" and {len(foods) - _MOST_NAMED} more" if len(foods) > _MOST_NAMED else ""
     share = sum(coverage[f"{kind}_weight_pct"] for kind, _ in _UNCOUNTED)
     return [f"Not counted: {', '.join(foods[:_MOST_NAMED])}{more}, {_amount(share)}% of the food by weight."]
+
+
+def _uncertain(period: Period) -> list[str]:
+    if period.doubts is None:
+        return []
+    percent = floor(period.doubts.kcal_pct + 1e-9)  # 0.9 of 9 calories can be 9.999999999999998% for Python
+    if percent < _FEWEST_UNCERTAIN:
+        return []
+    foods = ", ".join(f"{one_line(food.name)} ({', '.join(food.reasons)})"
+                      for food in period.doubts.foods[:_MOST_UNCERTAIN] if food.kcal > 0)
+    return [f"Uncertain: {percent}% of the calories, most from {foods}."]
 
 
 def _days(count: int) -> str:

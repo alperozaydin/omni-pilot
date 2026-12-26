@@ -24,6 +24,8 @@ from omni_pilot_cloud import FOOD_DB_KEY, MAPPINGS_KEY, RANGES_KEY, RECIPES_KEY,
 from omni_pilot_cloud.config_files import refuse_config, replace_config
 from omni_pilot_cloud.micronutrients import (
     Days,
+    DoubtfulFood,
+    Doubts,
     Micronutrients,
     NoFigures,
     Nutrient,
@@ -326,6 +328,7 @@ def test_one_period_without_days_keeps_the_other(tmp_path):
     found = analyze_periods(connect(tmp_path, export_file(foods=bread(20, 21)), food=FILES), TODAY)
     short, long = found.periods
     assert (short.days.counted, short.days.searched, short.result) == ((), 14, None)
+    assert (short.doubts, long.doubts) == (None, Doubts(0, ()))
     assert short.days.left_out == {"no data": tuple(back(one) for one in range(13, -1, -1))}
     assert (long.days.counted, long.days.searched, long.result["period"]["days"]) == ((back(21), back(20)), 22, 2)
     assert len(found.nutrients) == 35
@@ -533,6 +536,78 @@ def test_no_figures_has_the_first_day_asked_for(tmp_path, foods, files, change):
     with pytest.raises(NoFigures) as raised:
         analyze_periods(connection, back(1), first=back(3))
     assert raised.value.first == back(3)
+
+
+# Doubts
+
+PHOTO = {"grams": 100, "protein": 45, "fat": 25, "carbs": 70}  # more macros than its weight, so that is a placeholder
+WEAK = {"macros": {"protein": 9, "fat": 5, "carbs": 14}, "confidence": "weak", "distance": 0.4}
+
+
+def test_an_entry_with_several_doubts_counts_once(tmp_path):
+    """A photo meal of a weakly matched food is uncertain twice."""
+    files = food_files({"Test Bread": BREAD, "Test Lasagne": WEAK})
+    foods = [*bread(0, kcal=300), food(TODAY.isoformat(), "Test Lasagne", 700, **PHOTO)]
+    period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]
+    assert period.doubts == Doubts(70, (DoubtfulFood("Test Lasagne", 700, ("weak match", "estimated weight")),))
+
+
+def test_only_the_entries_with_a_placeholder_are_uncertain(tmp_path):
+    foods = [food(TODAY.isoformat(), "Test Bread", 300, grams=250), food(TODAY.isoformat(), "Test Bread", 700, **PHOTO)]
+    period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=FILES), TODAY).periods[0]
+    assert period.doubts == Doubts(70, (DoubtfulFood("Test Bread", 700, ("estimated weight",)),))
+
+
+REAL = {"grams": 100, "protein": 35, "carbs": 10}  # 25 g of protein more than in the recipe, or 100 kcal
+FITTED = {"grams": 100, "protein": 71.5, "carbs": 56.5}  # 640 g of the recipe have 64 g of each, which is 60 kcal off
+
+
+@pytest.mark.parametrize(("cells", "kcal", "reasons"), [
+    (REAL, 400, ()),  # exactly GOOD_DISTANCE
+    (REAL, 399, ("recipe fits poorly",)),
+    (FITTED, 400, ("estimated weight",)),  # exactly GOOD_FIT_DISTANCE
+    (FITTED, 399, ("estimated weight", "recipe fits poorly")),
+    ({"grams": None}, 400, ()),  # nothing to compare the recipe with
+], ids=["fits", "too far off", "fits at fitted grams", "too far off at fitted grams", "no distance"])
+def test_a_recipe_that_fits_poorly(tmp_path, cells, kcal, reasons):
+    files = food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {11: 1}}},
+                       {11: {"macros": {"protein": 10, "carbs": 10}}})
+    foods = [food(TODAY.isoformat(), "Test Salad", kcal, **cells)]
+    period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]
+    assert period.doubts == (Doubts(100, (DoubtfulFood("Test Salad", kcal, reasons),)) if reasons else Doubts(0, ()))
+
+
+def test_foods_that_are_not_counted_are_in_no_share(tmp_path):
+    files = food_files({"Test Bread": BREAD, "Test Feta": WEAK, "Water": {"text": "skip"}, "Test Bun": {"text": "bun"},
+                        "Test Shake": {"text": "shake", "not_found": True}})  # the cookie has no text yet
+    foods = [*bread(0, kcal=300), food(TODAY.isoformat(), "Test Feta", 100)]
+    foods += [food(TODAY.isoformat(), name, 700, **cells) for cells in (PHOTO, {})
+              for name in ("Water", "Test Bun", "Test Shake", "Test Cookie")]
+    period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]
+    assert period.doubts == Doubts(25, (DoubtfulFood("Test Feta", 100, ("weak match",)),))
+
+
+def test_each_period_has_its_own_doubts(tmp_path):
+    files = food_files({"Test Bread": BREAD, "Test Feta": WEAK})
+    foods = [*bread(*range(7), kcal=100), food(back(20).isoformat(), "Test Feta", 300)]
+    short, long = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods
+    assert short.doubts == Doubts(0, ())
+    assert long.doubts == Doubts(30, (DoubtfulFood("Test Feta", 300, ("weak match",)),))
+
+
+def test_entries_without_calories(tmp_path):
+    export = export_file(foods=[food(TODAY.isoformat(), "Test Feta", None)])
+    period = analyze_periods(connect(tmp_path, export, food=food_files({"Test Feta": WEAK})), TODAY).periods[0]
+    assert period.doubts == Doubts(0, (DoubtfulFood("Test Feta", 0, ("weak match",)),))
+
+
+def test_doubtful_foods_with_the_most_calories_come_first(tmp_path):
+    files = food_files({name: WEAK for name in ("Test Feta", "Test Cake", "Test Soup")})
+    foods = [food(back(one).isoformat(), name, kcal) for one, name, kcal in (
+        (1, "Test Feta", 200), (1, "Test Soup", 150), (0, "Test Cake", 200), (0, "Test Soup", 150))]
+    period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]
+    assert [(one.name, one.kcal) for one in period.doubts.foods] == [
+        ("Test Soup", 300), ("Test Cake", 200), ("Test Feta", 200)]
 
 
 def test_it_needs_neither_an_installed_package_nor_the_server():

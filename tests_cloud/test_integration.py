@@ -573,7 +573,7 @@ def test_from_the_food_files_to_the_answer(store, ask_micronutrients):
 
     arrive_foods(store, OATS)
     answer = ask_micronutrients()
-    assert shown(answer) == ["at least 25 mg", "110 mg", "22%", "far below target"]
+    assert shown(answer) == ["at least 25 mg (USDA data: 50%)", "110 mg", "22%", "far below target"]
     assert not_counted(answer) == "Not counted: Test Salad (lookup failed), 50% of the food by weight."
 
     # From here on without an export: each of the user's changes is in the next answer.
@@ -602,7 +602,7 @@ def test_a_new_food_is_named_as_not_counted(store, ask_micronutrients, check, cl
     share(store, eaten("Test Porridge", "Test Cake", made="2026-01-06T10:00:00"))
     named = ask_micronutrients()
     assert not_counted(named) == "Not counted: Test Cake (not translated), 50% of the food by weight."
-    assert shown(named)[0] == "at least 25 mg"
+    assert shown(named)[0] == "at least 25 mg (USDA data: 50%)"
 
     # The database alone has no event. The next check picks it up.
     upload(store, "food_db.json", food_files({**OATS, "Test Cake": {"text": "cake", **vitamin_c(2)}})["food_db.json"])

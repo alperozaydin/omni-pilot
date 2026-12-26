@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from typing import Literal, get_args
 
 from omni_pilot.analysis_inputs import (
+    CustomFoodMatch,
     EnrichmentResult,
     LowConfidenceMatch,
     UsdaFood,
@@ -24,7 +25,13 @@ from omni_pilot.analysis_inputs import (
     recipe_macros,
 )
 from omni_pilot.analyzer import AnalysisResult, NutrientResult, analyze
-from omni_pilot.matcher import LoggedFoods, estimate_weights, logged_macros_for_matching
+from omni_pilot.matcher import (
+    GOOD_DISTANCE,
+    GOOD_FIT_DISTANCE,
+    LoggedFoods,
+    estimate_weights,
+    logged_macros_for_matching,
+)
 from omni_pilot_cloud import RANGES_KEY, SUPPLEMENTS_KEY
 from omni_pilot_cloud.days import day, day_ranges
 
@@ -82,9 +89,25 @@ class Days:
 
 
 @dataclass(frozen=True)
+class DoubtfulFood:
+    name: str
+    kcal: float  # of its uncertain entries, over all counted days
+    reasons: tuple[str, ...]  # "weak match", "estimated weight", "recipe fits poorly", in this order
+
+
+@dataclass(frozen=True)
+class Doubts:
+    """How much of the food that was counted has an uncertain match or weight."""
+
+    kcal_pct: float  # of the calories of all counted foods, not rounded, 0 when they have none
+    foods: tuple[DoubtfulFood, ...]  # by calories, largest first
+
+
+@dataclass(frozen=True)
 class Period:
     days: Days
     result: AnalysisResult | None  # None without a counted day
+    doubts: Doubts | None = None  # None without a counted day
 
 
 @dataclass(frozen=True)
@@ -154,7 +177,7 @@ def analyze_periods(connection: sqlite3.Connection, last: date, *, first: date |
     supplements = json.loads(configs[SUPPLEMENTS_KEY]["content_json"] or "{}")  # only a valid file has content
     entries = _entries(connection, begin.isoformat(), last.isoformat())
     # The analysis always gets the full ranges: it treats fiber differently when they don't have it.
-    periods = {days.wanted: Period(days, _result(connection, entries, days, ranges, supplements)) for days in chosen}
+    periods = {days.wanted: _period(connection, entries, days, ranges, supplements) for days in chosen}
     nutrients = []
     for key, length in needed.items():
         nutrient = ranges["nutrients"][key]
@@ -284,15 +307,45 @@ def _entries(connection: sqlite3.Connection, first: str, last: str) -> list[dict
     return [{**dict(row), **{field: row[field] or 0.0 for field in _NUMBERS}} for row in rows]
 
 
-def _result(connection: sqlite3.Connection, all_entries: list[dict], days: Days, ranges: dict,
-            supplements: dict) -> AnalysisResult | None:
-    """What the app's `analyze` gives for exactly these days."""
+def _period(connection: sqlite3.Connection, all_entries: list[dict], days: Days, ranges: dict,
+            supplements: dict) -> Period:
+    """What the app's `analyze` gives for exactly these days, and how much of it is uncertain."""
     if not days.counted:
-        return None
+        return Period(days, None)
     counted = {one.isoformat() for one in days.counted}
     entries = [entry for entry in all_entries if entry["date"] in counted]
     enrichment = _enrichment(connection, entries)
-    return analyze(estimate_weights(entries, enrichment["matched_macros"]), enrichment, ranges, supplements)
+    entries = estimate_weights(entries, enrichment["matched_macros"])
+    return Period(days, analyze(entries, enrichment, ranges, supplements), _doubts(entries, enrichment))
+
+
+def _doubts(entries: list[dict], enrichment: EnrichmentResult) -> Doubts:
+    """From the entries that `estimate_weights` returned: only one with a placeholder weight has a `weight_estimate`."""
+    poor_recipes = {name for name, match in enrichment["custom"].items() if _fits_poorly(match)}
+    total = 0.0
+    uncertain: dict[str, float] = {}
+    estimated: set[str] = set()
+    for entry in entries:
+        name, kcal = entry["food_name"], entry["calories_kcal"]
+        if name not in enrichment["profiles"] and name not in enrichment["custom"]:
+            continue
+        total += kcal
+        if "weight_estimate" in entry:
+            estimated.add(name)
+        if "weight_estimate" in entry or name in enrichment["low_confidence"] or name in poor_recipes:
+            uncertain[name] = uncertain.get(name, 0.0) + kcal
+
+    doubted = (("weak match", enrichment["low_confidence"]), ("estimated weight", estimated),
+               ("recipe fits poorly", poor_recipes))
+    foods = [DoubtfulFood(name, kcal, tuple(reason for reason, names in doubted if name in names))
+             for name, kcal in sorted(uncertain.items(), key=lambda food: (-food[1], food[0]))]
+    return Doubts(100 * sum(uncertain.values()) / total if total else 0.0, tuple(foods))
+
+
+def _fits_poorly(match: CustomFoodMatch) -> bool:
+    """By the app's own thresholds, as its report marks a recipe."""
+    distance = match["macro_distance"]  # None when there is nothing to compare the recipe with
+    return distance is not None and distance > (GOOD_FIT_DISTANCE if match["weight_unknown"] else GOOD_DISTANCE)
 
 
 def _enrichment(connection: sqlite3.Connection, entries: list[dict]) -> EnrichmentResult:
