@@ -385,9 +385,14 @@ def test_a_config_file_that_could_not_be_indexed(tmp_path, state):
 
 
 @pytest.mark.parametrize("name", FOOD_FILES)
-def test_a_food_file_is_no_problem_yet(tmp_path, name):
+def test_a_food_file_is_no_problem_with_the_switch_off(tmp_path, name):
     failed = replace(FINE, not_indexed=[FailedFile(name, "not valid", UPLOADED)])
     assert found(tmp_path, nutrition(), run(0), repaired=failed) == []
+
+
+def test_food_problems_are_kept_without_an_index():
+    kept = Problem("api_key:usda", "api_key", True, "", "", None)
+    assert find(None, replace(FINE, index_error="x", not_indexed=[ALIASES]), TODAY, [kept])[2:] == [kept]
 
 
 def test_without_an_index():
@@ -411,6 +416,9 @@ def test_the_order_and_the_kinds(tmp_path):
     body = export_file([quick_day(ago(20), 2000)], sessions=[strength_set(ago(20))], rename={"Steps": "SECRET"},
                        sheets={"SECRET": [["x"]]})
     problems = found(tmp_path, body, repaired=everything)
+    foods = [Problem(kind, kind, True, "", "", None) for kind in ("food_file", "failing_foods")]
+    with_food = find(connect(tmp_path, body), everything, TODAY, foods)
+    assert with_food == problems[:2] + foods + problems[2:]
     kinds = [problem.kind for problem in problems]
     assert kinds == ["aliases", "config_file", "not_archived", "not_indexed", "missing_columns", "no_workouts",
                      "missing_data", "no_workout_for", "unreadable", "unknown_columns", "unknown_sheets"]

@@ -73,9 +73,9 @@ The permanent, unmodified copy of raw exports, from which the Health Index can a
 _Avoid_: backup, history bucket
 
 **Ingest Check**:
-The daily comparison of the Upload Inbox, the Raw Archive and the Health Index. It processes what is missing and tells the user what still needs them.
+The daily comparison of the Upload Inbox, the Raw Archive and the Health Index. It processes what is missing, looks up foods that have no nutrients yet, and tells the user what still needs them.
 _Avoid_: health check, monitor, reconciliation
 
 **Open Problem**:
-Something the Ingest Check could not repair, with the data and the days it affects. It stays open until a later check no longer finds it.
+Something the Ingest Check could not repair, with the data and the days it affects. It stays open until a later check finds it solved, or finds another cause for it.
 _Avoid_: error, incident, alert

@@ -12,6 +12,15 @@ from omni_pilot.enricher import USDA_FOOD_URL, USDA_FOODS_URL, USDA_NUTRIENT_MAP
 
 _FOOD_URL = re.compile(re.escape(USDA_FOOD_URL.format(fdc_id="")) + r"(\d+)")
 _GEMINI_URL = re.compile(r"https://generativelanguage\.googleapis\.com/v1beta/models/[\w.-]+:generateContent")
+# How each service refuses a wrong key
+_WRONG_KEY = {
+    "usda": (403, {"error": {"code": "API_KEY_INVALID", "message": "An invalid api_key was supplied. "
+                             "Get one at https://api.nal.usda.gov:443"}}),
+    "gemini": (400, {"error": {
+        "code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT",
+        "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID",
+                     "domain": "googleapis.com", "metadata": {"service": "generativelanguage.googleapis.com"}}]}}),
+}
 _FAILURES = {"timeout": requests.Timeout, "unreachable": requests.ConnectionError}
 
 
@@ -31,7 +40,8 @@ class FoodServices:
         self.no_candidates = False  # whether Gemini's answers have no content
         self.answered_twice: set[str] = set()  # foods that Gemini gives two answers for
         self.foods: dict[int, dict] = {}  # USDA ID -> what `usda_food` returns
-        # For every request: another status, "timeout", "unreachable", or "no json" for a page that repeats the question
+        # For every request: another status, "timeout", "unreachable", "wrong key", or "no json" for a page that repeats
+        # the question
         self.usda: int | str = 200
         self.gemini: int | str = 200
         self.statuses: dict[str, int] = {}  # search text -> its status
@@ -73,6 +83,10 @@ class FoodServices:
         response.request, response.url = request, request.url
         if status == "no json":
             response.status_code, response._content = 200, f"<p>{asked}</p>".encode()
+            return response
+        if status == "wrong key":
+            response.status_code, refusal = _WRONG_KEY["gemini" if kind == "gemini" else "usda"]
+            response._content = json.dumps(refusal).encode()
             return response
         response.status_code = status
         response._content = json.dumps(content(asked) if status == 200 else {"error": "made up"}).encode()

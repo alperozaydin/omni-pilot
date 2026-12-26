@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from typing import NamedTuple
 
 from omni_pilot_cloud import CONFIG_KEYS, FOOD_FILES
 from omni_pilot_cloud.errors import FieldError
@@ -114,6 +115,24 @@ CREATE TABLE recipe_ingredients (
 """
 
 
+_WAITING = """
+SELECT DISTINCT date, food_name, ifnull(state, 'lookup_failed'), recipe_name
+FROM food_log_entries JOIN food_log_days USING (date) JOIN macrofactor_exports USING (source_key)
+LEFT JOIN food_catalog USING (food_name)
+WHERE food_log_complete AND ifnull(state, 'lookup_failed') IN ('lookup_failed', 'untranslated')
+AND date BETWEEN ifnull(?, date) AND ifnull(?, date) ORDER BY date, food_name
+"""
+
+
+class WaitingFood(NamedTuple):
+    """A day with a logged food that has no nutrients yet, because it isn't looked up or translated."""
+
+    date: str
+    name: str
+    state: str  # lookup_failed, also without a catalog, or untranslated
+    recipe_name: str | None
+
+
 def create(path: Path) -> sqlite3.Connection:
     """Create an empty index, in place of any file that is there."""
     path.unlink(missing_ok=True)
@@ -195,6 +214,15 @@ def _delete(connection: sqlite3.Connection, archive_key: str) -> bool:
         )
     connection.execute("DELETE FROM watch_workouts WHERE archive_key = ?", (archive_key,))
     return connection.execute("DELETE FROM indexed_sources WHERE source_key = ?", (archive_key,)).rowcount > 0
+
+
+def waiting_foods(connection: sqlite3.Connection, first: str | None = None, last: str | None = None
+                  ) -> list[WaitingFood]:
+    """Every such food on every day from `first` to `last` (None: no limit).
+
+    Without the days whose export lacks a needed column: no food is looked up for them, and no answer counts them.
+    """
+    return [WaitingFood(*row) for row in connection.execute(_WAITING, (first, last))]
 
 
 def plain_name(name: str) -> str:

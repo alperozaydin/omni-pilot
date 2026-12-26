@@ -23,7 +23,7 @@ from omni_pilot_cloud import (
 )
 from omni_pilot_cloud.errors import IngestError, WriteConflict
 from omni_pilot_cloud.food_catalog import FoodFiles, read_food_files
-from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, Keys, LookedUp, Lookups, look_up_foods
+from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, GoneRecipe, Keys, LookedUp, Lookups, look_up_foods
 from omni_pilot_cloud.indexer import rebuild
 from tests_cloud.food_services import usda_food
 from tests_cloud.helpers import before_put, export_file, food, food_files, store_exports, versions
@@ -234,7 +234,8 @@ def test_ingredients_of_a_recipe(store, services):
     recipe = {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1, 502: 1, 999: 1}}}
     put_all(store, food_files({}, recipe))
     services.left_out = {502}
-    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"ingredients": 2, "gone": 1}, None, None, saved=True)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(
+        0, {"ingredients": 2, "gone": 1}, None, None, saved=True, gone=(GoneRecipe(1, "salad"),))
     assert database(store).ingredients.keys() == {501, 502}
     assert services.requests == [("foods", [501, 502, 999]), ("food", 502), ("food", 999)]
 
@@ -243,7 +244,8 @@ def test_a_wrong_id_that_is_the_only_one_missing_fails_no_run(store, services):
     """Otherwise a mistyped ID in a recipe would make every later run fail."""
     log(store, "Test Salad")
     put_all(store, food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {999: 1}}}))
-    assert look_up_foods(store, KEYS, "model") == NOTHING._replace(counts={"gone": 1})
+    assert look_up_foods(store, KEYS, "model") == NOTHING._replace(
+        counts={"gone": 1}, gone=(GoneRecipe(1, "salad"),))
     assert services.requests == [("foods", [999]), ("food", 999)]
 
 
@@ -324,16 +326,95 @@ def test_without_a_usda_key(store, services):
     put_all(store, food_files({BEANS: {"text": "beans, raw", **MATCH}}))
     assert look_up_foods(store, keys, "model") == NOTHING
     log(store, BEANS, CORN)
-    assert look_up_foods(store, keys, "model") == LookedUp(1, {"translated": 1}, "no_key", None, saved=True)
+    assert look_up_foods(store, keys, "model") == LookedUp(
+        1, {"translated": 1}, "no_key", None, saved=True, usda_key="missing")
     assert services.requests == [("gemini", [CORN])]
 
 
 def test_without_a_gemini_key(store, services):
     log(store, BEANS, CORN)
     put_all(store, food_files({CORN: {"text": "corn, raw"}}))
-    assert look_up_foods(store, Keys("usda-key", None), "model") == LookedUp(1, {"matched": 1}, None, None, saved=True)
+    assert look_up_foods(store, Keys("usda-key", None), "model") == LookedUp(
+        1, {"matched": 1}, None, None, saved=True, gemini_key="missing")
     assert searches(services) == ["corn, raw", "corn"] and len(services.requests) == 2
     assert database(store).matches.keys() == {CORN}
+
+
+@pytest.mark.parametrize(("trouble", "said"), [
+    ("wrong key", "rejected"), ("no key", "missing"), ("timeout", "unknown"), (429, "unknown"),
+])
+@pytest.mark.parametrize("service", ["usda", "gemini"])
+def test_what_is_wrong_with_a_key(store, services, service, trouble, said):
+    log(store, BEANS)
+    if service == "usda":
+        put_all(store, food_files({BEANS: {"text": "beans, raw"}}))
+    if trouble == "no key":
+        keys = KEYS._replace(**{service: None})
+    else:
+        keys = KEYS
+        setattr(services, service, trouble)
+    found = look_up_foods(store, keys, "model")
+    assert found.failed == 1
+    assert {"usda": found.usda_key, "gemini": found.gemini_key} == {"usda": None, "gemini": None, service: said}
+
+
+def test_a_key_that_no_food_needs_is_not_looked_at(store, services):
+    log(store, BEANS)
+    put_all(store, food_files({BEANS: {"text": "beans, raw", **MATCH}}))
+    assert look_up_foods(store, Keys(None, None), "model") == NOTHING
+
+
+def test_a_refused_lookup_text_shows_that_the_key_works(store, services):
+    log(store, CORN)
+    services.statuses = {"corn, raw": 400, "corn": 400}
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.failed, found.usda_key, found.gemini_key) == (1, None, None)
+
+
+def test_a_food_that_gemini_has_no_text_for_shows_that_the_key_works(store, services):
+    log(store, "Test Unknown")
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.failed, found.usda_key, found.gemini_key) == (1, None, None)
+
+
+def test_recipes_with_a_missing_id(store, services):
+    """The third one was never logged. With USDA down, nobody knows if an ID is missing."""
+    log(store, "Test Salad", "Test Soup")
+    put_all(store, food_files({}, {
+        "salad": {"foods": ["Test Salad"], "ingredients": {501: 1}},
+        "soup": {"foods": ["Test Soup"], "ingredients": {501: 1, 999: 1}},
+        "stew": {"foods": ["Test Stew"], "ingredients": {999: 1}},
+    }))
+    services.usda = 500
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.gone, found.gone_unknown) == ((), True)
+    services.usda = 200
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.gone, found.gone_unknown) == ((GoneRecipe(2, "soup"), GoneRecipe(3, "stew")), False)
+
+
+def test_an_ingredient_that_only_lacks_retinol_is_not_missing(store, services):
+    log(store, "Test Salad")
+    put_all(store, food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1}}}))
+    look_up_foods(store, KEYS, "model")
+    whole = json.loads(store.get(FOOD_DB_KEY).body)
+    for entry in whole["usda_foods"].values():
+        del entry["per_100g"]["retinol_mcg"]
+    store.put(FOOD_DB_KEY, json.dumps(whole).encode())
+    services.usda = 500
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.failed, found.gone_unknown) == (1, False)
+
+
+def test_a_recipe_corrected_meanwhile_has_no_missing_id(store, services):
+    """The recipes of the last attempt count."""
+    log(store, BEANS, "Test Salad")
+    put_all(store, food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {999: 1}}}))
+    corrected = food_files({CORN: {"text": "corn, raw", **MATCH}},
+                           {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1}}})
+    meanwhile(services, lambda: put_all(store, corrected))
+    found = look_up_foods(store, KEYS, "model")
+    assert (found.gone, found.counts["gone"]) == ((), 1)
 
 
 @pytest.mark.parametrize("edit", ["approve", "defer", "set the text", "remove the match"])
@@ -469,7 +550,8 @@ def test_a_stopped_run_stays_stopped_after_a_conflict(store, services, monkeypat
         put_all(store, food_files({BEANS: {"text": "beans, raw"}, CORN: {"text": "maize, raw"}}))
 
     before_put(store, monkeypatch, edit)
-    assert look_up_foods(store, KEYS, "model") == LookedUp(2, {"matched": 1}, "rate_limited", None, saved=True)
+    assert look_up_foods(store, KEYS, "model") == LookedUp(
+        2, {"matched": 1}, "rate_limited", None, saved=True, gemini_key="unknown")
     assert services.requests == []
     assert database(store).matches.keys() == {BEANS}
 

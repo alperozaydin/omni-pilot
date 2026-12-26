@@ -20,7 +20,7 @@ help:
 	@echo "  make infra-diff          - Build the functions and show pending changes to the AWS stacks (STACK=<name> for one)"
 	@echo "  make infra-deploy        - Build the functions and deploy the AWS stacks (STACK=<name> for one)"
 	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
-	@echo "  make ingest-check        - Process missed files now and email about problems"
+	@echo "  make ingest-check        - Process missed files and look up missing foods now, and email about problems"
 	@echo "  make edit-config NAME=supplements - Edit supplements or reference_ranges in S3 (FROM=<file> for the first upload)"
 	@echo "  make mcp-token NAME=<client>        - Make a token for an MCP client and copy it to the clipboard"
 	@echo "  make mcp-token-remove NAME=<client> - Remove a client's token"

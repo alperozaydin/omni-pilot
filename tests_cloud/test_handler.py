@@ -3,6 +3,7 @@ import json
 import logging
 import traceback
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from botocore.exceptions import ClientError
@@ -10,9 +11,10 @@ from botocore.exceptions import ClientError
 from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, INDEX_KEY, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud import handler as handler_module
 from omni_pilot_cloud.errors import IngestError
-from omni_pilot_cloud.food_lookup import WRITTEN_BY_US
+from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, Lookups
 from omni_pilot_cloud.handler import handler, run
 from omni_pilot_cloud.ingest_check import Topic
+from omni_pilot_cloud.jobs import run_lookups
 from tests_cloud.food_services import usda_food
 from tests_cloud.helpers import (
     VALID_CONFIG,
@@ -347,7 +349,7 @@ def test_a_food_file_is_indexed(store, log, key):
      "the food files have a text or number that doesn't fit the index"),
     ({}, ValueError("SECRET-VALUE 7777"), "ValueError"),
 ], ids=["valid", "recipe", "recipes", "mappings", "database", "no fit", "crash"])
-def test_no_name_of_a_food_or_recipe_is_logged(store, capsys, monkeypatch, changes, crash, reason):
+def test_no_name_of_a_food_or_recipe_is_logged(store, capsys, monkeypatch, lookups, changes, crash, reason):
     run({"command": "rebuild"}, store)
     [export] = store_exports(store, export_file(foods=[
         food("2026-01-03", "SECRET-VALUE"), food("2026-01-03", "SECRET-VALUE 2")]))
@@ -360,7 +362,7 @@ def test_no_name_of_a_food_or_recipe_is_logged(store, capsys, monkeypatch, chang
     events = [s3_event((key, None)) for key in (export, "custom_foods.yaml", "food_mappings.yaml")]
     for event in (*events, {"command": "rebuild"}, CHECK):
         try:
-            answer = run(event, store, Topic(sns, "arn"), NOW)
+            answer = run(event, store, Topic(sns, "arn"), NOW, lookups if event == CHECK else None)
         except IngestError as error:
             raised.append(error)
         else:
@@ -471,7 +473,7 @@ def test_a_failed_check(store, log):
 
 
 @pytest.mark.parametrize("error", [None, ValueError("SECRET-VALUE")])
-def test_a_check_logs_and_emails_nothing_from_a_file(store, capsys, error):
+def test_a_check_logs_and_emails_nothing_from_a_file(store, capsys, lookups, error):
     phone_file = "workouts/2026-01-05/2026-01-05_0700_running_7.77km.json"
     upload(store, phone_file, _secret(durationSeconds="SECRET-VALUE"))
     upload(store, "manual/2026-01-05/running_7.77.json", b"SECRET-VALUE")
@@ -480,11 +482,13 @@ def test_a_check_logs_and_emails_nothing_from_a_file(store, capsys, error):
     store.put("exercise_aliases.yaml", b"SECRET-VALUE: [SECRET-VALUE]")
     store.put("supplements.yaml", b"SECRET-VALUE: 7777")
     store.put("reference_ranges.yaml", b"SECRET-VALUE")
+    for key, body in SECRET_FOOD.items():
+        store.put(key, body)
     sns = FakeSns()
     sns.error = error
     raised = None
     try:
-        run(CHECK, store, Topic(sns, "arn"), NOW)
+        run(CHECK, store, Topic(sns, "arn"), NOW, lookups)
     except IngestError as failure:
         raised = failure
     assert (raised is None) == (error is None)
@@ -580,10 +584,23 @@ def test_what_starts_no_lookups(store, log, lookups, services, beans):
     for name in (f"{RECIPES_KEY}.bak", f"{MAPPINGS_KEY}.bak", "exports/"):
         store.put(name, b"")
         keys.append(name)
-    for event in (*(s3_event((key, None)) for key in keys), CHECK, {"command": "rebuild"}):
+    for event in (*(s3_event((key, None)) for key in keys), {"command": "rebuild"}):
         run(event, store, Topic(FakeSns(), "arn"), NOW, lookups)
     assert (_steps(log()), services.requests) == ([], [])
     assert _states(store) == {BEANS: "untranslated"}
+
+
+@pytest.mark.parametrize(("status", "step"), [
+    (200, FOUND), ("timeout", {"job": "lookup", "outcome": "failed", "failed": 1, "translated": 1})])
+def test_the_check_runs_one_lookup_step(store, log, lookups, services, beans, status, step):
+    """After the repair, which archives the export whose event got lost."""
+    upload(store, "macrofactor/macrofactor.xlsx", export_file(foods=[food("2026-01-03", BEANS)]))
+    services.usda = status
+    run(CHECK, store, Topic(FakeSns(), "arn"), NOW, lookups)
+    lines = log()
+    assert _steps(lines) == [step]
+    assert [line["job"] for line in lines[-2:]] == ["lookup", "check"]
+    assert lines[-1]["outcome"] == "finished"
 
 
 def test_a_file_that_failed_starts_no_lookups(store, log, lookups, services, beans):
@@ -688,6 +705,35 @@ def test_a_catalog_that_cannot_be_updated(store, log, lookups, services, monkeyp
     assert line == {"job": "lookup", "outcome": "failed", **logged}
 
 
+def test_what_a_step_returns(store, lookups, beans):
+    run(s3_event(_logged(store, BEANS)), store)
+    step = run_lookups(store, lookups)
+    assert (step.reason, step.error, step.found.failed) == (None, None, 0)
+    assert step.found.counts == {"translated": 1, "matched": 1}
+
+
+@pytest.mark.parametrize(("refused", "status", "error", "failed"), [
+    ((), 200, "ClientError Index", 0), ((MAPPINGS_KEY,), 200, "ClientError Mappings", None),
+    ((), 500, "ClientError Index", 1),
+], ids=["only the catalog", "both", "failed lookups"])
+def test_a_step_that_crashes_says_why(store, lookups, services, monkeypatch, beans, refused, status, error, failed):
+    """What it found before is still there when only the catalog couldn't be updated."""
+    run(s3_event(_logged(store, BEANS)), store)
+    services.usda = status
+    refuse_puts(store, monkeypatch, *refused, code="Mappings")
+    refuse_puts(store, monkeypatch, INDEX_KEY, code="Index")
+    step = run_lookups(store, lookups)
+    assert (step.error, step.found and step.found.failed) == (error, failed)
+    assert step.reason == ("1 lookups failed" if failed else f"the lookups failed: {error}")
+
+
+def test_a_step_without_its_keys_has_found_nothing(store, services, beans):
+    run(s3_event(_logged(store, BEANS)), store)
+    ssm = SimpleNamespace(get_parameters=_fail_with(s3_error("AccessDenied")))
+    step = run_lookups(store, Lookups(ssm, "test-model"))
+    assert (step.found, step.error) == (None, "ClientError AccessDenied")
+
+
 @pytest.fixture
 def entry_point(store, lookups, monkeypatch):
     """entry_point(value of the switch) sets the function up as Lambda does. It returns the services it makes clients
@@ -756,6 +802,7 @@ def test_with_the_switch_on(store, log, services, beans, entry_point):
     ({"gemini": "timeout"}, None, 1),
     ({"gemini": "no json"}, None, 1),
     ({"texts": {"SECRET-VALUE 1": 7777}}, None, 1),
+    ({"foods": {}}, None, None),  # the recipe's ID doesn't exist
     ({"crash": "omni_pilot.enricher.matcher.pick_best"}, "ValueError", None),
     ({"crash": "omni_pilot_cloud.food_lookup.Lookups.keys"}, "ValueError", None),
 ], ids=str)
@@ -777,19 +824,23 @@ def test_no_name_text_or_key_is_logged(store, capsys, caplog, monkeypatch, servi
     event = s3_event(_logged(store, "SECRET-VALUE 1", "SECRET-VALUE 2", "SECRET-VALUE 3"), (RECIPES_KEY, None),
                      (MAPPINGS_KEY, None))
     caplog.set_level(logging.DEBUG)
-    raised = None
+    raised, sns = None, FakeSns()
     try:
         handler(event, None)
     except IngestError as failure:
         raised = failure
-
     output = capsys.readouterr()
     [line] = _steps(map(json.loads, output.out.splitlines()))
     assert (line.get("error"), line.get("failed")) == (error, failed)
     assert (raised is not None) == bool(error or failed)
     assert raised is None or (raised.__cause__ is None and raised.__context__ is None)
+    for days in range(3):  # until failing foods and crashes are emailed too
+        run(CHECK, store, Topic(sns, "arn"), NOW + timedelta(days=days), handler_module._lookups())
+    checks = capsys.readouterr()
+    assert (len(_steps(map(json.loads, checks.out.splitlines()))), checks.err) == (3, "")
     assert services.requests or error == "ValueError"
     assert (output.err, caplog.records) == ("", [])
-    text = (output.out + "".join(traceback.format_exception(raised) if raised else [])).lower()
+    text = (output.out + checks.out + str(sns.sent) + store.get("index/status.json").body.decode()
+            + "".join(traceback.format_exception(raised) if raised else [])).lower()
     for private in ("secret", "7777"):
         assert private not in text

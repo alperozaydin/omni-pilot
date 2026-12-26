@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from typing import Literal, get_args
 
@@ -43,9 +43,30 @@ class Problem:
 
 
 @dataclass(frozen=True)
+class Mornings:
+    """On how many mornings in a row something was wrong. A day counts once, and one without a check changes nothing."""
+
+    count: int
+    last: str  # the last day that counted
+
+
+@dataclass(frozen=True)
 class Status:
     checked_at: datetime
     problems: tuple[Problem, ...]
+    failing: dict[str, Mornings] = field(default_factory=dict)  # the hash of a food's name -> its failed lookups
+    crashed: Mornings | None = None  # of the lookup step
+
+
+# The kinds of problems with food lookups
+FOOD_FILE, MISSING_ID, API_KEY, FAILING_FOODS, LOOKUPS = (
+    "food_file", "missing_id", "api_key", "failing_foods", "lookups")
+FOOD_KINDS = frozenset({FOOD_FILE, MISSING_ID, API_KEY, FAILING_FOODS, LOOKUPS})
+
+
+def food_file_problem_id(key: str) -> str:
+    """The ID of whatever is wrong with this food file, a missing USDA ID in a recipe included."""
+    return f"food_file:{key}"
 
 
 def config_problem_id(key: str) -> str:
@@ -54,7 +75,12 @@ def config_problem_id(key: str) -> str:
 
 
 def write_status(status: Status) -> bytes:
-    content = {"checked_at": status.checked_at.isoformat(), "problems": [asdict(one) for one in status.problems]}
+    content = {
+        "checked_at": status.checked_at.isoformat(),
+        "problems": [asdict(one) for one in status.problems],
+        "failing": {food: asdict(mornings) for food, mornings in status.failing.items()},
+        "crashed": None if status.crashed is None else asdict(status.crashed),
+    }
     return json.dumps(content, ensure_ascii=False, indent=1).encode()
 
 
@@ -65,7 +91,13 @@ def read_status(body: bytes) -> Status | None:
         checked_at = datetime.fromisoformat(content["checked_at"])
         if checked_at.tzinfo is None:
             return None
-        return Status(checked_at, tuple(_problem(one) for one in _checked(content["problems"], list)))
+        crashed = content.get("crashed")  # like `failing`, not there before the check looked up foods
+        return Status(
+            checked_at,
+            tuple(_problem(one) for one in _checked(content["problems"], list)),
+            {food: _mornings(found) for food, found in _checked(content.get("failing", {}), dict).items()},
+            None if crashed is None else _mornings(crashed),
+        )
     except (ValueError, KeyError, TypeError, RecursionError):
         return None
 
@@ -85,6 +117,13 @@ def _affected(found: dict) -> Affected:
     if found["data"] not in get_args(Data):
         raise ValueError("unknown data")
     return Affected(found["data"], _day(found["first"]), _day(found["last"]))
+
+
+def _mornings(found: dict) -> Mornings:
+    count = _checked(found["count"], int)
+    if count < 1:
+        raise ValueError("no morning")
+    return Mornings(count, _day(_checked(found["last"], str)))
 
 
 def _checked[Kind](value: object, kind: type[Kind]) -> Kind:

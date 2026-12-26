@@ -155,8 +155,10 @@ class UsdaRun:
     Without a stop, an outage would cost every food its own timeout, and a used-up
     limit or a refused key would be asked in vain for each. Nothing starts a
     stopped run again. `failed` holds the food names and USDA IDs whose last lookup
-    failed, `gone` the IDs USDA doesn't have. `time_is_up` is asked before every
-    request; by default a run has all the time it needs.
+    failed, `gone` the IDs USDA doesn't have. `key_accepted` says that an answer
+    showed the key works, and stays when the key is refused later in the run.
+    `time_is_up` is asked before every request; by default a run has all the time
+    it needs.
     """
 
     def __init__(self, stopped: Stop | None = None, time_is_up: Callable[[], bool] = lambda: False):
@@ -164,6 +166,7 @@ class UsdaRun:
         self.time_is_up = time_is_up
         self.failed: set[str | int] = set()
         self.gone: set[int] = set()
+        self.key_accepted = False
         self._failures_in_a_row = 0
         self._outcomes: set[Outcome] = set()
 
@@ -222,6 +225,8 @@ def _ask_usda(
     if resp is None:
         raise requests.RequestException("not sent, the request has a character that can't be sent")
     status = resp.status_code
+    if status < 500 and status not in (401, 403, 429):
+        run.key_accepted = True
     # Asked for foods by their IDs, a 404 says that USDA doesn't have them
     if status < 400 or (status == 404 and url != USDA_SEARCH_URL):
         run.note("answered")
