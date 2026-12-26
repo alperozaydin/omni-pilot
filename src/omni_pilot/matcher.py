@@ -179,7 +179,7 @@ def fit_grams(logged: LoggedTotals, macros: UsdaMacros) -> float | None:
     denominator = sum(w * w * u * u for w, u in zip(_FIT_WEIGHTS, food))
     if denominator == 0:
         return None
-    numerator = sum(w * w * l * u for w, l, u in zip(_FIT_WEIGHTS, eaten, food))
+    numerator = sum(w * w * got * u for w, got, u in zip(_FIT_WEIGHTS, eaten, food))
     return max(100.0 * numerator / denominator, sum(eaten))
 
 
