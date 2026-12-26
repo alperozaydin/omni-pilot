@@ -225,7 +225,7 @@ A problem without any affected day has `affects=()`.
 | Problem | Kept when |
 | -- | -- |
 | `api_key` | the key is `"unknown"`, or `found` is `None` or has `broken` |
-| `missing_id` | nothing new is found, the file isn't reported, and `gone_unknown`, or `found` is `None` |
+| `missing_id` | nothing new is found, the file isn't reported, and `gone_unknown`, or `found` is `None` or has `broken` (another file) |
 | `failing_foods` | `run.error` is set |
 
 Only a problem of kind `missing_id` is kept by the second row: an invalid file that is valid again is solved.
