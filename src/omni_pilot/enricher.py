@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
@@ -214,7 +215,7 @@ def _usda_json(resp: requests.Response, is_usable: Callable[[Any], bool], run: U
     """The JSON of a successful answer. One that is no JSON, or not what was asked for, counts as no answer."""
     try:
         answer = resp.json()
-    except requests.JSONDecodeError:
+    except ValueError:  # no JSON, or a number too long to read
         answer = None
     if not is_usable(answer):
         if run is not None:
@@ -223,17 +224,41 @@ def _usda_json(resp: requests.Response, is_usable: Callable[[Any], bool], run: U
     return answer
 
 
-def _is_food(raw: Any) -> bool:
+def _is_amount(value: Any) -> bool:
+    """Whether a nutrient's value can be used: a number, also as text, or None for "not measured"."""
+    if value is None or isinstance(value, bool):
+        return value is None
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _is_food(raw: Any, amount_field: str) -> bool:
+    """Whether every field we read of a food has a usable type; any other would stop the whole run later."""
     if not isinstance(raw, dict):
         return False
-    nutrients = raw.get("foodNutrients", [])
-    return isinstance(nutrients, list) and all(isinstance(n, dict) for n in nutrients)
+    fdc_id, nutrients = raw.get("fdcId"), raw.get("foodNutrients", [])
+    return (
+        isinstance(fdc_id, int) and not isinstance(fdc_id, bool)
+        and all(isinstance(raw.get(field, ""), str) for field in ("description", "dataType"))
+        and isinstance(nutrients, list)
+        and all(isinstance(n, dict) and _is_amount(n.get(amount_field)) for n in nutrients)
+    )
 
 
 def _is_search_result(raw: Any) -> bool:
     """Without a list of foods it is no "nothing found", which would be kept for NOT_FOUND_TTL_DAYS."""
     foods = raw.get("foods") if isinstance(raw, dict) else None
-    return isinstance(foods, list) and all(_is_food(food) for food in foods)
+    return isinstance(foods, list) and all(_is_food(food, "value") for food in foods)
+
+
+def _is_abridged_food(raw: Any) -> bool:
+    """Whether this is a food as `/food/{id}` gives it.
+
+    It needs its nutrients, because an ingredient stored without them is never fetched again.
+    """
+    return _is_food(raw, "amount") and "foodNutrients" in raw
 
 
 def search_usda(query: str, api_key: str, run: UsdaRun | None = None) -> list[dict] | None:
@@ -375,17 +400,17 @@ def fetch_usda_food_or_miss(fdc_id: int, api_key: str, run: UsdaRun | None = Non
             logger.error("USDA request for FDC ID %s hit the rate limit", fdc_id)
             return "rate_limited"
         resp.raise_for_status()
-        food = _usda_json(resp, _is_food, run)
+        food = _usda_json(resp, lambda raw: _is_abridged_food(raw) and raw["fdcId"] == fdc_id, run)
     except requests.RequestException as e:
         logger.error("USDA request failed for FDC ID %s: %s", fdc_id, e)
         return "failed"
     return {
-        "fdcId": food.get("fdcId", fdc_id),
+        "fdcId": food["fdcId"],
         "description": food.get("description", ""),
         "dataType": food.get("dataType", ""),
         "foodNutrients": [
             {"nutrientNumber": str(n.get("number", "")), "value": n.get("amount")}
-            for n in food.get("foodNutrients", [])
+            for n in food["foodNutrients"]
         ],
     }
 

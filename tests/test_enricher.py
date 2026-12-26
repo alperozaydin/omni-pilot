@@ -1470,6 +1470,8 @@ class TestBackfillRetinol:
         assert calls == []
 
 
+# json.dumps writes the last two as NaN and Infinity, which Python also reads
+UNUSABLE_AMOUNTS = ["x", "", "nan", [1.0], {}, True, float("nan"), float("inf")]
 TEXTS = {"A": "apple", "B": "bread", "C": "cheese", "D": "dates", "E": "egg"}
 
 
@@ -1612,6 +1614,12 @@ class TestUsdaRun:
         "<html>down</html>", "", [], "null", '"foods"', {}, {"foods": None}, {"foods": "none"}, {"foods": {"fdcId": 1}},
         {"foods": ["apple"]}, {"foods": [{"fdcId": 1, "foodNutrients": None}]},
         {"foods": [{"fdcId": 1, "foodNutrients": ["iron"]}]},
+        # One unusable hit is enough
+        *({"foods": [_usda_hit(501, "Apple, raw"), {**_usda_hit(502, "Apple, dried"), **wrong}]} for wrong in (
+            {"fdcId": None}, {"fdcId": [502]}, {"fdcId": True}, {"description": None}, {"dataType": 5},
+            *({"foodNutrients": [{"nutrientNumber": "303", "value": value}]} for value in UNUSABLE_AMOUNTS),
+        )),
+        pytest.param('{"foods": [{"fdcId": ' + "9" * 5000 + "}]}", id="a number too long to read"),
     ])
     def test_a_search_answer_that_cannot_be_read_is_a_failed_lookup(self, usda, db, run, answer):
         usda.default = answer
@@ -1623,13 +1631,36 @@ class TestUsdaRun:
         assert (run.stopped, len(usda.sent)) == ("failures", 3)
 
     @pytest.mark.parametrize("answer", [
-        "<html>down</html>", [], "null", {"foodNutrients": None}, {"foodNutrients": ["iron"]},
+        "<html>down</html>", [], "null", {}, {"error": "down"}, {"fdcId": 11}, {"foodNutrients": []},
+        {"fdcId": 12, "foodNutrients": []}, {"fdcId": [11], "foodNutrients": []},
+        {"fdcId": 11, "foodNutrients": None}, {"fdcId": 11, "foodNutrients": ["iron"]},
+        {"fdcId": 11, "foodNutrients": [], "description": None}, {"fdcId": 11, "foodNutrients": [], "dataType": 5},
+        *({"fdcId": 11, "foodNutrients": [{"number": "303", "amount": amount}]} for amount in UNUSABLE_AMOUNTS),
     ])
     def test_a_food_answer_that_cannot_be_read_is_a_failed_lookup(self, usda, db, run, answer):
         usda.answers = {11: answer}
         result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=self._recipe(11), run=run)
         assert (result["lookup_failed"], run.failed) == ({"A"}, {11})
         assert db.table("usda_foods").all() == []
+
+    def test_an_amount_may_be_text_or_missing(self, usda, db, run):
+        usda.answers = {
+            "apple": {"foods": [{**_usda_hit(501, "Apple, raw"), "foodNutrients": [
+                {"nutrientNumber": "303", "value": "1.5"}, {"nutrientNumber": "301", "value": None},
+            ]}]},
+            11: {"fdcId": 11, "foodNutrients": [{"number": "303", "amount": "1.5"}, {"number": "301", "amount": None}]},
+        }
+        enrich_all_foods(["B", "A"], {"B": "apple"}, {}, db, "key", custom_foods=self._recipe(11), run=run)
+        assert run.failed == set()
+        for [entry] in (db.all(), db.table("usda_foods").all()):
+            assert (entry["per_100g"]["iron_mg"], entry["per_100g"]["calcium_mg"]) == (1.5, None)
+
+    def test_an_answer_that_is_no_food_fills_no_retinol(self, usda, db, run):
+        entry = self._entry("A", per_100g={"iron_mg": 1.0})
+        db.insert(entry)
+        usda.answers = {601: {"error": "down"}}
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (run.failed, db.all()) == ({"A"}, [entry])
 
     def test_a_failed_ingredient_counts_under_its_id(self, usda, db, run):
         usda.answers = {11: 500}
