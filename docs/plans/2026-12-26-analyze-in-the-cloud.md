@@ -285,7 +285,7 @@ A refusal prints its text instead of all this. After either come the failed look
 | `stopped` | `rate_limited`: `USDA's limit of requests per hour is used up.` `failures`: `USDA didn't answer.` `time`: `The time for lookups was used up.` The other two are told by the keys |
 | `gone` | `The recipe "salad" uses a USDA food that no longer exists, so its foods aren't counted.` One line each |
 
-- [ ] **Step 1: Failing tests** with made-up `Answer`s and `Console(file=io.StringIO(), width=200)`:
+- [x] **Step 1: Failing tests** with made-up `Answer`s and `Console(file=io.StringIO(), width=200)`:
   - `test_the_whole_output`: one answer with something in every row of the texts table except the variants, compared line by line.
   - One parametrized test per variant: the titles, the three limits, the period lines, the four kinds of uncertainty, `under 1%`, the recipes without a distance.
   - `test_the_lines_about_failed_lookups`, parametrized over every row of the second table, after a table (exit code 0) and after a refusal (1).
@@ -294,11 +294,11 @@ A refusal prints its text instead of all this. After either come the failed look
   - `test_a_narrow_terminal_cuts_nothing`: `width=80`, no `…` in the output, and all digits of a long amount are there.
   - `test_output_that_is_no_terminal_keeps_its_width`: `print_answer(answer)` with `capsys` → every row of the table is one line.
   - `test_a_period_without_days`: `no data`, `0 of 7 days`.
-- [ ] **Step 2: Failing test** `test_the_same_figures_as_the_tool`, in the same file: `full_analysis` through `json`, then `cells`, against the rows of `get_micronutrients` for the same connection. Every nutrient has the same per day (the tool's text up to ` (USDA data`), target, share, status, period or limit, and supplement. Parametrized: no dates; only an end; named days that are enough and too few; a partly logged day alone; the amounts of `test_amount_share_and_status_agree` and `test_a_figure_at_the_limit_agrees_with_the_status`; supplements missing.
-- [ ] **Step 3: Run** the file, expect FAIL.
-- [ ] **Step 4: Implement.**
-- [ ] **Step 5: Run** again, expect PASS.
-- [ ] **Step 6: Commit** `feat: print the full micronutrient table on the Mac (BAR-193)`
+- [x] **Step 2: Failing test** `test_the_same_figures_as_the_tool`, in the same file: `full_analysis` through `json`, then `cells`, against the rows of `get_micronutrients` for the same connection. Every nutrient has the same per day (the tool's text up to ` (USDA data`), target, share, status, period or limit, and supplement. Parametrized: no dates; only an end; named days that are enough and too few; a partly logged day alone; the amounts of `test_amount_share_and_status_agree` and `test_a_figure_at_the_limit_agrees_with_the_status`; supplements missing.
+- [x] **Step 3: Run** the file, expect FAIL.
+- [x] **Step 4: Implement.**
+- [x] **Step 5: Run** again, expect PASS.
+- [x] **Step 6: Commit** `feat: print the full micronutrient table on the Mac (BAR-193)`
 
 ---
 

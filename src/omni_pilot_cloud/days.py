@@ -9,7 +9,7 @@ _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 _BERLIN = ZoneInfo("Europe/Berlin")
-_MAX_RANGES = 50  # that one line names
+_MAX_RANGES = 50  # that one line names, unless it says otherwise
 
 
 def day(iso_date: str | None) -> str | None:
@@ -40,9 +40,10 @@ def ranges(days: list[date]) -> list[tuple[date, date]]:
     return found
 
 
-def day_ranges(days: list[date]) -> str:
-    """Days in order, neighbours as one range: `Thu 1 Jan 2026, Sat 3 Jan 2026 to Mon 5 Jan 2026`."""
+def day_ranges(days: list[date], most: int = _MAX_RANGES) -> str:
+    """Days in order, neighbours as one range: `Thu 1 Jan 2026, Sat 3 Jan 2026 to Mon 5 Jan 2026`. `most` ranges are
+    named, and the others counted."""
     names = [day(first.isoformat()) + ("" if first == last else f" to {day(last.isoformat())}")
              for first, last in ranges(days)]
-    more = f" and {len(names) - _MAX_RANGES} more" if len(names) > _MAX_RANGES else ""
-    return ", ".join(names[:_MAX_RANGES]) + more
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more

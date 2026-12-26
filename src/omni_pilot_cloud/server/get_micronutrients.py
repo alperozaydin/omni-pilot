@@ -1,10 +1,12 @@
 """The tool get_micronutrients: nutrients against the user's targets and limits, and what the figures lack.
 
 The figures and the statuses are the analysis's own (`micronutrients.py`). Here they only become text.
+`make analyze-cloud` says the same in the same words: the texts it shares take plain values (`analysis_table.py`).
 """
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from datetime import date, timedelta
 from math import floor
 
@@ -42,8 +44,9 @@ _COLUMNS_OF_NAMED_DAYS = tuple("Limit" if name == "Period" else name for name in
 _MOST_NAMED = 30  # foods per period that weren't counted
 _FEWEST_UNCERTAIN = 10  # percent of a period's calories, below that its doubts aren't mentioned
 _MOST_UNCERTAIN = 3  # foods per period
-_AT_LEAST = ('"At least" means that some of the foods eaten weren\'t counted or that USDA has no value for them, so '
-             'the true amount can only be higher. "USDA data" is the share of the food, by weight, that has a value.')
+AT_LEAST = ('"At least" means that some of the foods eaten weren\'t counted or that USDA has no value for them, so the '
+            'true amount can only be higher.')
+_USDA_DATA = '"USDA data" is the share of the food, by weight, that has a value.'
 _NOTES = Notes(
     sections=lambda names: f"The notes on the averages of {', '.join(names)} don't fit in this answer.",
     rows=lambda count: f"{count} more nutrients don't fit in this answer.",  # never needed: all texts in it are short
@@ -107,7 +110,8 @@ def _overview(found: Micronutrients, first: date | None, last: date, *, with_foo
     if first is None:
         title += f"up to {day(last.isoformat())}.\n{each} is averaged over its own number of fully logged days."
     else:
-        title += f"{_which_days(found.periods[0], first, last)}."
+        days = found.periods[0].days
+        title += f"{which_days(len(days.counted), first, last, days.partly_logged)}."
     without = "" if any(one.supplement is not None for one in nutrients) else None  # None in all: no column
     table = Table(_COLUMNS if first is None else _COLUMNS_OF_NAMED_DAYS, [_row(one, without) for one in nutrients],
                   title, frozenset({"Supplement"}))
@@ -118,24 +122,24 @@ def _overview(found: Micronutrients, first: date | None, last: date, *, with_foo
         notes += [_foods(one, one.figures) for one in nutrients if one.figures]
     needed = sorted({one.needed for one in nutrients if not one.judged})
     if needed:
-        notes.append(_too_few_days(needed))
+        notes.append(too_few_days(needed))
     if any(map(is_lower_bound, nutrients)):
-        notes.append(_AT_LEAST)
+        notes.append(f"{AT_LEAST} {_USDA_DATA}")
     if supplements != "ok":
         what = "is missing in S3" if supplements == "missing" else "can't be used"
         notes.append(f"{SUPPLEMENTS_KEY} {what}, so supplements aren't counted.")
     return Section("nutrients", [table, "\n".join(notes)] if notes else [table])
 
 
-def _which_days(period: Period, first: date, last: date) -> str:
+def which_days(counted: int, first: date, last: date, partly_logged: bool) -> str:
     """The end of the title for named days: which ones, and how many of them count."""
     if first == last:
-        return f"on {day(last.isoformat())}{' (partly logged)' if period.days.partly_logged else ''}"
-    return (f"average of {_logged_days(len(period.days.counted))} from {day(first.isoformat())} "
+        return f"on {day(last.isoformat())}{' (partly logged)' if partly_logged else ''}"
+    return (f"average of {_logged_days(counted)} from {day(first.isoformat())} "
             f"to {day(last.isoformat())}")
 
 
-def _too_few_days(needed: list[int]) -> str:
+def too_few_days(needed: list[int]) -> str:
     """`needed` are the Averaging Periods of the nutrients without a status, shortest first."""
     *others, longest = needed
     if others:
@@ -159,11 +163,19 @@ def _row(one: Nutrient, without_supplement: str | None) -> tuple[str | None, ...
 
 def _period_or_limit(one: Nutrient) -> str:
     """All nutrients have the same named days, so the limit stands there instead: most have no line about it then."""
-    counted, wanted = len(one.period.days.counted), one.period.days.wanted
-    if wanted is not None:
-        return _days(wanted) if counted == wanted else f"{counted} of {_days(wanted)}"
-    limit, covers = one.figures["ul"], one.figures["ul_applies_to"]
-    return "none" if limit is None else f"{load(limit)} {one.unit}{f' ({covers} only)' if covers else ''}"
+    days = one.period.days
+    if days.wanted is not None:
+        return averaged_over(len(days.counted), days.wanted)
+    return limit_cell(one.figures["ul"], one.unit, one.figures["ul_applies_to"])
+
+
+def averaged_over(counted: int, wanted: int) -> str:
+    return _days(wanted) if counted == wanted else f"{counted} of {_days(wanted)}"
+
+
+def limit_cell(limit: float | None, unit: str, covers: str | None) -> str:
+    """`covers` is "supplements", "retinol" or None for all of the intake."""
+    return "none" if limit is None else f"{load(limit)} {unit}{f' ({covers} only)' if covers else ''}"
 
 
 def _per_day(one: Nutrient) -> str | None:
@@ -197,19 +209,23 @@ def _foods(one: Nutrient, figures: NutrientResult) -> str:
 
 def _limit(name: str, figures: NutrientResult, with_foods: bool) -> str:
     """The line for a nutrient above its limit. `with_foods` says that the nutrient has a line for its foods too."""
-    limit, unit = figures["ul"], figures["unit"]
-    figure = f"{one_line(name)}: {amount(figure_above_limit(figures))} {unit}"
-    above = f"is above the limit of {load(limit)} {unit}"
-    if figures["ul_applies_to"] == "supplements":
-        return f"{figure} a day from supplements {above}, which covers only supplements."
-    if figures["ul_applies_to"] is None and with_foods:  # they would be the same foods
-        return f"{figure} a day {above}."
-    sources = ", ".join(f"{one_line(source['name'])} {_part(source['amount'], figures['ul_figure'])}"
-                        for source in figures["high_sources"][:MOST_SOURCES])
-    most = f" Most from: {sources}." if sources else ""
-    if figures["ul_applies_to"] == "retinol":
-        return f"{figure} of retinol a day {above}, which covers only retinol.{most}"
-    return f"{figure} a day {above}.{most}"
+    covers = figures["ul_applies_to"]
+    sources = [f"{one_line(source['name'])} {_part(source['amount'], figures['ul_figure'])}"
+               for source in figures["high_sources"][:MOST_SOURCES]]
+    if covers is None and with_foods:  # they would be the same foods
+        sources = []
+    return above_limit(one_line(name), figure_above_limit(figures), figures["ul"], figures["unit"], covers, sources)
+
+
+def above_limit(name: str, figure: float, limit: float, unit: str, covers: str | None, sources: list[str]) -> str:
+    """`covers` is "supplements", "retinol" or None for all of the intake. Each source has its share."""
+    begin, above = f"{name}: {amount(figure)} {unit}", f"is above the limit of {load(limit)} {unit}"
+    if covers == "supplements":
+        return f"{begin} a day from supplements {above}, which covers only supplements."
+    most = f" Most from: {', '.join(sources)}." if sources else ""
+    if covers == "retinol":
+        return f"{begin} of retinol a day {above}, which covers only retinol.{most}"
+    return f"{begin} a day {above}.{most}"
 
 
 def _named_days(period: Period) -> list[Section]:
@@ -223,17 +239,20 @@ def _named_days(period: Period) -> list[Section]:
 def _period(period: Period) -> Section:
     """Which days an average is made of, what is missing from it, and how much of the rest is uncertain."""
     days = period.days
-    name, counted = _days(days.wanted), len(days.counted)
-    if counted:
-        first, last = days.counted[0], days.counted[-1]
-        span = day(first.isoformat()) + ("" if first == last else f" to {day(last.isoformat())}")
-    if counted == days.wanted:
-        lines = [f"{name}: {span}."]
-    elif counted:
-        lines = [f"{name}: only {_logged_days(counted)} in the last {_days(days.searched)}: {span}."]
-    else:
-        lines = [f"{name}: no fully logged day in the last {_days(days.searched)}."]
-    return Section(name, ["\n".join(lines + _missing(period))])
+    lines = [f"{period_days(days.wanted, days.counted, days.searched)}.", *_missing(period)]
+    return Section(_days(days.wanted), ["\n".join(lines)])
+
+
+def period_days(wanted: int, counted: Sequence[date], searched: int) -> str:
+    """The days that an Averaging Period is made of."""
+    name = _days(wanted)
+    if not counted:
+        return f"{name}: no fully logged day in the last {_days(searched)}"
+    first, last = counted[0], counted[-1]
+    span = day(first.isoformat()) + ("" if first == last else f" to {day(last.isoformat())}")
+    if len(counted) == wanted:
+        return f"{name}: {span}"
+    return f"{name}: only {_logged_days(len(counted))} in the last {_days(searched)}: {span}"
 
 
 def _missing(period: Period) -> list[str]:
