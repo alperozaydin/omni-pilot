@@ -556,6 +556,22 @@ class TestTranslatingNewFoods:
         assert close.call_count == 1  # opened once, as there was no database to read first
 
 
+@pytest.mark.parametrize(("key", "error"), [
+    ("made-up\nkey", "InvalidHeader"), ("made-up\u2013key", "UnicodeEncodeError"),
+])
+def test_a_key_that_cannot_be_sent_is_not_logged(mocker, tmp_path, caplog, key, error):
+    """The errors of both quote the whole key. They come from the real request, before anything is sent."""
+    mocker.patch("time.sleep")
+    mocker.patch("urllib3.connection.HTTPSConnection.connect", autospec=True,
+                 side_effect=lambda connection: setattr(connection, "is_verified", True))  # or urllib3 warns
+    paths = str(tmp_path / "food_db.json"), str(tmp_path / "food_mappings.yaml")
+
+    assert resolve_and_sync_mappings(["A"], *paths, {"gemini_api_key": key}) == ({}, {"A"})
+
+    assert error in caplog.text
+    assert "made-up" not in caplog.text
+
+
 def test_foods_are_translated_over_http_group_by_group(mocker, tmp_path):
     """The groups go through the real request: 3 tries for the 2nd group, and no request for the 3rd."""
     mocker.patch("time.sleep")

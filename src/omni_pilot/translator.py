@@ -194,10 +194,13 @@ def _translated_groups(foods: list[str], api_key: str, model: str) -> Iterator[d
         try:
             answers = translate_new_foods(group, api_key, model=model)
         except requests.RequestException as e:  # first, because its JSONDecodeError is a ValueError too
-            logger.warning("Gemini request failed: %s. No more foods are translated in this run.", e)
+            # Only this one quotes the key; the others name the URL or the status
+            reason = type(e).__name__ if isinstance(e, requests.exceptions.InvalidHeader) else e
+            logger.warning("Gemini request failed: %s. No more foods are translated in this run.", reason)
             return
         except (ValueError, KeyError, IndexError, TypeError) as e:
-            logger.warning("Gemini's answer for %d foods can't be read: %r", len(group), e)
+            # Without its text: a key that can't be encoded ends up here too, and is in it
+            logger.warning("No usable answer from Gemini for %d foods: %s", len(group), type(e).__name__)
             continue
         if not isinstance(answers, list) or len(answers) != len(group):
             logger.warning("Gemini's answer for %d foods is no list of as many translations.", len(group))
