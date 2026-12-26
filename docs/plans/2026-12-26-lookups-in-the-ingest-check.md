@@ -136,16 +136,16 @@ class LookupRun(NamedTuple):
 - With a broken food file, the four fields keep their defaults: `broken` says enough.
 - The log line of the step doesn't change. `handler.run` uses `.reason`.
 
-- [ ] **Step 1: Failing tests** in `test_food_lookup.py`:
+- [x] **Step 1: Failing tests** in `test_food_lookup.py`:
   - `test_what_is_wrong_with_a_key`, parametrized over service × (`"wrong key"` → `"rejected"`, key `None` → `"missing"`, `"timeout"` → `"unknown"`, 429 → `"unknown"`): log one food that needs the service (for USDA give it a lookup text through `food_files`), check both fields, the other one being `None`.
   - `test_a_key_that_no_food_needs_is_not_looked_at`: everything matched, `Keys(None, None)` → `== NOTHING`.
   - `test_a_refused_lookup_text_shows_that_the_key_works`: `services.statuses = {"corn, raw": 400, "corn": 400}` → `failed == 1`, `usda_key is None`.
   - `test_recipes_with_a_missing_id`: three recipes, the second with an unknown ID, the third with the same one and never logged → `gone == (GoneRecipe(2, …), GoneRecipe(3, …))`, `gone_unknown is False`; with `services.usda = 500` → `((), True)`.
-- [ ] **Step 2: Failing tests** in `test_handler.py`, calling `run_lookups` directly: a good run → `LookupRun(None, found, None)` with `found.failed == 0`; the three cases of `test_a_catalog_that_cannot_be_updated` have `error` set and `found` present; an SSM that refuses (`Lookups` with a client whose `get_parameters` raises `s3_error("AccessDenied")`) → `found is None`, `error == "ClientError AccessDenied"`.
-- [ ] **Step 3: Run** both files, expect the new tests to FAIL.
-- [ ] **Step 4: Implement.** Existing comparisons with `LookedUp(…)` in `test_food_lookup.py` get the new fields where an outage or a key is part of the test.
-- [ ] **Step 5: Run** the cloud tests, expect PASS.
-- [ ] **Step 6: Commit** `feat: pass on why food lookups failed (BAR-192)`
+- [x] **Step 2: Failing tests** in `test_handler.py`, calling `run_lookups` directly: a good run → `LookupRun(None, found, None)` with `found.failed == 0`; the three cases of `test_a_catalog_that_cannot_be_updated` have `error` set and `found` present; an SSM that refuses (`Lookups` with a client whose `get_parameters` raises `s3_error("AccessDenied")`) → `found is None`, `error == "ClientError AccessDenied"`.
+- [x] **Step 3: Run** both files, expect the new tests to FAIL.
+- [x] **Step 4: Implement.** Existing comparisons with `LookedUp(…)` in `test_food_lookup.py` get the new fields where an outage or a key is part of the test.
+- [x] **Step 5: Run** the cloud tests, expect PASS.
+- [x] **Step 6: Commit** `feat: pass on why food lookups failed (BAR-192)`
 
 ---
 

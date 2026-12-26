@@ -63,7 +63,7 @@ def run(event: dict, store: Store, topic: Topic | None = None, now: datetime | N
     # Once, after all files are in the index: with USDA down, a step per file could take longer than the function may.
     if lookups is not None and any(outcome not in ("failed", "ignored") and starts_lookups(store, key, version_id)
                                    for (key, version_id), outcome in zip(objects, outcomes)):
-        reason = run_lookups(store, lookups)
+        reason = run_lookups(store, lookups).reason
         failures += [reason] if reason else []
     if failures:
         raise IngestError(f"{' and '.join(failures)}, see the log")

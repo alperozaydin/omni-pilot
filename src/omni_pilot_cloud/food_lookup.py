@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from tinydb import TinyDB
 
@@ -25,7 +25,7 @@ from omni_pilot.enricher import UsdaRun, enrich_all_foods
 from omni_pilot.food_db_merge import INGREDIENTS, MATCHES, lookup_texts, merge_food_db, read_entries
 from omni_pilot.food_entries import text_of_kept_match
 from omni_pilot.matcher import LoggedFoods, logged_macros_for_matching
-from omni_pilot.translator import resolve_and_sync_mappings
+from omni_pilot.translator import GeminiRun, resolve_and_sync_mappings
 from omni_pilot_cloud import (
     FOOD_DB_KEY,
     FOOD_FILES,
@@ -89,12 +89,28 @@ class Lookups:
         return Keys(usable.get(USDA_KEY_PARAMETER), usable.get(GEMINI_KEY_PARAMETER))
 
 
+# What is wrong with a key that foods needed. unknown: no answer tells whether it works.
+KeyTrouble = Literal["rejected", "missing", "unknown"]
+
+
+class GoneRecipe(NamedTuple):
+    """A recipe with a USDA ID that USDA doesn't have."""
+
+    number: int  # its place in custom_foods.yaml, from 1
+    name: str  # never for a log, an email or the status
+
+
 class LookedUp(NamedTuple):
     failed: int  # lookups to try again, those that a stop kept from being sent included
     counts: dict[str, int]  # of what was saved and what else happened, without zeros
     stopped: str | None  # why USDA was asked nothing more, or "time" when only Gemini wasn't
     broken: str | None  # why the food files can't be used, safe to log
     saved: bool = False  # whether a food file was written, which can happen without anything to count
+    # With a broken food file, the rest keeps its defaults.
+    usda_key: KeyTrouble | None = None  # None: it works, or no food needed it
+    gemini_key: KeyTrouble | None = None
+    gone: tuple[GoneRecipe, ...] = ()  # in the file's order
+    gone_unknown: bool = False  # whether an ingredient couldn't be asked for, so `gone` may lack a recipe
 
 
 class _TimeLimit:
@@ -117,15 +133,16 @@ class _Logged(NamedTuple):
 def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
     """Look up every logged food that needs it, and save the database and the mappings where they changed.
 
-    What failed, or wasn't reached within TIME_LIMIT_S, is counted, not raised. With a broken food file, nothing is
-    looked up. Raises WriteConflict when S3's files changed during each of MAX_ATTEMPTS attempts, and IngestError
-    without a usable Health Index.
+    What failed, or wasn't reached within TIME_LIMIT_S, is counted, not raised, together with what is known of the
+    reasons. With a broken food file, nothing is looked up. Raises WriteConflict when S3's files changed during each of
+    MAX_ATTEMPTS attempts, and IngestError without a usable Health Index.
     """
     translating_is_up = _TimeLimit(TRANSLATING_LIMIT_S)  # both limits are for all attempts together, like `usda`
     time_is_up = _TimeLimit(TIME_LIMIT_S)
     logged = _logged(store)
     settings = {"usda_api_key": keys.usda, "gemini_api_key": keys.gemini, "gemini_model": gemini_model}
     usda = UsdaRun(None if keys.usda else "no_key", time_is_up)  # for all attempts: once stopped, it stays stopped
+    gemini = GeminiRun()
     counts: Counter[str] = Counter()
     kept: set[str | int] = set()
     base = mine = None  # the database as it was in S3 last, and with what was found since
@@ -144,6 +161,16 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
             saved=wrote,
         )
 
+    def causes(recipes: CustomFoods, untranslated: int) -> dict[str, object]:
+        return {
+            "usda_key": _usda_key(usda),
+            "gemini_key": _gemini_key(keys, gemini) if untranslated else None,
+            "gone": tuple(GoneRecipe(number, recipe["name"])
+                          for number, recipe in enumerate(recipes["recipes"].values(), start=1)
+                          if any(ingredient["fdc_id"] in usda.gone for ingredient in recipe["ingredients"])),
+            "gone_unknown": any(isinstance(failed, int) for failed in usda.failed),
+        }
+
     for _ in range(MAX_ATTEMPTS):
         usda.failed.clear()  # every attempt goes through all foods again
         found = {key: store.get(key) for key in FOOD_FILES}
@@ -158,7 +185,7 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
         mappings = found[MAPPINGS_KEY].body if found[MAPPINGS_KEY] else None
         base = theirs
         mine, new_mappings, untranslated = _run_app(start, mappings, files.recipes, logged, settings, usda,
-                                                     translating_is_up)
+                                                     gemini, translating_is_up)
         if untranslated:
             settings["gemini_api_key"] = None  # like USDA: what it didn't answer isn't asked again in this run
         try:
@@ -173,8 +200,25 @@ def look_up_foods(store: Store, keys: Keys, gemini_model: str) -> LookedUp:
                 wrote = True
         except WriteConflict:
             continue
-        return answer(len(untranslated))
+        return answer(len(untranslated))._replace(**causes(files.recipes, len(untranslated)))
     raise WriteConflict("the food files in S3 kept changing")
+
+
+def _usda_key(usda: UsdaRun) -> KeyTrouble | None:
+    if not usda.failed:
+        return None
+    if usda.stopped in ("no_key", "key_refused"):
+        return "missing" if usda.stopped == "no_key" else "rejected"
+    return None if usda.key_accepted else "unknown"
+
+
+def _gemini_key(keys: Keys, gemini: GeminiRun) -> KeyTrouble | None:
+    """For a run with foods that have no lookup text."""
+    if keys.gemini is None:
+        return "missing"
+    if gemini.key_refused:
+        return "rejected"
+    return None if gemini.key_accepted else "unknown"
 
 
 def _logged(store: Store) -> _Logged:
@@ -187,7 +231,8 @@ def _logged(store: Store) -> _Logged:
 
 
 def _run_app(database: bytes, mappings: bytes | None, recipes: CustomFoods, logged: _Logged, settings: dict,
-             usda: UsdaRun, translating_is_up: Callable[[], bool]) -> tuple[bytes, bytes | None, set[str]]:
+             usda: UsdaRun, gemini: GeminiRun,
+             translating_is_up: Callable[[], bool]) -> tuple[bytes, bytes | None, set[str]]:
     """Run the app's loop on copies of the database and the mappings.
 
     Returns both as it left them, the mappings None when there are still none, and the foods without a lookup text.
@@ -199,7 +244,7 @@ def _run_app(database: bytes, mappings: bytes | None, recipes: CustomFoods, logg
             mappings_path.write_bytes(mappings)
         without_recipe = [name for name in logged.names if name not in recipes["by_food"]]
         texts, untranslated = resolve_and_sync_mappings(without_recipe, str(db_path), str(mappings_path), settings,
-                                                        translating_is_up)
+                                                        translating_is_up, gemini)
         with TinyDB(db_path) as db:
             enrich_all_foods(logged.names, texts, logged.macros["per_100g"], db, settings["usda_api_key"], recipes,
                              logged.macros["weight_unknown"], usda)

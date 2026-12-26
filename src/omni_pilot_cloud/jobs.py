@@ -12,11 +12,12 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, IN_PLACE, INBOX_PREFIXES, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud.archiver import archive_upload
 from omni_pilot_cloud.errors import FieldError, IngestError
-from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, Lookups, look_up_foods
+from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, LookedUp, Lookups, look_up_foods
 from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild, refresh_catalog
 from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.store import Store
@@ -30,6 +31,12 @@ class FileRun:
     outcome: str
     failed: dict[str, str] = field(default_factory=dict)
     """Key -> reason that is safe to log. Also of other files, when the run rebuilt the index."""
+
+
+class LookupRun(NamedTuple):
+    reason: str | None  # why the run of an event has to fail, so that AWS tries again
+    found: LookedUp | None  # None when the step crashed before it had a result
+    error: str | None  # why it crashed, also when only the Food Catalog couldn't be updated. Safe to log
 
 
 class RebuildFailed(IngestError):
@@ -109,10 +116,10 @@ def starts_lookups(store: Store, key: str, version_id: str | None) -> bool:
     return written is None or not WRITTEN_BY_US.items() <= written.metadata.items()
 
 
-def run_lookups(store: Store, lookups: Lookups) -> str | None:
+def run_lookups(store: Store, lookups: Lookups) -> LookupRun:
     """Run the lookup step and bring the Food Catalog up to date. Logs one line, and raises nothing.
 
-    Returns why the run has to fail, so that AWS tries again. A broken food file is no reason: a retry wouldn't help.
+    A broken food file is no reason to fail the run of an event: a retry wouldn't help.
     """
     started = time.monotonic()
     found = failure = None
@@ -140,7 +147,7 @@ def run_lookups(store: Store, lookups: Lookups) -> str | None:
     else:
         outcome = "saved" if found.saved else "unchanged"
     log("lookup", outcome, started, **known | (failure or {}))
-    return reason
+    return LookupRun(reason, found, str(failure["error"]) if failure else None)
 
 
 def _log_rebuild(result: RebuildResult, started: float) -> None:

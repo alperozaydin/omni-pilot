@@ -3,6 +3,7 @@ import json
 import logging
 import traceback
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from botocore.exceptions import ClientError
@@ -10,9 +11,10 @@ from botocore.exceptions import ClientError
 from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, INDEX_KEY, MAPPINGS_KEY, RECIPES_KEY
 from omni_pilot_cloud import handler as handler_module
 from omni_pilot_cloud.errors import IngestError
-from omni_pilot_cloud.food_lookup import WRITTEN_BY_US
+from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, Lookups
 from omni_pilot_cloud.handler import handler, run
 from omni_pilot_cloud.ingest_check import Topic
+from omni_pilot_cloud.jobs import run_lookups
 from tests_cloud.food_services import usda_food
 from tests_cloud.helpers import (
     VALID_CONFIG,
@@ -686,6 +688,35 @@ def test_a_catalog_that_cannot_be_updated(store, log, lookups, services, monkeyp
     [line] = _steps(log())
     assert line.pop("at")
     assert line == {"job": "lookup", "outcome": "failed", **logged}
+
+
+def test_what_a_step_returns(store, lookups, beans):
+    run(s3_event(_logged(store, BEANS)), store)
+    step = run_lookups(store, lookups)
+    assert (step.reason, step.error, step.found.failed) == (None, None, 0)
+    assert step.found.counts == {"translated": 1, "matched": 1}
+
+
+@pytest.mark.parametrize(("refused", "status", "error", "failed"), [
+    ((), 200, "ClientError Index", 0), ((MAPPINGS_KEY,), 200, "ClientError Mappings", None),
+    ((), 500, "ClientError Index", 1),
+], ids=["only the catalog", "both", "failed lookups"])
+def test_a_step_that_crashes_says_why(store, lookups, services, monkeypatch, beans, refused, status, error, failed):
+    """What it found before is still there when only the catalog couldn't be updated."""
+    run(s3_event(_logged(store, BEANS)), store)
+    services.usda = status
+    refuse_puts(store, monkeypatch, *refused, code="Mappings")
+    refuse_puts(store, monkeypatch, INDEX_KEY, code="Index")
+    step = run_lookups(store, lookups)
+    assert (step.error, step.found and step.found.failed) == (error, failed)
+    assert step.reason == ("1 lookups failed" if failed else f"the lookups failed: {error}")
+
+
+def test_a_step_without_its_keys_has_found_nothing(store, services, beans):
+    run(s3_event(_logged(store, BEANS)), store)
+    ssm = SimpleNamespace(get_parameters=_fail_with(s3_error("AccessDenied")))
+    step = run_lookups(store, Lookups(ssm, "test-model"))
+    assert (step.found, step.error) == (None, "ClientError AccessDenied")
 
 
 @pytest.fixture
