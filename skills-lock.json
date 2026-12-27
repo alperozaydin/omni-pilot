@@ -1,17 +1,15 @@
 {
   "skills": {
     "omni-pilot-custom-foods": {
-      "commit": "19f376a26a5bc1db43b0e566fac380b9d1c924e2",
+      "commit": "8a34b49f4065e4b4ac76560e81cd162514ac6083",
       "computedHash": "066960feb961950fb645106886ac183146eb0544041b926bc2a58779d4bc3415",
-      "ref": "alozay/bar-194-after-the-switch",
       "skillPath": "skills/omni-pilot-custom-foods/SKILL.md",
       "source": "alperozaydin/my-skills",
       "sourceType": "github"
     },
     "omni-pilot-daily-review": {
-      "commit": "19f376a26a5bc1db43b0e566fac380b9d1c924e2",
+      "commit": "8a34b49f4065e4b4ac76560e81cd162514ac6083",
       "computedHash": "7182eb98fc818b11221abd03e810abe47f7760e4c58d07f87d7ea308ea4ac6cb",
-      "ref": "alozay/bar-194-after-the-switch",
       "skillPath": "skills/omni-pilot-daily-review/SKILL.md",
       "source": "alperozaydin/my-skills",
       "sourceType": "github"
