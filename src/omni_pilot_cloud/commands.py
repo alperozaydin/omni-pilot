@@ -21,7 +21,7 @@ from omni_pilot_cloud.server.answer import ReadableError
 from omni_pilot_cloud.server.periods import whole_period
 from omni_pilot_cloud.store import Store
 
-# How `make analyze-cloud` waits for a function that is busy with a new file or the Ingest Check
+# How `make analyze` waits for a function that is busy with a new file or the Ingest Check
 BUSY_RETRY_S = 5
 BUSY_WAIT_S = 120
 

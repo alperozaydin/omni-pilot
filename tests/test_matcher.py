@@ -377,7 +377,6 @@ class TestEstimateWeights:
         estimate = entry["weight_estimate"]
         assert estimate["logged_g"] == 100.0
         assert estimate["estimated_g"] == pytest.approx(335, abs=1)
-        assert estimate["macro_distance"] == pytest.approx(0.04, abs=0.01)
 
     def test_each_serving_gets_its_own_grams(self):
         entries = estimate_weights([_kings_entry(), _kings_entry(0.5)], {"King's": DOUBLE_CB})
@@ -386,7 +385,7 @@ class TestEstimateWeights:
     def test_no_match_keeps_logged_weight(self):
         [entry] = estimate_weights([_kings_entry()], {})
         assert entry["total_weight_g"] == 100.0
-        assert entry["weight_estimate"] == {"logged_g": 100.0, "estimated_g": None, "macro_distance": None}
+        assert entry["weight_estimate"] == {"logged_g": 100.0, "estimated_g": None}
 
     def test_real_weight_entries_untouched(self):
         entry = food_entry("Reis", 150.0)

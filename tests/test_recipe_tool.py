@@ -207,7 +207,7 @@ class TestApprove:
         ),
         (
             lambda ws: ws.add(_entry("Haferflocken", None, "Cereals, oats, regular and quick, not fortified, dry")),
-            "Haferflocken", "run analyze first",
+            "Haferflocken", "the cloud looks it up",
         ),
     ], ids=["unknown-name", "in-a-recipe", "skipped-in-file", "skipped-in-database", "not-found",
             "weak", "no-usda-id"])
@@ -306,7 +306,7 @@ class TestDefer:
         ),
         (
             lambda ws: ws.add(_entry("Haferflocken", None, "Cereals, oats, regular and quick, not fortified, dry")),
-            "Haferflocken", "run analyze first",
+            "Haferflocken", "the cloud looks it up",
         ),
     ], ids=["unknown-name", "in-a-recipe", "skipped", "approved", "no-usda-id"])
     def test_a_refused_name_stops_the_whole_call(self, ws, run, setup, name, reason):
@@ -359,7 +359,7 @@ def test_a_strength_only_export_changes_nothing(ws, run, command):
 
 @pytest.mark.parametrize("command", ["pending", "review", "flagged"])
 def test_an_export_with_a_renamed_column_is_skipped(ws, run, command):
-    """A share from the phone reaches data/ without `analyze` seeing it first."""
+    """A file from the phone reaches data/ without anyone having checked it."""
     from tests.helpers import FOOD_LOG_HEADERS, food_row, write_food_log
 
     ws.add(EGGS, _entry("Risotto Alla Milanese", 168943, "Rice and vermicelli mix",
@@ -553,6 +553,17 @@ class TestReview:
         assert "(1 to review, 1 approved)" in out
         assert "matched to  : Egg, whole, cooked, hard-boiled  [good, off 5%]  (approved)" in out
         assert "matched to  : Watermelon, raw  [good, off 5%]\n" in out
+
+    def test_says_when_a_new_food_is_looked_up(self, ws, run):
+        ws.add(MELON)
+        _export(ws, EGGS_ROW)
+
+        code, out = run("review")
+
+        assert code == 0
+        assert ("== Not looked up yet (1): the cloud does it with the next export or in the check at 8:00, "
+                "then run `make pull`") in out
+        assert "Boiled Eggs" in out
 
     def test_flagged_ignores_review_marks(self, ws, run):
         weak = _entry("Risotto Alla Milanese", 168943, "Rice and vermicelli mix",

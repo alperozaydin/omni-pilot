@@ -1,4 +1,4 @@
-"""The whole Micronutrient Analysis as data, for `make analyze-cloud`: every nutrient, and everything behind the
+"""The whole Micronutrient Analysis as data, for `make analyze`: every nutrient, and everything behind the
 figures. No S3.
 
 The Mac draws a table from it (`analysis_table.py`). Days are ISO texts and all values are JSON. After a change of the

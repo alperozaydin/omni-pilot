@@ -5,7 +5,7 @@ import logging
 from collections import defaultdict
 from typing import TypedDict
 
-from omni_pilot.analysis_inputs import RETINOL_KEY, EnrichmentResult, LastDayCheck, get_nutrient_target
+from omni_pilot.analysis_inputs import RETINOL_KEY, EnrichmentResult, get_nutrient_target
 from omni_pilot.matcher import WeightEstimate
 
 logger = logging.getLogger(__name__)
@@ -51,7 +51,6 @@ class LowConfidenceFood(TypedDict):
 
 
 class CustomIngredient(TypedDict):
-    fdc_id: int
     usda_name: str
     share_pct: float
 
@@ -60,8 +59,6 @@ class CustomFoodUse(TypedDict):
     name: str
     grams: float
     macro_distance: float | None
-    # macro_distance was taken at fitted grams (the logged weight is a placeholder)
-    fitted: bool
 
 
 class EstimatedWeightFood(TypedDict):
@@ -76,12 +73,6 @@ class CustomRecipeUse(TypedDict):
 
 
 class CoverageResult(TypedDict):
-    total_food_entries: int
-    mapped_entries: int
-    skipped_entries: int
-    not_in_usda_entries: int
-    lookup_failed_entries: int
-    untranslated_entries: int
     skipped_foods: list[str]
     not_in_usda_foods: list[str]
     lookup_failed_foods: list[str]
@@ -90,9 +81,6 @@ class CoverageResult(TypedDict):
     lookup_failed_weight_pct: float
     untranslated_weight_pct: float
     low_confidence_foods: list[LowConfidenceFood]
-    low_confidence_weight_pct: float
-    # The same share, of analysed calories: placeholder weights can hide it by grams.
-    low_confidence_kcal_pct: float
     # Foods with placeholder weights, outside skipped foods, by grams eaten.
     estimated_weights: list[EstimatedWeightFood]
     custom_recipes: list[CustomRecipeUse]
@@ -105,8 +93,6 @@ class PeriodResult(TypedDict):
     start: str
     end: str
     days: int
-    # The export's last day, left out of the analysis as only partly logged; None when all days count.
-    left_out_day: LastDayCheck | None
 
 
 class AnalysisResult(TypedDict):
@@ -182,15 +168,12 @@ def _custom_recipe_uses(
             use = by_recipe[match["recipe"]] = CustomRecipeUse(
                 recipe=match["recipe"],
                 ingredients=[
-                    CustomIngredient(fdc_id=part["fdc_id"], usda_name=part["usda_name"], share_pct=part["share"] * 100)
+                    CustomIngredient(usda_name=part["usda_name"], share_pct=part["share"] * 100)
                     for part in match["parts"]
                 ],
                 foods=[],
             )
-        use["foods"].append(CustomFoodUse(
-            name=food_name, grams=grams, macro_distance=match["macro_distance"],
-            fitted=match.get("weight_unknown", False),
-        ))
+        use["foods"].append(CustomFoodUse(name=food_name, grams=grams, macro_distance=match["macro_distance"]))
     for use in by_recipe.values():
         use["foods"].sort(key=lambda food: (-food["grams"], food["name"]))
     return sorted(
@@ -223,8 +206,6 @@ def analyze(
     enrichment: EnrichmentResult,
     ref_ranges: dict,
     supplements: dict | None = None,
-    *,
-    left_out_day: LastDayCheck | None = None,
 ) -> AnalysisResult:
     """Run the full micronutrient analysis.
 
@@ -253,14 +234,8 @@ def analyze(
     with its daily amount, and the supplement.
 
     Every nutrient also has `food_amounts`: the daily amount from each logged
-    food name, without supplements and unrounded. No report shows it.
+    food name, without supplements and unrounded.
     """
-    total_entries = len(entries)
-    mapped_entries = 0
-    skipped_entries = 0
-    not_in_usda_entries = 0
-    lookup_failed_entries = 0
-    untranslated_entries = 0
     skipped_food_names: set[str] = set()
     not_in_usda_food_names: set[str] = set()
     lookup_failed_food_names: set[str] = set()
@@ -274,13 +249,10 @@ def analyze(
     # Reference nutrient key -> consumed grams that did / did not have a USDA value
     measured_weight_g: dict[str, float] = defaultdict(float)
     unmeasured_weight_g: dict[str, float] = defaultdict(float)
-    # Consumed grams of all analysed entries, and of weakly matched foods
+    # Consumed grams of all analysed entries, of weakly matched foods and of custom foods
     analysed_weight_g = 0.0
     low_confidence_weight_g: dict[str, float] = defaultdict(float)
     custom_weight_g: dict[str, float] = defaultdict(float)
-    # Calories of all analysed entries, and of weakly matched foods
-    analysed_kcal = 0.0
-    low_confidence_kcal = 0.0
     estimates: dict[str, list[WeightEstimate]] = defaultdict(list)
     logged_fiber_total_g = 0.0
     # Consumed grams of not-in-USDA, failed and untranslated foods, per date and per kind
@@ -305,33 +277,24 @@ def analyze(
             # not-in-USDA, failed or untranslated food is a hole in its day's totals, booked
             # as unmeasured once the counted days are known.
             if food_name in enrichment["skipped"]:
-                skipped_entries += 1
                 skipped_food_names.add(food_name)
                 continue
             if food_name in enrichment["not_in_usda"]:
-                not_in_usda_entries += 1
                 not_in_usda_food_names.add(food_name)
                 not_in_usda_weight_g += entry["total_weight_g"]
             elif food_name in enrichment["untranslated"]:
-                untranslated_entries += 1
                 untranslated_food_names.add(food_name)
                 untranslated_weight_g += entry["total_weight_g"]
             else:
-                lookup_failed_entries += 1
                 lookup_failed_food_names.add(food_name)
                 lookup_failed_weight_g += entry["total_weight_g"]
             unresolved_weight_by_date_g[entry["date"]] += entry["total_weight_g"]
             continue
 
-        mapped_entries += 1
         entry_date = entry["date"]
         dates.add(entry_date)
         total_weight_g = entry["total_weight_g"]
         analysed_weight_g += total_weight_g
-        entry_kcal = entry.get("calories_kcal", 0.0)
-        analysed_kcal += entry_kcal
-        if food_name in enrichment["low_confidence"]:
-            low_confidence_kcal += entry_kcal
         if total_weight_g > 0 and food_name in enrichment["low_confidence"]:
             low_confidence_weight_g[food_name] += total_weight_g
         if total_weight_g > 0 and food_name in enrichment["custom"]:
@@ -418,7 +381,7 @@ def analyze(
             round(100.0 * measured / attributable, 1) if attributable > 0 else None
         )
 
-        # Judged on the figures the reports show (one decimal), so 109.96 shown as
+        # Judged on the figures as they are shown (one decimal), so 109.96 shown as
         # 110.0 is not "low" against a target of 110.
         if target is not None:
             status = determine_status(
@@ -474,13 +437,6 @@ def analyze(
         ),
         key=lambda food: (-food["grams"], food["name"]),
     )
-    low_confidence_weight_pct = (
-        round(100.0 * sum(low_confidence_weight_g.values()) / analysed_weight_g, 1)
-        if analysed_weight_g > 0 else 0.0
-    )
-    low_confidence_kcal_pct = (
-        round(100.0 * low_confidence_kcal / analysed_kcal, 1) if analysed_kcal > 0 else 0.0
-    )
     estimated_weights = sorted(
         (
             EstimatedWeightFood(name=food_name, estimates=food_estimates)
@@ -505,16 +461,9 @@ def analyze(
             start=sorted_dates[0] if sorted_dates else "",
             end=sorted_dates[-1] if sorted_dates else "",
             days=num_days,
-            left_out_day=left_out_day,
         ),
         nutrients=nutrients_result,
         coverage=CoverageResult(
-            total_food_entries=total_entries,
-            mapped_entries=mapped_entries,
-            skipped_entries=skipped_entries,
-            not_in_usda_entries=not_in_usda_entries,
-            lookup_failed_entries=lookup_failed_entries,
-            untranslated_entries=untranslated_entries,
             skipped_foods=sorted(skipped_food_names),
             not_in_usda_foods=sorted(not_in_usda_food_names),
             lookup_failed_foods=sorted(lookup_failed_food_names),
@@ -523,8 +472,6 @@ def analyze(
             lookup_failed_weight_pct=food_weight_pct(lookup_failed_weight_g),
             untranslated_weight_pct=food_weight_pct(untranslated_weight_g),
             low_confidence_foods=low_confidence_foods,
-            low_confidence_weight_pct=low_confidence_weight_pct,
-            low_confidence_kcal_pct=low_confidence_kcal_pct,
             estimated_weights=estimated_weights,
             custom_recipes=_custom_recipe_uses(enrichment["custom"], custom_weight_g),
             logged_fiber_pct=logged_fiber_pct,

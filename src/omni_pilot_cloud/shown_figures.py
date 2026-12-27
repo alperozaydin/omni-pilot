@@ -1,6 +1,6 @@
 """From a nutrient of the analysis to the figures and words that are shown. No I/O.
 
-The MCP tool and `make analyze-cloud` both use this, so that their answers never differ.
+The MCP tool and `make analyze` both use this, so that their answers never differ.
 """
 from __future__ import annotations
 

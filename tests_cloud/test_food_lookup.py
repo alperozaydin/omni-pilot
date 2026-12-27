@@ -153,6 +153,14 @@ def test_all_logged_entries_count(store, services):
     assert match["macro_distance"] == pytest.approx(0, abs=0.001)
 
 
+def test_a_food_with_only_placeholder_weights_is_matched_by_its_proportions(store, services):
+    """100 g can't have these macros, but their proportions are those of the beans."""
+    share(store, export_file(foods=[food("2026-01-03", BEANS, 560, grams=100, protein=40, carbs=100)]))
+    look_up_foods(store, KEYS, "model")
+    match = database(store).matches[BEANS]
+    assert (match["usda_fdc_id"], match["matched_by"], match["confidence"]) == (501, "proportions", "good")
+
+
 def test_a_day_whose_export_lacks_a_column_changes_no_match(store, services):
     incomplete = export_file(foods=[meal(BEANS, "2026-01-04", grams=2000), meal(CORN, "2026-01-04")],
                              rename={"Protein (g)": "Something else"})

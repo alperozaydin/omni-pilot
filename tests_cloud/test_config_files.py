@@ -47,10 +47,12 @@ def test_the_example_ranges_pass():
         "source": "FAO/WHO/UNU 2007", "averaging_period_days": 7}
 
 
-def test_the_file_of_the_old_analyze_passes_too():
-    ranges = read_config(RANGES_KEY, (CONFIG / "reference_ranges.yaml").read_bytes())
-    assert list(ranges["nutrients"]) == KNOWN
-    assert {one["averaging_period_days"] for one in ranges["nutrients"].values()} == {7}
+def test_shipped_reference_ranges_mark_the_partial_upper_limits():
+    nutrients = read_config(RANGES_KEY, EXAMPLE.read_bytes())["nutrients"]
+    assert {key for key, one in nutrients.items() if one.get("ul_applies_to") == "supplements"} == {
+        "b3_niacin_mg", "folate_mcg", "vitamin_e_mg", "magnesium_mg"}
+    assert nutrients["vitamin_a_mcg"]["ul_applies_to"] == "retinol"
+    assert nutrients["magnesium_mg"]["ul"] == 350
 
 
 @pytest.mark.parametrize(("body", "expected"), [

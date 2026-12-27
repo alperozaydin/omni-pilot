@@ -1,4 +1,4 @@
-"""`make rebuild-index`, `make ingest-check` and `make analyze-cloud`: what they print, and the exit code for every
+"""`make rebuild-index`, `make ingest-check` and `make analyze`: what they print, and the exit code for every
 answer of the function. `test_analysis_table.py` has the table."""
 import io
 import json
