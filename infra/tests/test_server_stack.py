@@ -74,9 +74,9 @@ def test_the_switch_changes_only_its_variable(template, tmp_path):
     assert on == template.to_json()
 
 
-def test_the_switch_is_off():
+def test_the_switch_is_on():
     app = (Path(__file__).parents[1] / "app.py").read_text()
-    assert re.findall(r"^MICRONUTRIENTS_SWITCHED_ON = .*$", app, re.MULTILINE) == ["MICRONUTRIENTS_SWITCHED_ON = False"]
+    assert re.findall(r"^MICRONUTRIENTS_SWITCHED_ON = .*$", app, re.MULTILINE) == ["MICRONUTRIENTS_SWITCHED_ON = True"]
     assert "micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON," in app
 
 
