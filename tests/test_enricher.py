@@ -1856,6 +1856,49 @@ class TestDamagedEntries:
         assert (part["usda_name"], usda.sent) == ("", [])
 
 
+class TestOldUnits:
+    """Entries from before the keys said the unit have EPA and DHA in grams, under keys that end in _mg."""
+
+    OLD = {"iron_mg": 1.0, "retinol_mcg": 0.0, "omega3_epa_mg": 0.69, "omega3_dha_mg": None}
+    NEW = {"iron_mg": 1.0, "retinol_mcg": 0.0, "epa_mg": pytest.approx(690.0), "dha_mg": None}
+
+    @pytest.fixture
+    def run(self):
+        return UsdaRun()
+
+    def test_every_stored_entry_is_converted_without_a_request(self, usda, db, run):
+        approved = _old_match("A", reviewed_fdc_id=601, match_version=1, last_updated="2026-01-05", per_100g=self.OLD)
+        not_asked_for = _old_match("B", per_100g=self.OLD)
+        not_found = {"original_name": "C", "usda_query": "cheese", "not_found": True, "last_updated": "2026-01-05"}
+        db.insert_multiple([approved, not_asked_for, not_found])
+        ingredient = _ingredient(11, per_100g=self.OLD, last_updated="2026-01-05")
+        db.table("usda_foods").insert(ingredient)
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+
+        assert (usda.sent, run.failed) == ([], set())
+        assert db.all() == [{**approved, "per_100g": self.NEW}, {**not_asked_for, "per_100g": self.NEW}, not_found]
+        assert db.table("usda_foods").all() == [{**ingredient, "per_100g": self.NEW}]
+        assert result["profiles"]["A"]["epa_mg"] == pytest.approx(690.0)
+
+    def test_converted_entries_are_not_written_again(self, usda, db, run, mocker):
+        db.insert(_old_match("A", per_100g=self.OLD))
+        db.table("usda_foods").insert(_ingredient(11, per_100g=self.OLD))
+        write = mocker.spy(db.storage, "write")
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert write.call_count == 2  # once per table
+
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+
+        assert write.call_count == 2
+
+    def test_a_damaged_old_entry_is_looked_up_again(self, usda, db, run):
+        db.insert(_old_match("A", per_100g={"omega3_epa_mg": "x"}))
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (usda.sent, result["profiles"].keys()) == (["apple"], {"A"})
+        assert "omega3_epa_mg" not in db.all()[0]["per_100g"]
+
+
 class TestFetchMissingIngredients:
     @pytest.fixture
     def run(self):

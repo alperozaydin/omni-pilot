@@ -35,6 +35,7 @@ from omni_pilot.food_entries import (
     is_usable_ingredient,
     is_usable_match,
     needs_no_lookup_text,
+    with_key_units,
 )
 from omni_pilot.matcher import Candidate, LoggedMacros, LoggedTotals, UsdaMacros
 
@@ -142,8 +143,9 @@ USDA_FOODS_URL = "https://api.nal.usda.gov/fdc/v1/foods"
 USDA_GROUP = 20  # IDs per request; USDA takes no more
 # Ingredients of custom foods, keyed by FDC ID. An ID always names the same
 # food, so entries here don't expire. One changes only when a missing value is
-# filled in (retinol, `fill_retinol`) or when it is damaged and fetched again;
-# the food it names never changes.
+# filled in (retinol, `fill_retinol`), when its old units are converted
+# (`_convert_old_units`) or when it is damaged and fetched again; the food it
+# names never changes.
 USDA_FOODS_TABLE = "usda_foods"
 
 
@@ -845,6 +847,22 @@ def _recipe_ingredients(
     return ingredients
 
 
+def _has_old_units(entry: Mapping) -> bool:
+    return with_key_units(entry) is not entry
+
+
+def _convert_old_units(db: TinyDB) -> None:
+    """Convert every stored match and ingredient that has EPA and DHA in grams (`with_key_units`).
+
+    With one update per table, and none without such an entry: TinyDB writes the
+    whole file every time.
+    """
+    for name in (db.default_table_name, USDA_FOODS_TABLE):
+        table = db.table(name)
+        if table.contains(_has_old_units):
+            table.update(lambda entry: entry.update(with_key_units(entry)), _has_old_units)
+
+
 def enrich_all_foods(
     food_names: list[str],
     mappings: dict[str, str],
@@ -857,7 +875,8 @@ def enrich_all_foods(
 ) -> EnrichmentResult:
     """Enrich all foods with USDA micro data.
 
-    First, the ingredients that the database lacks are fetched for all recipes.
+    First, stored entries in old units are converted (`_convert_old_units`), and
+    the ingredients that the database lacks are fetched for all recipes.
     A food covered by a custom recipe is built from the recipe's ingredients
     and goes into custom, whatever its mapping says (even "skip"). Otherwise:
     resolved foods go into profiles, foods mapped to "skip" into skipped,
@@ -883,6 +902,7 @@ def enrich_all_foods(
         weight_unknown = {}
     if run is None:
         run = UsdaRun()
+    _convert_old_units(db)
     fetch_missing_ingredients(custom_foods, db, api_key, run)
     ingredients_read: dict[int, UsdaFood | None] = {}
 

@@ -1,4 +1,6 @@
 """tests/test_food_entries.py"""
+from copy import deepcopy
+
 import pytest
 
 from omni_pilot.food_entries import (
@@ -8,6 +10,7 @@ from omni_pilot.food_entries import (
     is_usable_ingredient,
     is_usable_match,
     needs_no_lookup_text,
+    with_key_units,
 )
 
 
@@ -81,3 +84,26 @@ def test_a_match_is_kept_when_it_is_approved_and_not_damaged(change, kept):
 def test_a_kept_match_of_another_text_still_needs_that_text():
     entry = {**MATCH, "usda_query": "cheese, feta"}
     assert is_kept(entry) and not needs_no_lookup_text(entry)
+
+
+def test_old_epa_and_dha_are_converted_from_grams():
+    old = {**MATCH, "per_100g": {"omega3_epa_mg": 0.69, "omega3_dha_mg": None, "iron_mg": 1.0}}
+    before = deepcopy(old)
+    assert with_key_units(old) == {
+        **MATCH, "per_100g": {"epa_mg": pytest.approx(690.0), "dha_mg": None, "iron_mg": 1.0},
+    }
+    assert old == before
+
+
+@pytest.mark.parametrize("entry", [
+    {**MATCH, "per_100g": {"epa_mg": 690.0, "dha_mg": None}},
+    {"original_name": "Feta", "not_found": True},
+    {**MATCH, "per_100g": None}, {**MATCH, "per_100g": []}, {**MATCH, "per_100g": {"omega3_epa_mg": "x"}},
+], ids=lambda entry: str(entry.get("per_100g", "not found")))
+def test_nothing_to_convert_gives_the_same_entry(entry):
+    assert with_key_units(entry) is entry
+
+
+def test_a_new_value_wins_over_an_old_one():
+    entry = {"per_100g": {"omega3_epa_mg": 0.5, "epa_mg": 7.0}}
+    assert with_key_units(entry) == {"per_100g": {"epa_mg": 7.0}}
