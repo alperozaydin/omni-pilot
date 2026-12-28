@@ -35,6 +35,7 @@ from omni_pilot.food_entries import (
     is_usable_ingredient,
     is_usable_match,
     needs_no_lookup_text,
+    with_key_units,
 )
 from omni_pilot.matcher import Candidate, LoggedMacros, LoggedTotals, UsdaMacros
 
@@ -64,7 +65,8 @@ class FoodMatch(TypedDict):
 LookupMiss = Literal["not_in_usda", "lookup_failed"]
 
 
-# Maps our internal nutrient keys to USDA nutrient numbers.
+# Maps our internal nutrient keys to USDA nutrient numbers. A key ends with the
+# unit its values are stored in, whatever unit USDA sends.
 # Numbers verified against USDA FoodData Central SR Legacy dataset.
 USDA_NUTRIENT_MAP: dict[str, str] = {
     # Vitamins
@@ -95,8 +97,8 @@ USDA_NUTRIENT_MAP: dict[str, str] = {
     "fiber_g": "291",             # Fiber, total dietary
     "choline_mg": "421",          # Choline, total
     "omega3_ala_g": "619",        # PUFA 18:3 (ALA)
-    "omega3_epa_mg": "629",       # PUFA 20:5 n-3 (EPA) — in g from USDA
-    "omega3_dha_mg": "621",       # PUFA 22:6 n-3 (DHA) — in g from USDA
+    "epa_mg": "629",              # PUFA 20:5 n-3 (EPA)
+    "dha_mg": "621",              # PUFA 22:6 n-3 (DHA)
     # Amino acids (per 100g, in grams)
     "histidine_g": "512",         # Histidine
     "isoleucine_g": "503",        # Isoleucine
@@ -117,6 +119,16 @@ USDA_NUTRIENT_MAP: dict[str, str] = {
 # Reverse map: USDA number -> our key
 _USDA_NUMBER_TO_KEY = {v: k for k, v in USDA_NUTRIENT_MAP.items()}
 
+# The unit of every value we read, by USDA number: the ending of its key, and
+# grams for the macros without a key (protein, fat and carbs).
+UNIT_BY_NUMBER: dict[str, str] = {
+    **{number: key.rsplit("_", 1)[1] for key, number in USDA_NUTRIENT_MAP.items()},
+    "203": "g", "204": "g", "205": "g",
+}
+# In micrograms, by USDA's names in lower case and by ours. The last two look the
+# same: one has the micro sign, the other the Greek letter.
+_UNIT_SIZES = {"g": 1_000_000, "mg": 1_000, "ug": 1, "mcg": 1, "\u00b5g": 1, "\u03bcg": 1}
+
 # (connect, read) seconds. The connect timeout applies to each address the host
 # resolves to, tried in turn, so it is kept short: an unreachable network then
 # fails in seconds instead of minutes.
@@ -131,8 +143,9 @@ USDA_FOODS_URL = "https://api.nal.usda.gov/fdc/v1/foods"
 USDA_GROUP = 20  # IDs per request; USDA takes no more
 # Ingredients of custom foods, keyed by FDC ID. An ID always names the same
 # food, so entries here don't expire. One changes only when a missing value is
-# filled in (retinol, `fill_retinol`) or when it is damaged and fetched again;
-# the food it names never changes.
+# filled in (retinol, `fill_retinol`), when its old units are converted
+# (`_convert_old_units`) or when it is damaged and fetched again; the food it
+# names never changes.
 USDA_FOODS_TABLE = "usda_foods"
 
 
@@ -264,7 +277,19 @@ def _is_amount(value: Any) -> bool:
         return False
 
 
-def _is_food(raw: Any, amount_field: str) -> bool:
+def _unit_size(unit: Any) -> int | None:
+    return _UNIT_SIZES.get(unit.lower()) if isinstance(unit, str) else None
+
+
+def _is_nutrient(raw: Any, number_field: str, amount_field: str) -> bool:
+    """Whether a nutrient can be used. One that we read needs a unit we know for its amount."""
+    if not isinstance(raw, dict) or not _is_amount(raw.get(amount_field)):
+        return False
+    is_read = raw.get(amount_field) is not None and str(raw.get(number_field, "")) in UNIT_BY_NUMBER
+    return not is_read or _unit_size(raw.get("unitName")) is not None
+
+
+def _is_food(raw: Any, number_field: str, amount_field: str) -> bool:
     """Whether every field we read of a food has a usable type; any other would stop the whole run later."""
     if not isinstance(raw, dict):
         return False
@@ -273,14 +298,14 @@ def _is_food(raw: Any, amount_field: str) -> bool:
         isinstance(fdc_id, int) and not isinstance(fdc_id, bool)
         and all(is_storable_text(raw.get(field, "")) for field in ("description", "dataType"))
         and isinstance(nutrients, list)
-        and all(isinstance(n, dict) and _is_amount(n.get(amount_field)) for n in nutrients)
+        and all(_is_nutrient(n, number_field, amount_field) for n in nutrients)
     )
 
 
 def _is_search_result(raw: Any) -> bool:
     """Without a list of foods it is no "nothing found", which would be kept for NOT_FOUND_TTL_DAYS."""
     foods = raw.get("foods") if isinstance(raw, dict) else None
-    return isinstance(foods, list) and all(_is_food(food, "value") for food in foods)
+    return isinstance(foods, list) and all(_is_food(food, "nutrientNumber", "value") for food in foods)
 
 
 def _is_abridged_food(raw: Any) -> bool:
@@ -288,7 +313,7 @@ def _is_abridged_food(raw: Any) -> bool:
 
     It needs its nutrients, because an ingredient stored without them is never fetched again.
     """
-    return _is_food(raw, "amount") and "foodNutrients" in raw
+    return _is_food(raw, "number", "amount") and "foodNutrients" in raw
 
 
 def search_usda(query: str, api_key: str, run: UsdaRun | None = None) -> list[dict] | None:
@@ -324,10 +349,25 @@ def search_usda(query: str, api_key: str, run: UsdaRun | None = None) -> list[di
     return foods
 
 
+def _value_in_our_unit(nutrient: dict) -> float | None:
+    """The value of a search hit's nutrient in the unit of UNIT_BY_NUMBER.
+
+    None when it isn't measured, when we don't read this nutrient, or when its
+    unit is unknown. An answer with such a unit is refused before (`_is_nutrient`).
+    """
+    unit = UNIT_BY_NUMBER.get(str(nutrient.get("nutrientNumber", "")))
+    size = _unit_size(nutrient.get("unitName"))
+    if nutrient.get("value") is None or unit is None or size is None:
+        return None
+    return float(nutrient["value"]) * (size / _UNIT_SIZES[unit])
+
+
 def _nutrient_value(usda_food: dict, number: str) -> float | None:
     for fn in usda_food.get("foodNutrients", []):
-        if str(fn.get("nutrientNumber", "")) == number and fn.get("value") is not None:
-            return float(fn["value"])
+        if str(fn.get("nutrientNumber", "")) == number:
+            value = _value_in_our_unit(fn)
+            if value is not None:
+                return value
     return None
 
 
@@ -381,16 +421,15 @@ def get_food_candidates(query: str, api_key: str, run: UsdaRun | None = None) ->
 def extract_micros_from_usda(usda_food: dict) -> dict[str, float | None]:
     """Extract per-100g micro values from a USDA food response.
 
-    Returns a dict mapping our nutrient keys to values.
+    Returns a dict mapping our nutrient keys to values, each in the unit its key ends with.
     Missing nutrients are set to None.
     """
     # Build lookup: USDA number -> amount
     nutrient_lookup: dict[str, float] = {}
     for fn in usda_food.get("foodNutrients", []):
-        number = str(fn.get("nutrientNumber", ""))
-        value = fn.get("value")
-        if number and value is not None:
-            nutrient_lookup[number] = float(value)
+        value = _value_in_our_unit(fn)
+        if value is not None:
+            nutrient_lookup[str(fn["nutrientNumber"])] = value
 
     # Map to our keys
     result: dict[str, float | None] = {}
@@ -423,7 +462,7 @@ def _in_search_shape(food: dict) -> dict:
         "description": food.get("description", ""),
         "dataType": food.get("dataType", ""),
         "foodNutrients": [
-            {"nutrientNumber": str(n.get("number", "")), "value": n.get("amount")}
+            {"nutrientNumber": str(n.get("number", "")), "value": n.get("amount"), "unitName": n.get("unitName")}
             for n in food["foodNutrients"]
         ],
     }
@@ -808,6 +847,22 @@ def _recipe_ingredients(
     return ingredients
 
 
+def _has_old_units(entry: Mapping) -> bool:
+    return with_key_units(entry) is not entry
+
+
+def _convert_old_units(db: TinyDB) -> None:
+    """Convert every stored match and ingredient that has EPA and DHA in grams (`with_key_units`).
+
+    With one update per table, and none without such an entry: TinyDB writes the
+    whole file every time.
+    """
+    for name in (db.default_table_name, USDA_FOODS_TABLE):
+        table = db.table(name)
+        if table.contains(_has_old_units):
+            table.update(lambda entry: entry.update(with_key_units(entry)), _has_old_units)
+
+
 def enrich_all_foods(
     food_names: list[str],
     mappings: dict[str, str],
@@ -820,7 +875,8 @@ def enrich_all_foods(
 ) -> EnrichmentResult:
     """Enrich all foods with USDA micro data.
 
-    First, the ingredients that the database lacks are fetched for all recipes.
+    First, stored entries in old units are converted (`_convert_old_units`), and
+    the ingredients that the database lacks are fetched for all recipes.
     A food covered by a custom recipe is built from the recipe's ingredients
     and goes into custom, whatever its mapping says (even "skip"). Otherwise:
     resolved foods go into profiles, foods mapped to "skip" into skipped,
@@ -846,6 +902,7 @@ def enrich_all_foods(
         weight_unknown = {}
     if run is None:
         run = UsdaRun()
+    _convert_old_units(db)
     fetch_missing_ingredients(custom_foods, db, api_key, run)
     ingredients_read: dict[int, UsdaFood | None] = {}
 

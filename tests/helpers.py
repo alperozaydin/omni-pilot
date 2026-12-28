@@ -6,8 +6,10 @@ from collections.abc import Callable, Iterable
 
 import openpyxl
 
-from omni_pilot.enricher import CustomFoodMatch, EnrichmentResult, LowConfidenceMatch
+from omni_pilot.enricher import UNIT_BY_NUMBER, CustomFoodMatch, EnrichmentResult, LowConfidenceMatch
 from omni_pilot.matcher import UsdaMacros
+
+EPA_AND_DHA = ("629", "621")  # their USDA numbers
 
 # The header rows MacroFactor writes, spelled out here and not imported from
 # the reader: a typo in its lists must fail a test.
@@ -132,6 +134,13 @@ def food_row(
     if fiber is not None:
         row[27] = fiber
     return row
+
+
+def usda_unit(number: str) -> str:
+    """The unit USDA sends a nutrient in. Only for EPA and DHA it isn't the one of our key."""
+    if number in EPA_AND_DHA:
+        return "G"
+    return {"g": "G", "mg": "MG", "mcg": "UG"}[UNIT_BY_NUMBER[number]]
 
 
 def food_db(

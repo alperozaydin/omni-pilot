@@ -3,6 +3,8 @@
 import sys
 
 MACROS = ("protein_g", "fat_g", "carbs_g", "fiber_g")
+# Old key -> new key. The values of the old ones are in grams, whatever their names say.
+_KEYS_IN_GRAMS = {"omega3_epa_mg": "epa_mg", "omega3_dha_mg": "dha_mg"}
 
 
 def is_approved(entry: dict) -> bool:
@@ -46,6 +48,21 @@ def is_usable_ingredient(entry: dict) -> bool:
     """The same for an ingredient. It has to name all four macros, because a recipe needs them."""
     macros = entry.get("usda_macros")
     return _has_usable_nutrients(entry) and _are_figures(macros) and macros.keys() >= set(MACROS)
+
+
+def with_key_units(entry: dict) -> dict:
+    """The match or ingredient with EPA and DHA in mg, as their keys say. Older code stored them in grams.
+
+    The same object when there is nothing to convert or its nutrients are damaged. A value that is there under the new
+    key stays.
+    """
+    figures = entry.get("per_100g")
+    if not _are_figures(figures) or figures.keys().isdisjoint(_KEYS_IN_GRAMS):
+        return entry
+    converted = {new: None if figures[old] is None else figures[old] * 1000
+                 for old, new in _KEYS_IN_GRAMS.items() if old in figures}
+    others = {key: value for key, value in figures.items() if key not in _KEYS_IN_GRAMS}
+    return {**entry, "per_100g": {**converted, **others}}
 
 
 def is_storable_text(value: object) -> bool:

@@ -16,6 +16,7 @@ from tinydb import TinyDB
 
 from omni_pilot.enricher import USDA_FOODS_TABLE, USDA_NUTRIENT_MAP
 from omni_pilot.translator import set_mapping
+from tests.helpers import usda_unit
 
 INSTALLED_TOOL = (
     Path(__file__).resolve().parents[1] / ".agents/skills/omni-pilot-custom-foods/scripts/recipe_tool.py"
@@ -712,7 +713,8 @@ class TestNutrientCount:
     def test_search_counts_without_retinol(self, ws, tool, run, monkeypatch):
         hit = {"fdcId": 175167, "description": "Beef, variety meats and by-products, liver, raw",
                "dataType": "SR Legacy",
-               "foodNutrients": [{"nutrientNumber": number, "value": 1.0} for number in USDA_NUTRIENT_MAP.values()]}
+               "foodNutrients": [{"nutrientNumber": number, "value": 1.0, "unitName": usda_unit(number)}
+                                 for number in USDA_NUTRIENT_MAP.values()]}
         monkeypatch.setattr(tool, "search_usda", lambda query, key: [hit])
 
         code, out = run("search", "beef liver")

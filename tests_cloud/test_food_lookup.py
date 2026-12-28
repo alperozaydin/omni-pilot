@@ -228,6 +228,44 @@ def test_only_what_changed_is_written(store, services):
     assert all_versions(store) == [3, 1, 1]
 
 
+def back_to_old_units(store, *, without: str | None = None) -> None:
+    """Give every match and ingredient EPA and DHA in grams under their old keys, as older code stored them."""
+    whole = json.loads(store.get(FOOD_DB_KEY).body)
+    for entry in [*whole["_default"].values(), *whole["usda_foods"].values()]:
+        figures = entry["per_100g"]
+        figures |= {f"omega3_{key}": figures.pop(key) / 1000 for key in ("epa_mg", "dha_mg")}
+        figures.pop(without, None)
+    store.put(FOOD_DB_KEY, json.dumps(whole).encode())
+
+
+@pytest.fixture
+def looked_up(store, services) -> None:
+    """A food and an ingredient of a recipe, both already looked up."""
+    services.foods[501] = usda_food("Beans, raw", protein=8, carbs=20, epa_mg=13, dha_mg=21)
+    log(store, BEANS, "Test Salad")
+    put_all(store, food_files({}, {"salad": {"foods": ["Test Salad"], "ingredients": {501: 1}}}))
+    look_up_foods(store, KEYS, "model")
+    services.requests.clear()
+
+
+def test_old_units_are_converted_and_saved(store, services, looked_up):
+    back_to_old_units(store)
+
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {}, None, None, saved=True)
+
+    assert services.requests == []
+    for entry in (database(store).matches[BEANS], database(store).ingredients[501]):
+        figures = entry["per_100g"]
+        assert (figures["epa_mg"], figures["dha_mg"]) == (pytest.approx(13), pytest.approx(21))
+        assert not figures.keys() & {"omega3_epa_mg", "omega3_dha_mg"}
+    assert look_up_foods(store, KEYS, "model") == NOTHING
+
+
+def test_retinol_filled_into_an_old_entry_counts_as_retinol(store, services, looked_up):
+    back_to_old_units(store, without="retinol_mcg")
+    assert look_up_foods(store, KEYS, "model") == LookedUp(0, {"retinol": 2}, None, None, saved=True)
+
+
 def test_a_food_that_usda_does_not_have(store, services):
     log(store, BEANS)
     services.foods.clear()

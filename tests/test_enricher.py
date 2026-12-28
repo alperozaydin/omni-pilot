@@ -14,6 +14,7 @@ from omni_pilot.enricher import (
     MATCH_VERSION,
     NOT_FOUND_TTL_DAYS,
     SEARCH_PAGE_SIZE,
+    UNIT_BY_NUMBER,
     USDA_FOODS_URL,
     USDA_NUTRIENT_MAP,
     USDA_SEARCH_URL,
@@ -34,6 +35,7 @@ from omni_pilot.enricher import (
 from omni_pilot.food_db_merge import PERSON_MARKS
 from omni_pilot.food_entries import MACROS, is_usable_ingredient, is_usable_match
 from omni_pilot.matcher import GOOD_DISTANCE, LoggedTotals, fitted_distance
+from tests.helpers import usda_unit
 
 
 def _usda_hit(
@@ -53,18 +55,19 @@ def _usda_hit(
         "description": description,
         "dataType": data_type,
         "foodNutrients": [
-            {"nutrientNumber": "203", "value": protein},
-            {"nutrientNumber": "204", "value": fat},
-            {"nutrientNumber": "205", "value": carbs},
-            {"nutrientNumber": "320", "value": vitamin_a},
-            *({"nutrientNumber": number, "value": value} for number, value in (nutrients or {}).items()),
+            {"nutrientNumber": number, "value": value, "unitName": usda_unit(number)}
+            for number, value in {
+                "203": protein, "204": fat, "205": carbs, "320": vitamin_a, **(nutrients or {}),
+            }.items()
         ],
     }
 
 
 def _abridged(hit: dict) -> dict:
     """The food of a search hit as `/food/{id}` and `/foods` give it."""
-    nutrients = [{"number": n["nutrientNumber"], "amount": n["value"]} for n in hit["foodNutrients"]]
+    nutrients = [
+        {"number": n["nutrientNumber"], "amount": n["value"], "unitName": n["unitName"]} for n in hit["foodNutrients"]
+    ]
     return {**hit, "foodNutrients": nutrients}
 
 
@@ -321,6 +324,10 @@ class TestUsdaNutrientMap:
         for key in expected_keys:
             assert key in USDA_NUTRIENT_MAP
 
+    def test_every_key_ends_with_a_unit(self):
+        assert set(UNIT_BY_NUMBER.values()) == {"g", "mg", "mcg"}
+        assert UNIT_BY_NUMBER.keys() == {*USDA_NUTRIENT_MAP.values(), "203", "204", "205"}
+
 
 class TestExtractMicrosFromUsda:
     def test_extracts_nutrients_from_usda_response(self):
@@ -340,6 +347,26 @@ class TestExtractMicrosFromUsda:
         usda_food = {"foodNutrients": []}
         result = extract_micros_from_usda(usda_food)
         assert result["vitamin_a_mcg"] is None
+
+    @pytest.mark.parametrize(("number", "value", "unit", "key", "stored"), [
+        ("629", 0.69, "G", "epa_mg", 690.0),
+        ("621", 1.46, "G", "dha_mg", 1460.0),
+        ("619", 0.15, "G", "omega3_ala_g", 0.15),
+        ("320", 0.149, "MG", "vitamin_a_mcg", 149.0),
+        ("303", 1190.0, "UG", "iron_mg", 1.19),
+        ("303", 1.19, "mg", "iron_mg", 1.19),
+        ("320", 149.0, "µg", "vitamin_a_mcg", 149.0),  # the micro sign
+        ("320", 149.0, "μg", "vitamin_a_mcg", 149.0),  # the Greek letter
+        ("320", 149.0, "mcg", "vitamin_a_mcg", 149.0),
+    ])
+    def test_a_value_is_in_the_unit_of_its_key(self, number, value, unit, key, stored):
+        food = {"foodNutrients": [{"nutrientNumber": number, "value": value, "unitName": unit}]}
+        assert extract_micros_from_usda(food)[key] == pytest.approx(stored)
+
+    def test_a_value_in_the_unit_of_its_key_is_not_changed(self):
+        # Not by a rounding either, which a conversion through another unit could cause
+        food = {"foodNutrients": [{"nutrientNumber": "303", "value": 1.19, "unitName": "MG"}]}
+        assert extract_micros_from_usda(food)["iron_mg"] == 1.19
 
 
 class TestGetFoodMatch:
@@ -1283,6 +1310,7 @@ class TestFillRetinol:
 
 # json.dumps writes the last two as NaN and Infinity, which Python also reads
 UNUSABLE_AMOUNTS = ["x", "", "nan", [1.0], {}, True, float("nan"), float("inf")]
+UNKNOWN_UNITS = [*({"unitName": unit} for unit in ("IU", "", None, 5, ["G"])), {}]
 TEXTS = {"A": "apple", "B": "bread", "C": "cheese", "D": "dates", "E": "egg"}
 
 
@@ -1378,7 +1406,7 @@ def _recipe_for_a(*fdc_ids: int) -> dict:
 
 def _usda_food(fdc_id: int) -> dict:
     """A food with retinol, as USDA gives it by its ID."""
-    return {"fdcId": fdc_id, "foodNutrients": [{"number": "319", "amount": 7.0}]}
+    return {"fdcId": fdc_id, "foodNutrients": [{"number": "319", "amount": 7.0, "unitName": "UG"}]}
 
 
 def _ingredient(fdc_id: int, **extra) -> dict:
@@ -1538,7 +1566,8 @@ class TestUsdaRun:
         *({"foods": [_usda_hit(501, "Apple, raw"), {**_usda_hit(502, "Apple, dried"), **wrong}]} for wrong in (
             {"fdcId": None}, {"fdcId": [502]}, {"fdcId": True}, {"description": None}, {"dataType": 5},
             {"description": "Apple \ud83e"},
-            *({"foodNutrients": [{"nutrientNumber": "303", "value": value}]} for value in UNUSABLE_AMOUNTS),
+            *({"foodNutrients": [{"nutrientNumber": "303", "value": value, "unitName": "MG"}]}
+              for value in UNUSABLE_AMOUNTS),
         )),
         pytest.param('{"foods": [{"fdcId": ' + "9" * 5000 + "}]}", id="a number too long to read"),
     ])
@@ -1556,7 +1585,8 @@ class TestUsdaRun:
         {"fdcId": 12, "foodNutrients": []}, {"fdcId": [11], "foodNutrients": []},
         {"fdcId": 11, "foodNutrients": None}, {"fdcId": 11, "foodNutrients": ["iron"]},
         {"fdcId": 11, "foodNutrients": [], "description": None}, {"fdcId": 11, "foodNutrients": [], "dataType": 5},
-        *({"fdcId": 11, "foodNutrients": [{"number": "303", "amount": amount}]} for amount in UNUSABLE_AMOUNTS),
+        *({"fdcId": 11, "foodNutrients": [{"number": "303", "amount": amount, "unitName": "MG"}]}
+          for amount in UNUSABLE_AMOUNTS),
     ])
     def test_a_food_answer_that_cannot_be_read_is_a_failed_lookup(self, usda, db, run, answer):
         usda.answers = {11: answer}
@@ -1564,11 +1594,62 @@ class TestUsdaRun:
         assert (result["lookup_failed"], run.failed) == ({"A"}, {11})
         assert db.table("usda_foods").all() == []
 
+    @pytest.mark.parametrize("unit", UNKNOWN_UNITS, ids=str)
+    def test_an_unknown_unit_in_a_search_is_a_failed_lookup(self, usda, db, run, unit):
+        odd = {**_usda_hit(502, "Apple, dried"), "foodNutrients": [{"nutrientNumber": "303", "value": 1.5, **unit}]}
+        usda.answers = {"apple": {"foods": [_usda_hit(501, "Apple, raw"), odd]}}
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (result["lookup_failed"], run.failed, db.all()) == ({"A"}, {"A"}, [])
+
+    @pytest.mark.parametrize("unit", UNKNOWN_UNITS, ids=str)
+    def test_an_unknown_unit_of_an_ingredient_is_a_failed_lookup(self, usda, db, run, unit):
+        usda.answers = {11: {"fdcId": 11, "foodNutrients": [{"number": "303", "amount": 1.5, **unit}]}}
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
+        assert (result["lookup_failed"], run.failed) == ({"A"}, {11})
+        assert db.table("usda_foods").all() == []
+
+    def test_an_unknown_unit_of_a_macro_is_a_failed_lookup(self, usda, db, run):
+        odd = {**_usda_hit(501, "Apple, raw"), "foodNutrients": [
+            {"nutrientNumber": "203", "value": 12.0, "unitName": "KJ"},
+        ]}
+        usda.answers = {"apple": {"foods": [odd]}}
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (run.failed, db.all()) == ({"A"}, [])
+
+    def test_nutrients_we_do_not_read_may_have_any_unit(self, usda, db, run):
+        others = [("208", 52.0, {"unitName": "KCAL"}), ("324", 40.0, {"unitName": "IU"}), ("255", 85.0, {})]
+        hit = _usda_hit(501, "Apple, raw")
+        hit["foodNutrients"] += [{"nutrientNumber": number, "value": value, **unit} for number, value, unit in others]
+        usda.answers = {"apple": {"foods": [hit]}}
+        nutrients = [{"number": number, "amount": value, **unit} for number, value, unit in others]
+        usda.foods = {11: {"fdcId": 11, "foodNutrients": nutrients}}
+        enrich_all_foods(["B", "A"], {"B": "apple"}, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
+        assert run.failed == set()
+        assert [entry["usda_fdc_id"] for entry in db.all()] == [501]
+        assert [entry["fdc_id"] for entry in db.table("usda_foods").all()] == [11]
+
+    def test_a_nutrient_without_an_amount_needs_no_unit(self, usda, db, run):
+        hit = {**_usda_hit(501, "Apple, raw"), "foodNutrients": [{"nutrientNumber": "303", "value": None}]}
+        usda.answers = {"apple": {"foods": [hit]}}
+        usda.foods = {11: {"fdcId": 11, "foodNutrients": [{"number": "303"}]}}
+        enrich_all_foods(["B", "A"], {"B": "apple"}, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
+        assert run.failed == set()
+        for [entry] in (db.all(), db.table("usda_foods").all()):
+            assert entry["per_100g"]["iron_mg"] is None
+
+    def test_epa_of_an_ingredient_is_stored_in_mg(self, usda, db, run):
+        usda.foods = {11: {"fdcId": 11, "foodNutrients": [{"number": "629", "amount": 0.69, "unitName": "G"}]}}
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
+        [entry] = db.table("usda_foods").all()
+        assert entry["per_100g"]["epa_mg"] == pytest.approx(690.0)
+
     def test_an_amount_may_be_text_or_missing(self, usda, db, run):
         usda.answers = {"apple": {"foods": [{**_usda_hit(501, "Apple, raw"), "foodNutrients": [
-            {"nutrientNumber": "303", "value": "1.5"}, {"nutrientNumber": "301", "value": None},
+            {"nutrientNumber": "303", "value": "1.5", "unitName": "MG"},
+            {"nutrientNumber": "301", "value": None, "unitName": "MG"},
         ]}]}}
-        nutrients = [{"number": "303", "amount": "1.5"}, {"number": "301", "amount": None}]
+        nutrients = [{"number": "303", "amount": "1.5", "unitName": "MG"},
+                     {"number": "301", "amount": None, "unitName": "MG"}]
         usda.foods = {11: {"fdcId": 11, "foodNutrients": nutrients}}
         enrich_all_foods(["B", "A"], {"B": "apple"}, {}, db, "key", custom_foods=_recipe_for_a(11), run=run)
         assert run.failed == set()
@@ -1775,6 +1856,49 @@ class TestDamagedEntries:
         assert (part["usda_name"], usda.sent) == ("", [])
 
 
+class TestOldUnits:
+    """Entries from before the keys said the unit have EPA and DHA in grams, under keys that end in _mg."""
+
+    OLD = {"iron_mg": 1.0, "retinol_mcg": 0.0, "omega3_epa_mg": 0.69, "omega3_dha_mg": None}
+    NEW = {"iron_mg": 1.0, "retinol_mcg": 0.0, "epa_mg": pytest.approx(690.0), "dha_mg": None}
+
+    @pytest.fixture
+    def run(self):
+        return UsdaRun()
+
+    def test_every_stored_entry_is_converted_without_a_request(self, usda, db, run):
+        approved = _old_match("A", reviewed_fdc_id=601, match_version=1, last_updated="2026-01-05", per_100g=self.OLD)
+        not_asked_for = _old_match("B", per_100g=self.OLD)
+        not_found = {"original_name": "C", "usda_query": "cheese", "not_found": True, "last_updated": "2026-01-05"}
+        db.insert_multiple([approved, not_asked_for, not_found])
+        ingredient = _ingredient(11, per_100g=self.OLD, last_updated="2026-01-05")
+        db.table("usda_foods").insert(ingredient)
+
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+
+        assert (usda.sent, run.failed) == ([], set())
+        assert db.all() == [{**approved, "per_100g": self.NEW}, {**not_asked_for, "per_100g": self.NEW}, not_found]
+        assert db.table("usda_foods").all() == [{**ingredient, "per_100g": self.NEW}]
+        assert result["profiles"]["A"]["epa_mg"] == pytest.approx(690.0)
+
+    def test_converted_entries_are_not_written_again(self, usda, db, run, mocker):
+        db.insert(_old_match("A", per_100g=self.OLD))
+        db.table("usda_foods").insert(_ingredient(11, per_100g=self.OLD))
+        write = mocker.spy(db.storage, "write")
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert write.call_count == 2  # once per table
+
+        enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+
+        assert write.call_count == 2
+
+    def test_a_damaged_old_entry_is_looked_up_again(self, usda, db, run):
+        db.insert(_old_match("A", per_100g={"omega3_epa_mg": "x"}))
+        result = enrich_all_foods(["A"], TEXTS, {}, db, "key", run=run)
+        assert (usda.sent, result["profiles"].keys()) == (["apple"], {"A"})
+        assert "omega3_epa_mg" not in db.all()[0]["per_100g"]
+
+
 class TestFetchMissingIngredients:
     @pytest.fixture
     def run(self):
@@ -1880,7 +2004,9 @@ class TestFetchMissingIngredients:
         assert (usda.sent, self._stored(db), run.failed) == ([(11, 12)], [], {11, 12})
 
     @pytest.mark.parametrize("unusable", [
-        None, [], {"error": "down"}, {"fdcId": 12}, {"fdcId": 12, "foodNutrients": [{"number": "303", "amount": "x"}]},
+        None, [], {"error": "down"}, {"fdcId": 12},
+        {"fdcId": 12, "foodNutrients": [{"number": "303", "amount": "x", "unitName": "MG"}]},
+        {"fdcId": 12, "foodNutrients": [{"number": "303", "amount": 1.5, "unitName": "IU"}]},
     ])
     def test_an_unusable_food_in_a_group_is_asked_for_alone(self, usda, db, run, unusable):
         usda.answers = {(11, 12, 13): [_usda_food(11), unusable, _usda_food(13)]}
