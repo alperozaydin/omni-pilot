@@ -1,13 +1,16 @@
-"""The app stays free of the cloud backend: it has to run in a-Shell with pure-Python packages."""
+"""The app stays free of the cloud backend: the food skills run with the app's few packages, without the packages and
+the AWS login of the cloud part.
+"""
 import ast
 import re
+import tomllib
 from pathlib import Path
 
 import omni_pilot_cloud
 from omni_pilot import macrofactor
 
 ROOT = Path(__file__).parent.parent
-APP_CODE = ("src/omni_pilot", "scripts", ".agents/skills")
+APP_CODE = ("src/omni_pilot", ".agents/skills")
 
 
 def _imported_modules(path: Path) -> set[str]:
@@ -35,14 +38,8 @@ def test_both_mean_the_same_folder_of_exports():
     assert omni_pilot_cloud.EXPORTS_PREFIX == macrofactor.EXPORTS_PREFIX
 
 
-def test_the_iphone_copy_leaves_the_cloud_code_out():
-    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    assert "--exclude='src/omni_pilot_cloud/'" in makefile
-    assert "--exclude='tests_cloud/'" in makefile
-
-
-def test_requirements_have_no_cloud_packages():
-    requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    names = set(re.findall(r"^([a-z0-9._-]+)==", requirements, flags=re.MULTILINE))
-    assert "openpyxl" in names
-    assert names.isdisjoint({"boto3", "botocore", "moto", "aws-cdk-lib", "mcp", "mangum", "tzdata"})
+def test_the_app_needs_no_package_of_the_cloud():
+    """The daily food review runs after a plain `uv sync`."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    names = {re.match(r"[a-z0-9_-]+", line)[0] for line in project["dependencies"]}
+    assert names == {"openpyxl", "pyyaml", "requests", "tenacity", "tinydb"}

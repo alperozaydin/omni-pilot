@@ -2,20 +2,22 @@
 name: omni-pilot-custom-foods
 description: >-
   Use when working in the omni-pilot repo and a food needs a custom recipe in
-  custom_foods.yaml: the report lists it under "Low-confidence matches", a custom
-  food shows "⚠ macros off N%", a mixed dish (salad, sandwich, pilav, muesli,
-  sauce) matched a wrong USDA food, the user asks to add, fix or pin a food
-  by FDC ID, or the user asks for a check-up of their foods ("check my foods",
-  "look for odd matches").
+  custom_foods.yaml: `make analyze` or Claude names a food as uncertain (weak
+  match, recipe fits poorly) or "not in USDA", or marks a recipe with ⚠
+  ("Low-confidence matches", "⚠ macros off N%"), a mixed dish (salad, sandwich,
+  pilav, muesli, sauce) matched a wrong USDA food, the user asks to add, fix or
+  pin a food by FDC ID, or the user asks for a check-up of their foods ("check
+  my foods", "look for odd matches").
 ---
 
 # Omni Pilot Custom Foods
 
 A custom food is a recipe of USDA ingredients, each fixed by its FoodData Central
 ID (`fdc_id`) with a relative `amount`. It replaces translation and USDA search
-for the logged foods it lists. The app only reads the file; you write it, so every
-ID and amount you put there must be checked first. The format and rules are in
-the repo: `config/custom_foods.example.yaml` and `src/omni_pilot/custom_foods.py`.
+for the logged foods it lists. The app and the cloud only read the file; you write
+it, so every ID and amount you put there must be checked first. The format and
+rules are in the repo: `config/custom_foods.example.yaml` and
+`src/omni_pilot/custom_foods.py`.
 
 ## Before any work
 
@@ -87,7 +89,7 @@ are new or whose match the app has changed since it was approved (shown with
 | Verdict | Do | Result |
 |---|---|---|
 | The match is the same food, in the same form | `approve` it | Hidden until the app changes the match |
-| The lookup text names the wrong food, or the food should not count | `update-mapping` (see below) | Re-matched on the next `analyze` |
+| The lookup text names the wrong food, or the food should not count | `update-mapping` (see below) | Matched again in the cloud right after the push |
 | The match is wrong and fixable | A recipe that passes `check` (within 25%) | In a recipe; no mark needed |
 | Cannot be settled: impossible logged macros, no plausible recipe within 25%, or the name does not say what the food is | Nothing | Listed for the user; shown again next time |
 
@@ -104,8 +106,8 @@ are new or whose match the app has changed since it was approved (shown with
 - Report approvals as a count ("approved 97 matches") and mention that
   `review --all` shows them.
 - After approving, run `make push` (the rules of Workflow step 6 apply), even
-  when no recipe follows: the marks live in the database and a later pull or
-  analyze would overwrite them.
+  when no recipe follows: the marks live in the database and a later pull would
+  overwrite them.
 
 Foods with "not in any export" were logged in older exports only; mention
 them separately and lower. Give the list first, then fix the ones the user picks
@@ -123,8 +125,9 @@ make update-mapping FOOD="Magnesium Kapsel" QUERY=skip   # leave the food out
 ```
 
 - Use it when the lookup text is the problem: it names another food, or the
-  food should not count. The new text is searched in USDA and matched again on
-  the next `make analyze`; the old match, and any review mark on it, is removed.
+  food should not count. The old match, and any review mark on it, is removed.
+  The cloud searches the new text in USDA right after the push, which can take
+  a few minutes, and the next `make pull` brings the new match.
 - Use a recipe instead when the lookup text is right but USDA search or the
   matcher picks the wrong food, when an exact FDC ID must be pinned, or for a
   mixed dish. A recipe overrides any lookup text (the command says so).
@@ -134,8 +137,9 @@ make update-mapping FOOD="Magnesium Kapsel" QUERY=skip   # leave the food out
 
 ## Workflow
 
-1. **Collect the foods.** Take them from the user's report ("Low-confidence
-   matches", or custom foods marked ⚠), from a check-up, or from `flagged`.
+1. **Collect the foods.** Take them from the user's `make analyze` output or
+   Claude's answer (uncertain foods, recipes marked ⚠, foods not in USDA), from
+   a check-up, or from `flagged`.
    Copy each name exactly as logged: the tool flags a name that no export or
    database entry contains.
 2. **Decide what each food is.** Ask the user for the product, or a label's
@@ -151,8 +155,9 @@ make update-mapping FOOD="Magnesium Kapsel" QUERY=skip   # leave the food out
    comments; add under the matching section. Run `check` on the real file; it
    must exit 0.
 6. **Push.** After your last change to `custom_foods.yaml` or the review marks,
-   run `make push`, before suggesting or running `make analyze`: analyze pulls
-   first, so an unpushed edit would be overwritten. If the push is refused
+   run `make push`: only then the change counts, and the cloud updates the
+   figures right after it. `make pull` would overwrite an edit that wasn't
+   pushed. If the push is refused
    ("changed in S3 since it was downloaded"), tell the user the message. Do not
    retry or pull by yourself: your edits were based on the old copy, and
    `make pull` would replace them. The user decides whether to pull and redo them.
@@ -161,7 +166,7 @@ make update-mapping FOOD="Magnesium Kapsel" QUERY=skip   # leave the food out
 ## Choosing ingredients
 
 - **Prefer SR Legacy.** Foundation foods often have 9–15 of 38 nutrients,
-  and any missing nutrient lowers the food's coverage in the report. Use
+  and any missing nutrient lowers the food's coverage in `make analyze`. Use
   Foundation only when SR Legacy has no such food.
 - **Never a US-fortified entry.** Avoid "enriched" and "with added vitamin A
   and vitamin D": German rice, bread and milk are not fortified, so those

@@ -13,10 +13,10 @@
 #                 percentages); the app scales them so they add up to 100%.
 #
 # Find FDC IDs at https://fdc.nal.usda.gov. Prefer "SR Legacy" foods, which
-# have the most complete nutrient data, and name each one in a comment. The
-# HTML report lists every ingredient's USDA name, so a wrong ID shows up
-# there, and it compares each recipe's macros with what you logged
-# ("macros off N%").
+# have the most complete nutrient data, and name each one in a comment.
+# `recipe_tool.py check` (in the custom-foods skill) shows every ingredient's
+# USDA name, so a wrong ID shows up there, and compares each recipe's macros
+# with what you logged.
 
 green_salad:
   foods: [Misch Salat Rohkost]

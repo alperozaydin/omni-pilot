@@ -1,30 +1,20 @@
 """What the app needs from a MacroFactor xlsx export, on top of the shared reader (macrofactor.py)."""
 from __future__ import annotations
 
-import logging
 import os
 import sys
-from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import TypedDict
 
-import openpyxl
 import yaml
 
-from omni_pilot.analysis_inputs import LastDayCheck
 from omni_pilot.macrofactor import (
     FOOD_LOG_SHEET,
     NEEDED_FOOD_COLUMNS,
     MacroFactorError,
-    is_partly_logged,
-    read_daily_expenditure,
     read_food_log,
 )
-from omni_pilot.macrofactor import PARTIAL_DAY_SHARE as PARTIAL_DAY_SHARE
-from omni_pilot.macrofactor import is_placeholder_weight as is_placeholder_weight
-
-logger = logging.getLogger(__name__)
 
 
 class FoodEntry(TypedDict):
@@ -41,7 +31,7 @@ class FoodEntry(TypedDict):
     carbs_g: float
     # MacroFactor's own fiber figure for this entry; None when the cell is empty.
     fiber_g: float | None
-    # total_weight_g is a placeholder, not what was eaten (see is_placeholder_weight).
+    # total_weight_g is a placeholder, not what was eaten (see macrofactor.is_placeholder_weight).
     weight_is_placeholder: bool
 
 
@@ -56,15 +46,6 @@ def _naming(xlsx_path: str) -> Iterator[None]:
         yield
     except MacroFactorError as e:
         raise type(e)(f"{xlsx_path}: {e}") from e
-
-
-def has_food_log(xlsx_path: str) -> bool:
-    """Whether a MacroFactor export has a "Food Log" sheet; a strength-only export has none."""
-    wb = openpyxl.load_workbook(xlsx_path, read_only=True)
-    try:
-        return FOOD_LOG_SHEET in wb.sheetnames
-    finally:
-        wb.close()
 
 
 def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
@@ -84,13 +65,7 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
             )
 
     entries: list[FoodEntry] = []
-    for row_number, row in rows.items():
-        if row["food_name"] == "Quick Add":
-            logger.warning(
-                "Row %d: 'Quick Add' entry skipped for micro analysis "
-                "(no food name to look up).",
-                row_number,
-            )
+    for row in rows:
         entries.append(FoodEntry(
             date=row["date"] or "",
             time=row["time"] or "",
@@ -112,60 +87,16 @@ def parse_food_log(xlsx_path: str) -> list[FoodEntry]:
 def parse_food_logs(paths: Iterable[str]) -> list[list[FoodEntry]]:
     """Parse several exports, one list of entries per export.
 
-    An export that lacks a needed column is skipped and named on stderr: the phone uploads
-    exports that `analyze` never saw, and one of them must not stop everything that reads all of them.
+    An export that lacks a needed column is skipped and named on stderr: a file from the
+    phone must not stop everything that reads all of them.
     """
     logs = []
-    logging.disable(logging.WARNING)  # parse_food_log warns about every "Quick Add" row
-    try:
-        for path in paths:
-            try:
-                logs.append(parse_food_log(path))
-            except MissingColumnsError as e:
-                print(f"Skipped {e}", file=sys.stderr)
-    finally:
-        logging.disable(logging.NOTSET)
+    for path in paths:
+        try:
+            logs.append(parse_food_log(path))
+        except MissingColumnsError as e:
+            print(f"Skipped {e}", file=sys.stderr)
     return logs
-
-
-def parse_daily_expenditure(xlsx_path: str) -> dict[str, float]:
-    """Read each day's calorie expenditure from the "Quick Export" sheet, keyed by ISO date.
-
-    Uses Expenditure (MacroFactor's TDEE estimate), falling back to Target Calories;
-    a day with neither is left out. An export without the sheet gives an empty dict.
-    """
-    with _naming(xlsx_path):
-        return read_daily_expenditure(xlsx_path)
-
-
-def check_last_day(entries: list[FoodEntry], daily_expenditure: dict[str, float]) -> LastDayCheck | None:
-    """Check whether the export's last day was logged only in part (BAR-87).
-
-    An export taken mid-day holds a half-logged last day that would pull every
-    average down. That day is partial when its logged calories (every entry,
-    Quick Add included) stay under PARTIAL_DAY_SHARE of its expenditure. Without
-    an expenditure figure the day counts. Returns None when there are fewer than
-    two days, since leaving out the only day would leave nothing to analyse.
-    """
-    logged_kcal: dict[str, float] = defaultdict(float)
-    for entry in entries:
-        logged_kcal[entry["date"]] += entry["calories_kcal"]
-    if len(logged_kcal) < 2:
-        return None
-
-    last_day = max(logged_kcal)
-    expenditure = daily_expenditure.get(last_day)
-    return LastDayCheck(
-        date=last_day,
-        logged_kcal=logged_kcal[last_day],
-        expenditure_kcal=expenditure,
-        partial=is_partly_logged(logged_kcal[last_day], expenditure),
-    )
-
-
-def extract_unique_foods(entries: list[FoodEntry]) -> list[str]:
-    """Extract sorted list of unique food names from parsed entries."""
-    return sorted({e["food_name"] for e in entries})
 
 
 def food_names_in_exports(paths: Iterable[str]) -> set[str]:

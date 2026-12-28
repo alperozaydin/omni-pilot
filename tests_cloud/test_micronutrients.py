@@ -14,11 +14,10 @@ import yaml
 from tinydb import TinyDB
 
 from omni_pilot.analyzer import analyze
-from omni_pilot.config import load_reference_ranges
 from omni_pilot.custom_foods import load_custom_foods
 from omni_pilot.enricher import enrich_all_foods
 from omni_pilot.matcher import estimate_weights, logged_macros_for_matching
-from omni_pilot.parser import check_last_day, extract_unique_foods, parse_daily_expenditure, parse_food_log
+from omni_pilot.parser import parse_food_log
 from omni_pilot.translator import stored_mappings
 from omni_pilot_cloud import FOOD_DB_KEY, MAPPINGS_KEY, RANGES_KEY, RECIPES_KEY, SUPPLEMENTS_KEY, micronutrients
 from omni_pilot_cloud.config_files import refuse_config, replace_config
@@ -179,7 +178,7 @@ def test_a_partial_food_log_is_not_made_whole_by_a_newer_total(tmp_path, made):
 def test_food_planned_for_later_days_is_never_looked_at(tmp_path):
     found = analyze_periods(connect(tmp_path, export_file(foods=bread(-2, -1, 0)), food=FILES), TODAY)
     assert found.periods[0].days == Days(7, (TODAY,), {}, 1)
-    assert found.periods[0].result["coverage"]["total_food_entries"] == 1
+    assert found.periods[0].result["period"] == {"start": "2026-01-05", "end": "2026-01-05", "days": 1}
 
 
 def _failed(*_: object, **__: object) -> requests.Response:
@@ -227,26 +226,24 @@ def test_the_same_figures_as_the_app(tmp_path, monkeypatch):
     found = analyze_periods(connect(tmp_path, export, food=files), TODAY)
     assert [len(one.days.counted) for one in found.periods] == [7, 10]
 
-    # The rest is what cli.cmd_analyze does.
+    # The rest is what the app's own lookup code gives for the full days.
     monkeypatch.setattr(requests.Session, "get", _failed)
     paths = {key: tmp_path / key for key in files}
     for key, path in paths.items():
         path.write_bytes(files[key])
     xlsx = tmp_path / "export.xlsx"
     xlsx.write_bytes(export)
-    parsed = parse_food_log(str(xlsx))
-    last_day = check_last_day(parsed, parse_daily_expenditure(str(xlsx)))
-    assert (last_day["date"], last_day["partial"]) == (TODAY.isoformat(), True)
-    full_days = [entry for entry in parsed if entry["date"] != last_day["date"]]
+    full_days = [entry for entry in parse_food_log(str(xlsx)) if entry["date"] != TODAY.isoformat()]
     assert {entry["date"] for entry in full_days} == {one.isoformat() for one in found.periods[1].days.counted}
-    ranges = load_reference_ranges(str(ROOT / "config" / "reference_ranges.example.yaml"))
+    ranges = yaml.safe_load((ROOT / "config" / "reference_ranges.example.yaml").read_text(encoding="utf-8"))
     for period in found.periods:
         counted = {one.isoformat() for one in period.days.counted}
         entries = [entry for entry in full_days if entry["date"] in counted]
         logged = logged_macros_for_matching(entries)
         with TinyDB(paths[FOOD_DB_KEY]) as db:
             enrichment = enrich_all_foods(
-                extract_unique_foods(entries), stored_mappings(str(paths[FOOD_DB_KEY]), str(paths[MAPPINGS_KEY])),
+                sorted({entry["food_name"] for entry in entries}),
+                stored_mappings(str(paths[FOOD_DB_KEY]), str(paths[MAPPINGS_KEY])),
                 logged["per_100g"], db, "made-up", custom_foods=load_custom_foods(str(paths[RECIPES_KEY])),
                 weight_unknown=logged["weight_unknown"])
         expected = analyze(estimate_weights(entries, enrichment["matched_macros"]), enrichment, ranges, {"iron_mg": 5})
@@ -596,7 +593,7 @@ def test_each_period_has_its_own_doubts(tmp_path):
 
 
 def test_a_small_share_is_given_too(tmp_path):
-    """The tool leaves it out below 10%, `make analyze-cloud` doesn't."""
+    """The tool leaves it out below 10%, `make analyze` doesn't."""
     files = food_files({"Test Bread": BREAD, "Test Feta": WEAK})
     foods = [*bread(0, kcal=980), food(TODAY.isoformat(), "Test Feta", 20)]
     period = analyze_periods(connect(tmp_path, export_file(foods=foods), food=files), TODAY).periods[0]

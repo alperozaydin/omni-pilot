@@ -1,15 +1,6 @@
 # USDA FoodData Central API key
 usda_api_key: "YOUR_USDA_API_KEY_HERE"
 
-# Output preferences
-output:
-  show_amino_acids: true
-  show_ok_nutrients: true
-
-# Gemini API configuration for smart food translation (Optional but recommended)
-gemini_api_key: "YOUR_GEMINI_API_KEY_HERE"
-# gemini_model: "gemini-flash-latest"  # default: gemini-flash-latest
-
 # Storage paths (supports ~ and absolute/relative paths)
 database_path: "db/food_db.json"
 mappings_path: "config/food_mappings.yaml"

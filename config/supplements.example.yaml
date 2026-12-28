@@ -9,9 +9,6 @@
 #
 #   make edit-config NAME=supplements
 #
-# Until the cloud does the analysis, `make analyze` still reads the local copy,
-# config/supplements.yaml, so change that one too.
-#
 # Examples:
 # vitamin_d_mcg: 25.0
 # omega3_epa_dha_mg: 1000.0

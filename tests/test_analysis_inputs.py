@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from omni_pilot import analysis_inputs, config, custom_foods, enricher, parser, reporter
+from omni_pilot import analysis_inputs, custom_foods, enricher
+from omni_pilot.analysis_inputs import get_nutrient_target
 
 SRC = Path(__file__).parent.parent / "src"
 ANALYSIS = ("analysis_inputs", "analyzer", "matcher")
@@ -49,11 +50,63 @@ def test_no_import_is_hidden_in_a_function(module):
     (enricher, "UsdaFood"),
     (enricher, "custom_food_match"),
     (enricher, "RETINOL_KEY"),
-    (parser, "LastDayCheck"),
-    (config, "get_nutrient_target"),
     (custom_foods, "recipe_macros"),
-    (reporter, "NUTRIENT_CATEGORIES"),
-    (config, "UL_APPLIES_TO"),
 ])
 def test_moved_names_stay_available_in_their_old_module(module, name):
     assert getattr(module, name) is getattr(analysis_inputs, name)
+
+
+class TestGetNutrientTarget:
+    def test_rda_nutrient(self):
+        ref_ranges = {
+            "demographic": {"body_weight_kg": 75},
+            "nutrients": {
+                "vitamin_a_mcg": {
+                    "type": "rda", "rda": 900, "ul": 3000,
+                },
+            },
+        }
+        target, ul, target_type = get_nutrient_target("vitamin_a_mcg", ref_ranges)
+        assert target == 900
+        assert ul == 3000
+        assert target_type == "rda"
+
+    def test_ai_nutrient(self):
+        ref_ranges = {
+            "demographic": {"body_weight_kg": 75},
+            "nutrients": {
+                "potassium_mg": {
+                    "type": "ai", "ai": 3400, "ul": None,
+                },
+            },
+        }
+        target, ul, target_type = get_nutrient_target("potassium_mg", ref_ranges)
+        assert target == 3400
+        assert ul is None
+        assert target_type == "ai"
+
+    def test_who_per_kg_nutrient(self):
+        ref_ranges = {
+            "demographic": {"body_weight_kg": 75},
+            "nutrients": {
+                "histidine_g": {
+                    "type": "who_per_kg", "safe_mg_per_kg": 12, "ul": None,
+                },
+            },
+        }
+        target, ul, target_type = get_nutrient_target("histidine_g", ref_ranges)
+        # 12 mg/kg * 75 kg = 900 mg = 0.9 g
+        assert target == pytest.approx(0.9)
+        assert target_type == "who_per_kg"
+
+    def test_who_per_kg_missing_body_weight(self):
+        ref_ranges = {
+            "demographic": {"body_weight_kg": None},
+            "nutrients": {
+                "histidine_g": {
+                    "type": "who_per_kg", "safe_mg_per_kg": 12, "ul": None,
+                },
+            },
+        }
+        target, ul, target_type = get_nutrient_target("histidine_g", ref_ranges)
+        assert target is None

@@ -1,4 +1,4 @@
-"""Prints what the function answers to `make analyze-cloud`: the table, everything behind the figures, and what is known
+"""Prints what the function answers to `make analyze`: the table, everything behind the figures, and what is known
 about failed lookups. Only on the Mac.
 
 What the MCP tool says too has its words (`server/get_micronutrients.py`). Unlike there, nothing is left out for being

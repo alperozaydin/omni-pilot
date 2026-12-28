@@ -1,7 +1,7 @@
 """Minimal S3 client: SigV4 signing by hand on `requests`, no boto3.
 
-The app also runs inside a-Shell on an iPhone, which only has pure-Python
-packages, so this signs requests with hashlib/hmac instead of using an SDK.
+Signed with hashlib/hmac, the app needs no AWS SDK, so the food skills run with
+its few packages, also in a cloud session.
 """
 
 import hashlib
