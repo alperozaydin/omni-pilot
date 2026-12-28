@@ -589,6 +589,8 @@ def test_make_analyze_with_a_file_starts_nothing():
     (["START="], ""),
 ])
 def test_make_analyze_hands_over_the_dates(dates, options):
-    done = subprocess.run(["make", "-n", "analyze", *dates], cwd=REPO_ROOT, capture_output=True, text=True)
+    # Inside `make test`, GNU make 4 (Linux) otherwise prints the folder around the command
+    done = subprocess.run(["make", "--no-print-directory", "-n", "analyze", *dates], cwd=REPO_ROOT,
+                          capture_output=True, text=True)
     assert done.returncode == 0
     assert " ".join(done.stdout.split()).endswith(f"python -m omni_pilot_cloud.commands analyze{options}")
