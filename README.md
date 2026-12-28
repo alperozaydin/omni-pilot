@@ -459,6 +459,7 @@ The ingest function looks up new foods with a USDA key and a Gemini key that AWS
   ```bash
   make test-cloud
   ```
+- **On GitHub**, every pull request and every merge to `main` runs `make lint`, then both test commands (`.github/workflows/ci.yml`). Nothing is deployed from there.
 
 ---
 

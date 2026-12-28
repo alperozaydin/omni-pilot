@@ -37,6 +37,10 @@ make test-cloud
 uv run --group cloud pytest tests_cloud
 uv run --group infra pytest infra/tests   # test_build.py downloads the functions' packages on its first run
 
+# GitHub runs `make lint`, then both test commands, for every pull request and for main (.github/workflows/ci.yml).
+# It has no secrets, never deploys, and its logs are public.
+make lint
+
 # Build both functions, then preview / deploy the AWS stacks (STACK=OmniPilotData, OmniPilotIngest or OmniPilotServer for one); needs infra/deploy.env
 make infra-diff
 make infra-deploy
