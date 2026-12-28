@@ -53,7 +53,7 @@ Inputs that are already there: `rehearsal/before/` and `rehearsal/after/` (the t
 - Modify: `infra/app.py:22`
 - Test: `infra/tests/test_ingest_stack.py` and `infra/tests/test_server_stack.py`, `test_the_switch_is_off` in both
 
-- [ ] **Step 1:** Make a worktree with a new branch: `git worktree add /Users/seric/Projects/omni-pilot/.claude/worktrees/bar-195-switch-on -b alozay/bar-195-switch-on origin/main`. All further steps of this task run there.
+- [ ] **Step 1:** Make a worktree with a new branch: `git worktree add .claude/worktrees/bar-195-switch-on -b alozay/bar-195-switch-on origin/main`. All further steps of this task run there.
 - [ ] **Step 2:** In both test files, rename `test_the_switch_is_off` to `test_the_switch_is_on` and expect `["MICRONUTRIENTS_SWITCHED_ON = True"]`. Everything else in the two tests stays.
 - [ ] **Step 3:** Run `uv run --group infra pytest infra/tests -k switch_is_on`. Expected: 2 failed.
 - [ ] **Step 4:** Set `MICRONUTRIENTS_SWITCHED_ON = True` in `infra/app.py`. Its comment stays, and so do `CLAUDE.md` and `README.md`: #56 brings those texts.

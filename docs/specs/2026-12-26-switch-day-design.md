@@ -223,3 +223,23 @@ These are my calls or open details, and can change without another decision:
 - How the script is built and what its output looks like.
 - How it gets the function's answer as data, and the copy of the index.
 - The name of the folder, as long as it is outside of every repo and of iCloud.
+
+## Results
+
+**Switch day, 27 Dec 2026.** Everything went in the order of this design, and nothing had to go back.
+
+| Export | A to B | B to C | C to D |
+| -- | -- | -- | -- |
+| The newest | 0 nutrients differ | 0 | 0 |
+| The one with the most food | 0 | 34, by 1 day: the last one, in full in a later export | 0 |
+| The oldest | 32, by 17 foods whose approved match the cloud kept | 0 | 0 |
+
+- **The function's own answer** was the same as the calculation on a copy of the index, for all three.
+- **The first lookup:** the user agreed to take the 42 ingredients out of the database in S3 first. The function fetched them again with the same values, and 3 more for recipes that the food review had added that morning. No approved match, lookup text or recipe changed.
+- **Claude's answer** through the connector had the same 35 rows as the command on the Mac. A chat that was open before the deploy doesn't have the new tool.
+- **After the second deploy,** both saved outputs were the same, line by line.
+- **Run time and memory:** the check with 45 lookups took 16 seconds, `make analyze` with nothing to look up 8 seconds, both with 152 of 512 MB. The overview took 0.6 seconds and 185 MB.
+- **The first diff showed new code** although nothing had changed. Only package lists differed, because they have checksums of helper scripts that contain the path of the build folder. So "two builds give identical files" holds for the same folder only.
+- **The next morning,** the check and the food review worked. Neither had a new food.
+
+**Still open:** the cloud hasn't translated and matched a completely new food by itself yet. BAR-210 has this and everything else that only daily use can show.
