@@ -107,7 +107,7 @@ class AnalysisResult(TypedDict):
 COMBINED_NUTRIENTS = {
     "methionine_cysteine_g": ["methionine_g", "cysteine_g"],
     "phenylalanine_tyrosine_g": ["phenylalanine_g", "tyrosine_g"],
-    "omega3_epa_dha_mg": ["omega3_epa_mg", "omega3_dha_mg"],
+    "omega3_epa_dha_mg": ["epa_mg", "dha_mg"],
 }
 
 # The one nutrient taken from MacroFactor's own figure when the entry has one.
@@ -323,11 +323,7 @@ def analyze(
                     continue
 
                 measured_weight_g[nutrient_key] += part_weight_g
-                # USDA provides EPA and DHA in grams, but our reference target is in mg
-                contribution = sum(
-                    value * 1000.0 if ck in ("omega3_epa_mg", "omega3_dha_mg") else value
-                    for ck, value in zip(component_keys, component_values)
-                )
+                contribution = sum(component_values)
                 amount = contribution * (part_weight_g / 100.0)
                 daily_totals[entry_date][nutrient_key] += amount
                 food_totals[nutrient_key][food_name] += amount

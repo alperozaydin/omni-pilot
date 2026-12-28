@@ -510,11 +510,9 @@ class TestCoverageAccounting:
         assert combined["daily_avg"] == pytest.approx(1.8)
         assert combined["coverage_pct"] == 100.0
 
-    def test_combined_epa_dha_converts_grams_to_mg(self):
-        # USDA stores EPA and DHA in grams, but the reference target is in mg.
-        # CLAUDE.md names this unit mismatch as an invariant to guard.
+    def test_combined_epa_dha_is_the_sum_in_mg(self):
         entries = [{"date": "2026-08-09", "food_name": "Salmon", "total_weight_g": 100.0}]
-        enriched = {"Salmon": {"omega3_epa_mg": 0.69, "omega3_dha_mg": 1.46}}
+        enriched = {"Salmon": {"epa_mg": 690.0, "dha_mg": 1460.0}}
         ref_ranges = {
             "demographic": {},
             "nutrients": {
@@ -526,14 +524,14 @@ class TestCoverageAccounting:
         }
         result = analyze(entries, enrichment(enriched), ref_ranges)
         omega3 = result["nutrients"]["omega3_epa_dha_mg"]
-        # (0.69 + 1.46) g/100g * 1000 = 2150 mg over a 100 g serving.
+        # 690 + 1460 mg/100 g over a 100 g serving
         assert omega3["daily_avg"] == pytest.approx(2150.0)
         assert omega3["coverage_pct"] == 100.0
         assert omega3["status"] == "ok"
 
     def test_combined_epa_dha_with_one_component_missing_contributes_nothing(self):
         entries = [{"date": "2026-08-09", "food_name": "Lean Beef", "total_weight_g": 400.0}]
-        enriched = {"Lean Beef": {"omega3_epa_mg": 0.02, "omega3_dha_mg": None}}
+        enriched = {"Lean Beef": {"epa_mg": 20.0, "dha_mg": None}}
         ref_ranges = {
             "demographic": {},
             "nutrients": {
@@ -932,9 +930,9 @@ def _caprese(macro_distance: float | None = 0.1) -> dict:
         "macro_distance": macro_distance,
         "parts": [
             {"share": 0.75, "usda_name": "Tomatoes",
-             "per_100g": {"vitamin_k_mcg": 8.0, "omega3_epa_mg": 0.0, "omega3_dha_mg": 0.0}},
+             "per_100g": {"vitamin_k_mcg": 8.0, "epa_mg": 0.0, "dha_mg": 0.0}},
             {"share": 0.25, "usda_name": "Mozzarella",
-             "per_100g": {"vitamin_k_mcg": None, "omega3_epa_mg": 0.01, "omega3_dha_mg": 0.02}},
+             "per_100g": {"vitamin_k_mcg": None, "epa_mg": 10.0, "dha_mg": 20.0}},
         ],
     }
 
@@ -959,7 +957,7 @@ class TestCustomFoods:
         # Only the mozzarella's 50 g of 200 g is unmeasured
         assert vitamin_k["coverage_pct"] == 75.0
         assert vitamin_k["is_floor"] is True
-        # Combined nutrient per part, EPA/DHA converted from g to mg: 50 g x 30 mg/100 g
+        # Combined nutrient per part: 50 g x 30 mg/100 g
         epa_dha = result["nutrients"]["omega3_epa_dha_mg"]
         assert epa_dha["daily_avg"] == pytest.approx(15.0)
         assert epa_dha["coverage_pct"] == 100.0
@@ -1218,7 +1216,7 @@ class TestFoodAmounts:
         assert amounts["fiber_g"] == [("Brot", pytest.approx(9.0)), ("Apfel", pytest.approx(4.0))]
 
     def test_a_combined_nutrient_is_summed_in_its_own_unit(self):
-        amounts = self._amounts([food_entry("Lachs")], {"Lachs": {"omega3_epa_mg": 0.5, "omega3_dha_mg": 1.0}})
+        amounts = self._amounts([food_entry("Lachs")], {"Lachs": {"epa_mg": 500.0, "dha_mg": 1000.0}})
         assert amounts["omega3_epa_dha_mg"] == [("Lachs", pytest.approx(1500.0))]
 
     def test_vitamin_a_has_the_amounts_behind_its_target_and_retinol_stays_in_high_sources(self):

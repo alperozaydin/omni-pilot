@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 
 from omni_pilot.enricher import USDA_FOOD_URL, USDA_FOODS_URL, USDA_NUTRIENT_MAP, USDA_SEARCH_URL
+from tests.helpers import EPA_AND_DHA, usda_unit
 
 _FOOD_URL = re.compile(re.escape(USDA_FOOD_URL.format(fdc_id="")) + r"(\d+)")
 _GEMINI_URL = re.compile(r"https://generativelanguage\.googleapis\.com/v1beta/models/[\w.-]+:generateContent")
@@ -29,6 +30,15 @@ def usda_food(description: str, protein: float = 0, fat: float = 0, carbs: float
     amounts = {"203": protein, "204": fat, "205": carbs}
     amounts |= {USDA_NUTRIENT_MAP[key]: value for key, value in nutrients.items()}
     return {"description": description, "dataType": "SR Legacy", "amounts": amounts}
+
+
+def _nutrients(food: dict, number_field: str, amount_field: str) -> list[dict]:
+    """A food's nutrients as USDA sends them: EPA and DHA in grams, the others in the unit of our key."""
+    return [
+        {number_field: number, amount_field: value / 1000 if number in EPA_AND_DHA else value,
+         "unitName": usda_unit(number)}
+        for number, value in food["amounts"].items()
+    ]
 
 
 class FoodServices:
@@ -102,7 +112,7 @@ class FoodServices:
         first_word = re.match(r"\w*", text)[0].lower()
         return {"foods": [{
             "fdcId": fdc_id, "description": food["description"], "dataType": food["dataType"],
-            "foodNutrients": [{"nutrientNumber": number, "value": value} for number, value in food["amounts"].items()],
+            "foodNutrients": _nutrients(food, "nutrientNumber", "value"),
         } for fdc_id, food in self.foods.items() if food["description"].lower().startswith(first_word)]}
 
     def _group(self, fdc_ids: list[int]) -> list[dict] | dict:
@@ -113,5 +123,5 @@ class FoodServices:
         food = self.foods[fdc_id]
         return {
             "fdcId": fdc_id, "description": food["description"], "dataType": food["dataType"],
-            "foodNutrients": [{"number": number, "amount": value} for number, value in food["amounts"].items()],
+            "foodNutrients": _nutrients(food, "number", "amount"),
         }

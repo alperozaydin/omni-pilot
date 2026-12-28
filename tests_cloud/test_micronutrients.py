@@ -192,7 +192,7 @@ def test_the_same_figures_as_the_app(tmp_path, monkeypatch):
     foods = {
         "Test Porridge": {"text": "oats, dry", "macros": macros, "nutrients": {
             "iron_mg": 4.3, "vitamin_c_mg": 0.1, "fiber_g": 10.1, "retinol_mcg": 3.3, "vitamin_a_mcg": 9.7,
-            "omega3_epa_mg": 0.013, "omega3_dha_mg": 0.021, "methionine_g": 0.3, "sodium_mg": 700}},
+            "epa_mg": 13, "dha_mg": 21, "methionine_g": 0.3, "sodium_mg": 700}},
         "Test Feta": {"text": "cheese, feta", "macros": {"protein": 14, "fat": 21, "carbs": 4}, "confidence": "weak",
                       "distance": 0.41, "nutrients": {"sodium_mg": 1139, "calcium_mg": 493, "retinol_mcg": 125}},
         "Test Lasagne": {"text": "lasagna", "macros": {"protein": 9, "fat": 5, "carbs": 14, "fiber": 1},
