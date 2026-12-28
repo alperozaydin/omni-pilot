@@ -94,6 +94,13 @@ class TestHeadWords:
         assert head_words("fish, salmon, atlantic, raw") == (["fish", "salmon"], 2)
         assert head_words("carbonated beverage, cola") == (["carbonated", "beverage", "cola"], 2)
 
+    def test_fast_food_is_no_part_of_the_name(self):
+        assert head_words("fast foods, potato, french fried") == (["potato"], 1)
+        assert head_words("fast food, cheeseburger, double, large") == (["cheeseburger"], 1)
+
+    def test_fast_food_alone_is_the_name(self):
+        assert head_words("fast foods") == (["fast", "food"], 1)
+
     def test_empty_query_has_no_head(self):
         assert head_words("") == ([], 0)
 
@@ -265,6 +272,112 @@ class TestPickBest:
 
     def test_no_candidates_returns_none(self):
         assert pick_best([], "anything", _logged(100.0, 1.0, 1.0, 1.0)) is None
+
+
+class TestPickBestLeavesOutOtherFoods:
+    """A word like "buttermilk" makes a hit another food, although it passes the head check (BAR-103)."""
+
+    @pytest.mark.parametrize(("query", "logged", "other", "named"), [
+        (
+            "milk, whole, fluid", _logged(64.0, 3.3, 3.6, 5.1),
+            ("Milk, buttermilk, fluid, whole", 3.21, 3.31, 4.88),
+            ("Milk, producer, fluid, 3.7% milkfat", 3.28, 3.66, 4.65),
+        ),
+        (
+            "broccoli, raw", _logged(25.9, 2.7, 0.1, 2.0),
+            ("Broccoli, leaves, raw", 2.98, 0.35, 5.06, 2.3),
+            ("Broccoli, flower clusters, raw", 2.98, 0.35, 5.06, 2.3),
+        ),
+        (
+            "cheese, cheddar", _logged(390.0, 26.0, 32.0, 0.0),
+            ("Imitation cheese, american or cheddar, low cholesterol", 25.0, 32.0, 1.0),
+            ("Cheese, cheddar, sharp, sliced", 24.2, 33.8, 2.13),
+        ),
+        (
+            "cheese, cheddar", _logged(390.0, 26.0, 32.0, 0.0),
+            ("Cheese, low-sodium, cheddar or colby", 24.4, 32.6, 1.91),
+            ("Cheese, cheddar, sharp, sliced", 24.2, 33.8, 2.13),
+        ),
+        (
+            "cheese, swiss", _logged(368.0, 29.0, 28.0, 0.0),
+            ("Cheese, swiss, low sodium", 28.4, 27.4, 3.4),
+            ("Cheese, swiss", 27.0, 31.0, 1.44),
+        ),
+        (
+            "cheese, cheddar", _logged(390.0, 26.0, 32.0, 0.0),
+            ("Cheese substitute, cheddar", 26.0, 32.0, 0.0),
+            ("Cheese, cheddar, sharp, sliced", 24.2, 33.8, 2.13),
+        ),
+    ])
+    def test_another_food_loses_even_with_closer_macros(self, query, logged, other, named):
+        candidates = [_candidate(*other, rank=0), _candidate(*named, rank=1)]
+        assert pick_best(candidates, query, logged)["candidate"]["description"] == named[0]
+
+    @pytest.mark.parametrize(("query", "other", "plain"), [
+        ("milk, buttermilk, fluid, whole", "Milk, buttermilk, fluid, whole", "Milk, whole"),
+        ("cheese, swiss, low sodium", "Cheese, swiss, low sodium", "Cheese, swiss"),
+    ])
+    def test_a_query_that_names_it_gets_it(self, query, other, plain):
+        candidates = [_candidate(plain, 10.0, 10.0, 10.0, rank=0), _candidate(other, 10.0, 10.0, 10.0, rank=1)]
+        assert pick_best(candidates, query, _logged(170.0, 10.0, 10.0, 10.0))["candidate"]["description"] == other
+
+    def test_a_word_among_others_in_a_later_part_does_not_count(self):
+        # USDA's ordinary biscuit
+        candidates = [
+            _candidate("Biscuits, mixed grain, refrigerated dough", 6.1, 5.6, 47.4, rank=0),
+            _candidate("Biscuits, plain or buttermilk, frozen, baked", 6.2, 16.5, 48.6, rank=1),
+        ]
+        pick = pick_best(candidates, "biscuits", _logged(360.0, 6.0, 16.0, 48.0))
+        assert pick["candidate"]["description"].startswith("Biscuits, plain or buttermilk")
+
+    def test_it_is_taken_when_there_is_nothing_else(self):
+        candidates = [
+            _candidate("Milk, buttermilk, fluid, whole", 3.21, 3.31, 4.88, rank=0),
+            _candidate("Crackers, milk", 7.6, 13.8, 69.7, rank=1),
+        ]
+        pick = pick_best(candidates, "milk, whole, fluid", _logged(64.0, 3.3, 3.6, 5.1))
+        assert pick["candidate"]["description"] == "Milk, buttermilk, fluid, whole"
+
+    def test_without_logged_macros_too(self):
+        candidates = [_candidate("Broccoli, leaves, raw", 2.98, 0.35, 5.06, rank=0),
+                      _candidate("Broccoli, raw", 2.82, 0.37, 6.64, rank=1)]
+        assert pick_best(candidates, "broccoli, raw", None)["candidate"]["description"] == "Broccoli, raw"
+
+
+class TestPickBestFastFood:
+    QUERY = "fast foods, potato, french fried, extruded, frozen, prepared"
+    FRIES = _logged(149.0, 2.0, 4.1, 25.1)
+    SUNDAE = ("Fast foods, sundae, strawberry", 4.1, 5.13, 29.2, 0.0)
+
+    def test_another_fast_food_is_not_the_named_one(self):
+        candidates = [
+            _candidate(*self.SUNDAE, rank=0),
+            _candidate("Fast foods, potato, french fried in vegetable oil", 3.43, 14.7, 41.4, 3.8, rank=1),
+        ]
+        pick = pick_best(candidates, self.QUERY, self.FRIES)
+        assert pick["candidate"]["description"].startswith("Fast foods, potato")
+        assert pick["confidence"] == "weak"  # fried in a restaurant: twice the calories
+
+    def test_the_named_food_counts_without_the_words_fast_food(self):
+        candidates = [
+            _candidate(*self.SUNDAE, rank=0),
+            _candidate("Fast foods, potato, mashed", 1.65, 2.82, 14.6, 1.3, rank=1),
+            _candidate("Potatoes, french fried, steak fries, salt added in processing, frozen, oven-heated",
+                       2.57, 3.76, 27.0, 2.6, rank=2),
+        ]
+        pick = pick_best(candidates, self.QUERY, self.FRIES)
+        assert pick["candidate"]["description"].startswith("Potatoes, french fried")
+        assert pick["confidence"] == "good"
+
+    def test_a_query_without_fast_food_gets_no_fast_food_dish(self):
+        # "Pulled Salmon Bagel": the breakfast bagel's macros are closer, but it is no plain bagel
+        candidates = [
+            _candidate("Bagels, wheat", 10.2, 1.53, 48.9, 4.1, rank=0),
+            _candidate("Fast foods, bagel, with breakfast steak, egg, cheese, and condiments",
+                       15.0, 13.0, 23.0, 1.0, rank=1),
+        ]
+        pick = pick_best(candidates, "bagel, wheat", _logged(200.0, 12.0, 8.0, 20.0))
+        assert pick["candidate"]["description"] == "Bagels, wheat"
 
 
 def test_macro_distance_accepts_plain_macros():

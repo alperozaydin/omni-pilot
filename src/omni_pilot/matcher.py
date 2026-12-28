@@ -37,6 +37,12 @@ GENERIC_HEADS = {
     "carbonated beverage", "fish", "crustacean", "nut", "seed", "spice",
     "sauce", "salad dressing",
 }
+# What makes a hit another food than the one with the plain name, unless the
+# query asks for it: "Milk, buttermilk", "Imitation cheese", "Broccoli, leaves",
+# "Cheese, swiss, low sodium". Words as `_singular` leaves them.
+OTHER_FOODS = {"buttermilk", "imitation", "leave", "low sodium", "substitute"}
+# USDA's first segment for restaurant food. It says where a food is from, not what it is.
+_FAST_FOOD = ["fast", "food"]
 
 _STOP_WORDS = {"and", "or", "with", "in", "of"}
 _WORD_RE = re.compile(r"[a-z0-9-]+")
@@ -250,13 +256,20 @@ def _segments(text: str) -> list[list[str]]:
     return segments
 
 
+def _is_fast_food(segments: list[list[str]]) -> bool:
+    return len(segments) > 1 and segments[0] == _FAST_FOOD
+
+
 def head_words(query: str) -> tuple[list[str], int]:
     """Return the words naming the food, and how many segments they span.
 
     That is the query's first segment, or its first two when the first is
-    generic ("snacks, trail mix").
+    generic ("snacks, trail mix"). A leading "fast foods" is left out, or every
+    fast food would be the named one.
     """
     segments = _segments(query)
+    if _is_fast_food(segments):
+        segments = segments[1:]
     if not segments:
         return [], 0
     if " ".join(segments[0]) in GENERIC_HEADS and len(segments) > 1:
@@ -264,15 +277,19 @@ def head_words(query: str) -> tuple[list[str], int]:
     return list(segments[0]), 1
 
 
-def matches_head(description: str, head: list[str], head_segments: int) -> bool:
+def matches_head(description: str, head: list[str], head_segments: int, *, fast_food: bool = False) -> bool:
     """Whether a candidate is the food the query names.
 
     At least one head word must name the candidate itself (its first segment,
     widened by one when that segment is generic), and every head word must
     appear within its first head_segments + 1 segments. This rejects hits that
     only mention the food in passing, like "Lebanon bologna, beef" for "beef".
+    With `fast_food` (the query asks for one) a leading "Fast foods" is left out
+    here too. Otherwise it stays, so "bagel" doesn't match a breakfast bagel.
     """
     segments = _segments(description)
+    if fast_food and _is_fast_food(segments):
+        segments = segments[1:]
     if not segments:
         return False
     name = list(segments[0])
@@ -280,6 +297,20 @@ def matches_head(description: str, head: list[str], head_segments: int) -> bool:
         name += segments[1]
     prefix = {w for segment in segments[: head_segments + 1] for w in segment}
     return any(w in name for w in head) and all(w in prefix for w in head)
+
+
+def _is_other_food(description: str, query: str) -> bool:
+    """Whether the description has one of OTHER_FOODS that the query doesn't ask for.
+
+    It counts in the first segment or as a segment of its own, but not among
+    other words later: "Biscuits, plain or buttermilk" is the ordinary biscuit.
+    """
+    segments = _segments(description)
+    if not segments:
+        return False
+    names = {" ".join(segment).replace("-", " ") for segment in segments} | set(segments[0])
+    asked = {part for segment in _segments(query) for word in segment for part in word.split("-")}
+    return any(not asked.issuperset(other.split()) for other in OTHER_FOODS & names)
 
 
 def _word_overlap(query_words: set[str], description: str) -> float:
@@ -325,7 +356,9 @@ def pick_best(
         return None
 
     head, head_segments = head_words(query)
-    pool = [c for c in candidates if matches_head(c["description"], head, head_segments)]
+    fast_food = _is_fast_food(_segments(query))
+    pool = [c for c in candidates if matches_head(c["description"], head, head_segments, fast_food=fast_food)]
+    pool = [c for c in pool if not _is_other_food(c["description"], query)] or pool
     no_head_match = not pool
     if no_head_match:
         pool = list(candidates)

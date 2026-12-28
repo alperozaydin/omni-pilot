@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 # Bump whenever the candidate-picking logic changes in a way that should
 # re-pick cached foods: entries stamped with an older version are re-matched.
-MATCH_VERSION = 1
+MATCH_VERSION = 2
 # Days a "not in USDA" answer is reused before the food is searched again,
 # in case USDA has added it since.
 NOT_FOUND_TTL_DAYS = 30

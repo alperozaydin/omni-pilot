@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
+from omni_pilot.enricher import MATCH_VERSION
 from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY, TOKEN_PATH
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.food_catalog import read_food_files
@@ -931,7 +932,7 @@ def test_a_newer_match_version_leaves_approved_matches_alone(store, lookups, ser
     assert services.requests == []
     approved = matches(store)["Test Beans"]
 
-    monkeypatch.setattr("omni_pilot.enricher.MATCH_VERSION", 2)
+    monkeypatch.setattr("omni_pilot.enricher.MATCH_VERSION", MATCH_VERSION + 1)
     run(event_of(store, *store.list_keys("exports/")), store, lookups=lookups)
     assert services.requests == [("search", "corn, raw"), ("search", "corn")]
     assert matches(store)["Test Beans"] == approved
