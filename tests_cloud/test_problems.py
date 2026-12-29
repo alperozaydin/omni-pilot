@@ -273,6 +273,18 @@ def test_an_upload_that_is_not_archived(tmp_path):
         Affected("nutrition", ago(12), "2026-02-20"), Affected("strength", ago(12), "2026-02-20"))
 
 
+def test_a_deletion_notice_that_fails(tmp_path):
+    """The workout may be from any day, and it is still there, not missing."""
+    failed = FailedFile("deleted/SECRET.json", "ClientError SlowDown", UPLOADED, "v1", date(2026, 4, 21))
+    [problem] = found(tmp_path, repaired=replace(FINE, not_archived=[failed]), kind="not_archived")
+    assert problem == Problem(
+        f"not_archived:{hashed('deleted/SECRET.json')}:v1", "not_archived", True,
+        "A deletion notice uploaded on Fri 20 Feb 2026 can't be carried out: ClientError SlowDown.",
+        f"{ASK}\nS3 deletes its last copy on Tue 21 Apr 2026.",
+        "a deletion notice uploaded on Fri 20 Feb 2026 couldn't be carried out, so a workout that was deleted in "
+        "Apple Health may still be here", (Affected("workouts"), Affected("strength")))
+
+
 def test_a_file_that_is_not_indexed(tmp_path):
     key = "archive/workouts/00000000-0000-4000-8000-00000000000A.json"
     copied = "archive/workouts/2026-02-20_0700_running_7.77km.json"

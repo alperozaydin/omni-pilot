@@ -13,7 +13,15 @@ from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 
 from omni_pilot.macrofactor import FOOD_LOG_SHEET, QUICK_EXPORT_SHEET
-from omni_pilot_cloud import ALIASES_KEY, EXPORT_INBOX_PREFIX, EXPORTS_PREFIX, IN_PLACE, RANGES_KEY, SUPPLEMENTS_KEY
+from omni_pilot_cloud import (
+    ALIASES_KEY,
+    DELETED_INBOX_PREFIX,
+    EXPORT_INBOX_PREFIX,
+    EXPORTS_PREFIX,
+    IN_PLACE,
+    RANGES_KEY,
+    SUPPLEMENTS_KEY,
+)
 from omni_pilot_cloud.days import day, day_ranges, ranges, today_in_berlin
 from omni_pilot_cloud.jobs import safe_name
 from omni_pilot_cloud.open_problems import Affected, Data, Problem, config_problem_id
@@ -102,14 +110,21 @@ def _config_files(connection: sqlite3.Connection, repaired: Repaired) -> Iterabl
 
 def _files(repaired: Repaired, arrived: set[str]) -> Iterable[Problem]:
     for file in repaired.not_archived:
-        _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)
+        if file.key.startswith(DELETED_INBOX_PREFIX):
+            uploaded = f"deletion notice uploaded on {day(today_in_berlin(file.uploaded_at).isoformat())}"
+            text = f"A {uploaded} can't be carried out: {file.reason}."
+            note = (f"a {uploaded} couldn't be carried out, so a workout that was deleted in Apple Health may still "
+                    "be here")
+            affects = (Affected("workouts"), Affected("strength"))  # on any day: the workout may be years old
+        else:
+            _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)
+            text = f"A {uploaded} can't be copied to the archive: {file.reason}."
+            note = _not_processed(uploaded, affects)
         advice = _ASK
         if file.gone_on is not None:
             advice += f"\nS3 deletes its last copy on {day(file.gone_on.isoformat())}."
         yield Problem(
-            f"not_archived:{_hash(file.key)}:{file.version_id}", "not_archived", True,
-            f"A {uploaded} can't be copied to the archive: {file.reason}.", advice, _not_processed(uploaded, affects),
-            affects)
+            f"not_archived:{_hash(file.key)}:{file.version_id}", "not_archived", True, text, advice, note, affects)
     for file in repaired.not_indexed:
         if file.key not in IN_PLACE:  # the user's own files and food files have their own texts
             _, uploaded, affects = _described(file.key, file.uploaded_at, arrived)

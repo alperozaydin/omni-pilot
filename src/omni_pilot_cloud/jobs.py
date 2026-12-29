@@ -24,7 +24,7 @@ from omni_pilot_cloud import (
     RECIPES_KEY,
 )
 from omni_pilot_cloud.archiver import archive_upload
-from omni_pilot_cloud.deletions import erase
+from omni_pilot_cloud.deletions import erase, is_deleted
 from omni_pilot_cloud.errors import FieldError, IngestError
 from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, LookedUp, Lookups, look_up_foods
 from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild, refresh_catalog, remove_workout
@@ -83,6 +83,9 @@ def run_file(store: Store, key: str, version_id: str | None = None) -> FileRun:
             archived = archive_upload(store, key, version_id)
             outcome = archived.outcome
             known |= {"content": archived.content, "workout_id": archived.workout_id, "export": archived.export_key}
+        elif _is_erased(store, key):  # after its file was archived, and before the event for that arrived
+            remove_workout(store, key)
+            outcome = "ignored"
         else:
             indexed = index_file(store, key)
             outcome = indexed.outcome
@@ -100,6 +103,10 @@ def run_file(store: Store, key: str, version_id: str | None = None) -> FileRun:
         known |= found
     log(job, outcome, started, **known)
     return FileRun(outcome, failed)
+
+
+def _is_erased(store: Store, key: str) -> bool:
+    return key.startswith(ARCHIVE_PREFIX) and is_deleted(store, key.removeprefix(ARCHIVE_PREFIX).removesuffix(".json"))
 
 
 def run_rebuild(store: Store) -> RebuildResult:

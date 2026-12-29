@@ -18,6 +18,7 @@ from omni_pilot_cloud import (
     ALIASES_KEY,
     ARCHIVE_PREFIX,
     CONFIG_KEYS,
+    DELETED_PREFIX,
     EXPORTS_PREFIX,
     FOOD_FILES,
     INDEX_KEY,
@@ -192,8 +193,10 @@ def _refresh_foods(store: Store, connection: sqlite3.Connection) -> tuple[bool, 
 
 
 def _build(store: Store, path: Path) -> RebuildResult:
+    """Without the workouts that have a marker, whose files may still be there after an interrupted erasure."""
     added = dict.fromkeys((ARCHIVE_PREFIX, EXPORTS_PREFIX), 0)
     failed = {}
+    erased = {ARCHIVE_PREFIX + marker.removeprefix(DELETED_PREFIX) for marker in store.list_keys(DELETED_PREFIX)}
 
     def add(connection: sqlite3.Connection, archive_key: str) -> bool:
         archived = store.get(archive_key)
@@ -211,7 +214,7 @@ def _build(store: Store, path: Path) -> RebuildResult:
     with closing(health_index.create(path)) as connection:
         for prefix in added:
             for archive_key in store.list_keys(prefix):
-                if not archive_key.endswith("/"):  # a folder made in the console
+                if archive_key not in erased and not archive_key.endswith("/"):  # a folder made in the console
                     added[prefix] += add(connection, archive_key)
         for archive_key in USER_FILES:
             add(connection, archive_key)

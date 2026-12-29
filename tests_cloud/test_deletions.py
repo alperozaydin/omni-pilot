@@ -1,12 +1,15 @@
 """Deletion Notices: a workout deleted in Apple Health goes from the archive and the index, and stays away."""
 import json
+from datetime import date
 from unittest.mock import Mock
 
 import pytest
 
+from omni_pilot_cloud.archiver import retry_unreadable
 from omni_pilot_cloud.errors import IngestError, WriteConflict
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.indexer import rebuild
+from omni_pilot_cloud.repair import Repaired, repair
 from tests_cloud.helpers import (
     deletion_notice,
     deliver,
@@ -17,10 +20,12 @@ from tests_cloud.helpers import (
     s3_event,
     strength_set,
     upload,
+    versions,
     watch_document,
     watch_file,
 )
 
+TODAY = date(2026, 1, 10)
 INDEX = "index/health.sqlite"
 SESSION = export_file(sessions=[strength_set("2026-01-05")])
 
@@ -181,3 +186,154 @@ def test_the_log_names_only_a_valid_workout_id(store, capsys):
     assert (failed["job"], failed["outcome"]) == ("delete", "failed")
     for private in ("running", "7.77", "SECRET-VALUE"):
         assert private not in output + str(raised.value)
+
+
+def test_a_late_upload_is_not_archived(store, capsys):
+    report(store, "A")
+    name = "workouts/2026-01-05/a.json"
+    version = upload(store, name, watch_file(lift("A")))
+    capsys.readouterr()
+    assert run(s3_event((name, version)), store) == {"processed": 1}
+    [line] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert (line["job"], line["outcome"], line["workout_id"]) == ("archive", "deleted", "A")
+    assert store.list_keys("archive/") == [marker("A")]
+
+
+def test_a_newer_export_is_not_archived(store):
+    send(store, lift("A"))
+    report(store, "A")
+    send(store, {**lift("A"), "exportedAt": "2026-02-01T09:30:00+01:00"})
+    assert store.list_keys("archive/") == [marker("A")]
+    assert workout_ids(store) == []
+
+
+def test_an_unreadable_file_that_can_be_read_now_stays_erased(store):
+    report(store, "A")
+    kept = "archive/unreadable/0123.json"
+    store.put(kept, watch_file(lift("A")))
+    assert retry_unreadable(store, kept).outcome == "deleted"
+    assert repair(store, TODAY).unreadable == []
+    assert store.list_keys("archive/") == [marker("A"), kept]
+
+
+def test_the_daily_check_does_not_restore_it(store):
+    """S3 still has every version of its uploads, also after the phone deleted the file."""
+    send(store, lift("A"), lift("B"))
+    send(store, {**lift("A"), "exportedAt": "2026-01-05T12:30:00+01:00"})
+    report(store, "A")
+    store.delete("workouts/2026-01-05/A.json")
+    copies = versions(store, key("A"))
+    for _ in range(2):
+        found = repair(store, TODAY)
+        assert found == Repaired(count=0, not_archived=[], not_indexed=[], unreadable=[], index_error=None)
+        assert versions(store, key("A")) == copies  # not even for a moment
+        assert store.list_keys("archive/") == [marker("A"), key("B")]
+        assert workout_ids(store) == ["B"]
+
+
+def test_the_phones_cleanup_erases_nothing(store):
+    """My Workouts keeps only its last exports under workouts/. That is no deletion in Apple Health."""
+    send(store, lift("A"), lift("B"))
+    before = index_rows(store)
+    store.delete("workouts/2026-01-05/A.json")
+    deliver(store)
+    repair(store, TODAY)
+    rebuild(store)
+    assert store.list_keys("archive/") == [key("A"), key("B")]
+    assert index_rows(store) == before
+
+
+def test_a_missed_notice_is_picked_up(store):
+    send(store, lift("A"), lift("B"))
+    upload(store, *deletion_notice("A"))
+    found = repair(store, TODAY)
+    assert (found.count, found.not_archived, found.not_indexed) == (0, [], [])
+    assert store.list_keys("archive/") == [marker("A"), key("B")]
+    assert workout_ids(store) == ["B"]
+
+
+def test_a_missed_upload_and_its_missed_notice(store):
+    upload(store, "workouts/2026-01-05/a.json", watch_file(lift("A")))
+    upload(store, *deletion_notice("A"))
+    assert repair(store, TODAY).not_archived == []
+    assert store.list_keys("archive/") == [marker("A")]
+    assert workout_ids(store) == []
+
+
+def test_a_done_notice_is_not_processed_again(store, capsys):
+    send(store, lift("A"))
+    for _ in range(2):  # the phone may send it twice
+        upload(store, *deletion_notice("A"))
+    deliver(store)
+    report(store, "UNKNOWN")
+    before = written(store)
+    capsys.readouterr()
+    repair(store, TODAY)
+    assert '"delete"' not in capsys.readouterr().out
+    assert written(store) == before
+
+
+@pytest.mark.parametrize("file_deleted", [False, True])
+def test_an_interrupted_erasure_is_finished(store, file_deleted):
+    """The run stopped after the marker, or after the archived file and before the index."""
+    send(store, lift("A"), lift("B"))
+    name, body = deletion_notice("A")
+    upload(store, name, body)
+    store.put(marker("A"), body)
+    if file_deleted:
+        store.delete(key("A"))
+    assert workout_ids(store) == ["A", "B"]
+    found = repair(store, TODAY)
+    assert (found.count, found.not_archived, found.not_indexed) == (0, [], [])
+    assert store.list_keys("archive/") == [marker("A"), key("B")]
+    assert workout_ids(store) == ["B"]
+
+
+def test_a_failed_notice_is_reported_and_stops_no_other(store):
+    send(store, lift("A"), lift("B"))
+    upload(store, "deleted/A.json", b"broken")
+    upload(store, *deletion_notice("B"))
+    [failed] = repair(store, TODAY).not_archived
+    assert (failed.key, failed.reason) == ("deleted/A.json", "the deletion notice is not JSON")
+    assert workout_ids(store) == ["A"]
+
+
+@pytest.mark.parametrize("file_deleted", [False, True])
+def test_a_rebuild_leaves_it_out(store, file_deleted):
+    """Also when the erasure stopped before the archived file was deleted."""
+    send(store, lift("A"), lift("B"))
+    store.put(marker("A"), deletion_notice("A")[1])
+    if file_deleted:
+        store.delete(key("A"))
+    assert run({"command": "rebuild"}, store) == {"workouts": 1, "exports": 0, "failed": {}}
+    assert workout_ids(store) == ["B"]
+
+
+@pytest.mark.parametrize("file_deleted", [False, True])
+def test_the_index_event_of_an_erased_workout_is_ignored(store, file_deleted):
+    """Its rows go too, if there are any. A failed run would be tried again by AWS."""
+    send(store, lift("A"), lift("B"))
+    store.put(marker("A"), deletion_notice("A")[1])
+    if file_deleted:
+        store.delete(key("A"))
+    assert run(s3_event((key("A"), None)), store) == {"processed": 0}
+    assert workout_ids(store) == ["B"]
+
+
+def test_an_erasure_can_be_undone(store):
+    """As the README says. The notice has to go with all its versions, or the next daily check would erase it again."""
+    send(store, lift("A"), lift("B"))
+    before = index_rows(store)
+    report(store, "A")
+    store.delete("deleted/A.json")  # it expired, and S3 still has its old version
+
+    listing = store._client.list_object_versions(Bucket=store._bucket, Prefix="deleted/A.json")
+    for item in listing["Versions"] + listing["DeleteMarkers"]:
+        store._client.delete_object(Bucket=store._bucket, Key="deleted/A.json", VersionId=item["VersionId"])
+    store.delete(marker("A"))
+    [gone] = store._client.list_object_versions(Bucket=store._bucket, Prefix=key("A"))["DeleteMarkers"]
+    store._client.delete_object(Bucket=store._bucket, Key=key("A"), VersionId=gone["VersionId"])
+    run({"command": "rebuild"}, store)
+    assert index_rows(store) == before
+    assert repair(store, TODAY).count == 0
+    assert index_rows(store) == before
