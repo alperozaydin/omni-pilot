@@ -5,10 +5,10 @@ Nothing from the rest of `server/` is imported here.
 from __future__ import annotations
 
 import hmac
+import http.client
 import json
 import re
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -69,6 +69,8 @@ def _parse_jwks(payload: dict) -> dict[str, object]:
         and isinstance(item.get("kid"), str)
         and item["kid"]
         and item.get("use", "sig") == "sig"
+        and item.get("kty") == "RSA"
+        and item.get("alg") in (None, "RS256")
     ]
     if not signing:
         return {}
@@ -167,7 +169,7 @@ class OAuthVerifier:
         failure: BaseException | None = None
         try:
             keys = _parse_jwks(self._fetch(self._jwks_url))
-        except (OSError, urllib.error.URLError, ValueError, jwt.PyJWTError) as error:
+        except (OSError, http.client.HTTPException, ValueError, jwt.PyJWTError) as error:
             failure = error
         self._looked_at = now
         self._failure = failure

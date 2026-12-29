@@ -1,4 +1,5 @@
 """OAuth 2.1 JWT verification and wall-clock JWKS caching."""
+import http.client
 import io
 import json
 import time
@@ -6,6 +7,7 @@ import urllib.request
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from omni_pilot_cloud.server.login import (
     KEYS_VALID_SECONDS,
@@ -80,6 +82,32 @@ def test_ignores_encryption_keys_in_jwks(oauth, clock):
     with pytest.raises(AuthError) as raised:
         verifier.verify(oauth.token(now=clock()))
     assert raised.value.kind == "invalid"
+
+
+def test_ignores_non_rsa_and_non_rs256_keys_in_jwks(oauth, clock):
+    ec_private = ec.generate_private_key(ec.SECP256R1())
+    ec_jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_private.public_key()))
+    ec_jwk.update({"kid": "ec-1", "use": "sig", "alg": "ES256"})
+
+    oauth.add_key("rsa-512")
+    jwks = oauth.jwks()
+    for key in jwks["keys"]:
+        if key["kid"] == "rsa-512":
+            key["alg"] = "RS512"
+    jwks["keys"].append(ec_jwk)
+
+    verifier = oauth.verifier(fetch=lambda _url: jwks, now=clock)
+    for bad_kid in ("ec-1", "rsa-512"):
+        bad_token = jwt.encode(
+            {"iss": oauth.ISSUER, "aud": oauth.AUDIENCE, "sub": oauth.SUBJECT,
+             "iat": int(clock()), "exp": int(clock()) + 3600, "scope": "mcp:read"},
+            oauth._keys["key-1"], algorithm="RS256", headers={"kid": bad_kid},
+        )
+        with pytest.raises(AuthError) as raised:
+            verifier.verify(bad_token)
+        assert raised.value.kind == "invalid"
+
+    assert verifier.verify(oauth.token(now=clock())) == VerifiedClient(name=oauth.CLIENT_ID)
 
 
 @pytest.mark.parametrize("bad_token", [
@@ -253,6 +281,16 @@ def test_invalid_jwks_payload_raises_login_unavailable(oauth, clock):
         verifier.verify(oauth.token(now=time.time()))
     assert raised.value.__cause__ is not None
     assert oauth.ISSUER not in str(raised.value)
+
+
+def test_http_exception_raises_login_unavailable(oauth, clock):
+    def fail(_url: str) -> dict:
+        raise http.client.BadStatusLine("malformed status line")
+
+    verifier = oauth.verifier(fetch=fail, now=clock)
+    with pytest.raises(LoginUnavailable) as raised:
+        verifier.verify(oauth.token(now=clock()))
+    assert isinstance(raised.value.__cause__, http.client.HTTPException)
 
 
 def test_the_default_clock_is_the_wall_clock(oauth, monkeypatch):
