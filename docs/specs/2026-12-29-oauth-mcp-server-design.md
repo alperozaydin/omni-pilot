@@ -237,7 +237,9 @@ Because this server is OAuth-only, remove the static-token machinery cleanly:
 
 1. **Create an Auth0 Free tenant** (choose the **EU** region to stay close to `eu-central-1`).
 2. **Lock down to your single user:**
-   - Under **Authentication → Database → Username-Password-Authentication → Settings**, turn on **Disable Sign Ups**.
+   - Under **Authentication → Database → Username-Password-Authentication → Settings**:
+     - Turn on **Disable Sign Ups**.
+     - Under **Advanced**, turn on **Promote Connection to Domain Level** (required so dynamically registered `tpc_...` third-party clients inherit the login connection).
    - Under **User Management → Users**, create your single user account and copy its **user_id** (e.g. `auth0|...`) for `OMNI_PILOT_OAUTH_SUBJECT`.
    - *(Recommended)* Enable MFA or Passkeys under **Security → Multi-factor Auth**.
 3. **Create the MCP API (Resource Server):**
@@ -248,16 +250,17 @@ Because this server is OAuth-only, remove the static-token machinery cleanly:
    - Under the API's **Settings** tab:
      - Enable **Allow Offline Access** (so clients receive refresh tokens).
      - Leave **Enable RBAC** off (so first-party apps such as Gemini Web receive `mcp:read` without extra role assignments).
-     - Add `mcp:read` under **Default Permissions for Third-Party Applications** (required for dynamically registered clients).
+     - Under **Default Permissions for Third-Party Applications**, set **User-delegated Access** to `mcp:read` and leave **Client Access** unauthorized (required for dynamically registered clients).
 4. **Enable MCP / OAuth 2.1 tenant settings:**
    - Under **Settings → Advanced**:
      - Enable **Resource Parameter Compatibility Profile** (maps RFC 8707 `resource` to Auth0 `audience`).
      - Enable **Include Issuer in Authorization Responses** (RFC 9207).
-     - Enable **OIDC Dynamic Application Registration** (DCR, for Claude Code, Antigravity and Codex). *(Optional: after your CLI/IDE clients have registered, you may turn DCR off; already-registered clients keep working.)*
+     - Enable **Dynamic Client Registration (DCR)** (for Claude, Antigravity and Codex). *(Optional: after your clients have registered, you may turn DCR off; already-registered clients keep working.)*
 5. **Create the Gemini Web application:**
    - Under **Applications → Applications → Create Application**, choose **Regular Web Applications**.
    - Under **Settings → Allowed Callback URLs**, paste the URL from Gemini Web's **Copy redirect URI** button.
-   - Ensure **Authorization Code** and **Refresh Token** grant types are enabled.
+   - Under **Settings → Advanced Settings → Grant Types**, ensure **Authorization Code** and **Refresh Token** are enabled.
+   - Under the application's **APIs** tab (or the MCP API's **Application Access** tab), authorize **User-delegated Access** with `mcp:read` (leave Client / Machine-to-Machine access off).
    - Copy the **Client ID** and **Client Secret** for Gemini Web.
 6. **Deploy the AWS stack:**
    - Add `OMNI_PILOT_OAUTH_ISSUER=https://<your-tenant>.eu.auth0.com/` and `OMNI_PILOT_OAUTH_SUBJECT=<your-user-id>` to `infra/deploy.env`.
