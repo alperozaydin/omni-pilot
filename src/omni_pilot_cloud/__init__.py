@@ -7,7 +7,6 @@ REGION = "eu-central-1"
 BUCKET_NAME = "omni-pilot-data"
 FUNCTION_NAME = "omni-pilot-ingest"
 SERVER_FUNCTION_NAME = "omni-pilot-server"
-TOKEN_PATH = "/omni-pilot/mcp-tokens"  # SSM: one parameter per client below it
 # SSM: the keys of the two services that new foods are looked up with
 USDA_KEY_PARAMETER = "/omni-pilot/secrets/usda_api_key"
 GEMINI_KEY_PARAMETER = "/omni-pilot/secrets/gemini_api_key"

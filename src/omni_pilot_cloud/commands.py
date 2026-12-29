@@ -12,7 +12,7 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ReadTimeoutError
 
-from omni_pilot_cloud import BUCKET_NAME, FUNCTION_NAME, REGION, api_keys, mcp_tokens
+from omni_pilot_cloud import BUCKET_NAME, FUNCTION_NAME, REGION, api_keys
 from omni_pilot_cloud.analysis_table import print_answer
 from omni_pilot_cloud.days import today_in_berlin
 from omni_pilot_cloud.edit_config import edit_config
@@ -133,8 +133,6 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("rebuild-index", "ingest-check", "set-api-keys"):
         commands.add_parser(command)
-    for command in ("mcp-token", "mcp-token-remove"):
-        commands.add_parser(command).add_argument("name")
     analysis = commands.add_parser("analyze")
     analysis.add_argument("--start")
     analysis.add_argument("--end")
@@ -150,10 +148,6 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return edit_config(Store(client, BUCKET_NAME), arguments.name, arguments.start_from,
                            log_in_again=lambda: Store(s3_client(), BUCKET_NAME))
-    if arguments.command == "mcp-token":
-        return mcp_tokens.create_token(ssm_client(), arguments.name)
-    if arguments.command == "mcp-token-remove":
-        return mcp_tokens.remove_token(ssm_client(), arguments.name)
     if arguments.command == "set-api-keys":
         try:
             client = ssm_client()

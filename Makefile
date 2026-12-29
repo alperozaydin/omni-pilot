@@ -1,4 +1,4 @@
-.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config mcp-token mcp-token-remove set-api-keys
+.PHONY: help analyze pull push update-mapping test test-cloud lint lint-fix infra-build infra-diff infra-deploy rebuild-index ingest-check edit-config set-api-keys
 
 # A variable's text exactly as typed, single-quoted for the shell: $(value) keeps make from
 # expanding $ in it, and each ' becomes '"'"'. Food names can hold quotes, colons and $.
@@ -19,8 +19,6 @@ help:
 	@echo "  make rebuild-index       - Build the Health Index in AWS again from all archived files"
 	@echo "  make ingest-check        - Process missed files and look up missing foods now, and email about problems"
 	@echo "  make edit-config NAME=supplements - Edit supplements or reference_ranges in S3 (FROM=<file> for the first upload)"
-	@echo "  make mcp-token NAME=<client>        - Make a token for an MCP client and copy it to the clipboard"
-	@echo "  make mcp-token-remove NAME=<client> - Remove a client's token"
 	@echo "  make set-api-keys        - Store the USDA and Gemini keys for the food lookups in AWS"
 
 define FILE_ERROR
@@ -83,18 +81,6 @@ ifndef NAME
 	$(error NAME is not set. Usage: make edit-config NAME=supplements)
 endif
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands edit-config $(if $(value FROM),--from=$(call shell_quote,FROM)) -- $(call shell_quote,NAME)
-
-mcp-token:
-ifndef NAME
-	$(error NAME is not set. Usage: make mcp-token NAME=claude)
-endif
-	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands mcp-token -- $(call shell_quote,NAME)
-
-mcp-token-remove:
-ifndef NAME
-	$(error NAME is not set. Usage: make mcp-token-remove NAME=claude)
-endif
-	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands mcp-token-remove -- $(call shell_quote,NAME)
 
 set-api-keys:
 	PYTHONPATH=src uv run --group cloud python -m omni_pilot_cloud.commands set-api-keys
