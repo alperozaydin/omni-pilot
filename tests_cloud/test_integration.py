@@ -9,18 +9,18 @@ import pytest
 import requests
 
 from omni_pilot.enricher import MATCH_VERSION
-from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY, TOKEN_PATH
+from omni_pilot_cloud import FOOD_DB_KEY, FOOD_FILES, MAPPINGS_KEY
 from omni_pilot_cloud.errors import IngestError
 from omni_pilot_cloud.food_catalog import read_food_files
 from omni_pilot_cloud.food_lookup import Lookups
 from omni_pilot_cloud.handler import run
 from omni_pilot_cloud.ingest_check import Topic
 from omni_pilot_cloud.server.app import start
-from omni_pilot_cloud.server.login import Tokens, fingerprint
 from tests_cloud.food_services import usda_food
 from tests_cloud.helpers import (
     VALID_CONFIG,
     FakeSns,
+    TestOAuth,
     call,
     deliver,
     export_file,
@@ -228,12 +228,13 @@ def test_no_food_file_is_written(store, clock):
     assert {name: versions(store, name) for name in FOOD_FILES} == dict.fromkeys(FOOD_FILES, 1)
 
 
-def test_from_an_upload_to_the_answer(store, ssm, tmp_path, keep_running):
-    ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
-    server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server"))
+def test_from_an_upload_to_the_answer(store, tmp_path, keep_running):
+    oauth = TestOAuth()
+    token = oauth.token()
+    server = keep_running(start(store, oauth.verifier(), "mcp.example.com", folder=tmp_path / "server"))
 
     def answer() -> str:
-        status, body = call(server, "get_workout", {}, token="GOOD", version="2026-07-28")
+        status, body = call(server, "get_workout", {}, token=token, version="2026-07-28")
         assert (status, body["result"]["isError"]) == (200, False)
         return body["result"]["content"][0]["text"]
 
@@ -245,12 +246,13 @@ def test_from_an_upload_to_the_answer(store, ssm, tmp_path, keep_running):
     assert "Average heart rate: 144 bpm" in answer()
 
 
-def test_from_a_shared_export_to_the_answer(store, ssm, tmp_path, keep_running):
-    ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
-    server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / "server"))
+def test_from_a_shared_export_to_the_answer(store, tmp_path, keep_running):
+    oauth = TestOAuth()
+    token = oauth.token()
+    server = keep_running(start(store, oauth.verifier(), "mcp.example.com", folder=tmp_path / "server"))
 
     def answer(tool: str, **arguments) -> str:
-        status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
+        status, body = call(server, tool, arguments, token=token, version="2026-07-28")
         assert (status, body["result"]["isError"]) == (200, False)
         return body["result"]["content"][0]["text"]
 
@@ -291,19 +293,20 @@ def clock() -> Clock:
 
 
 @pytest.fixture
-def new_server(store, ssm, tmp_path, keep_running, clock):
+def new_server(store, tmp_path, keep_running, clock):
     """new_server(name, …) starts a server with these options and returns its `ask`.
 
     ask(tool, …) → the answer over HTTP. With is_error=True it has to be an error.
     """
-    ssm.put_parameter(Name=f"{TOKEN_PATH}/claude", Value=fingerprint("GOOD"), Type="SecureString")
+    oauth = TestOAuth()
+    token = oauth.token()
 
     def started(name: str, **options):
-        server = keep_running(start(store, Tokens(ssm), "mcp.example.com", folder=tmp_path / name,
+        server = keep_running(start(store, oauth.verifier(), "mcp.example.com", folder=tmp_path / name,
                                     now=lambda: clock.now, **options))
 
         def answer(tool: str, *, is_error: bool = False, **arguments) -> str:
-            status, body = call(server, tool, arguments, token="GOOD", version="2026-07-28")
+            status, body = call(server, tool, arguments, token=token, version="2026-07-28")
             assert (status, body["result"]["isError"]) == (200, is_error), body
             return body["result"]["content"][0]["text"]
 

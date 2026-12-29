@@ -19,21 +19,30 @@ from mangum import Mangum
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import INTERNAL_ERROR
 from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.server.index_copy import IndexCopy
-from omni_pilot_cloud.server.login import LoginUnavailable, Tokens
+from omni_pilot_cloud.server.login import AuthError, LoginUnavailable, OAuthVerifier
 from omni_pilot_cloud.server.open_problems_copy import OpenProblems
 from omni_pilot_cloud.server.tools import CRASHED, build_server, seen
 from omni_pilot_cloud.store import Store
 
 _METHOD = re.compile(r"[A-Za-z/_]{1,40}")
 _LIBRARIES = ("mcp", "mangum", "opentelemetry", "asyncio")  # what runs around our code, by the names of the loggers
+_METADATA_PATHS = frozenset({
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+})
+_METADATA_CORS = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET, OPTIONS",
+    "access-control-allow-headers": "MCP-Protocol-Version",
+}
 
 
-def start(store: Store, tokens: Tokens, hostname: str, *, folder: Path = Path("/tmp"),
+def start(store: Store, verifier: OAuthVerifier, hostname: str, *, folder: Path = Path("/tmp"),
           now: Callable[[], datetime] = lambda: datetime.now(UTC),
           micronutrients: bool = False) -> Callable[[dict, object], dict]:
     """Start the MCP server for all requests of this Lambda instance, and return the Lambda handler.
@@ -50,7 +59,14 @@ def start(store: Store, tokens: Tokens, hostname: str, *, folder: Path = Path("/
     asyncio.set_event_loop(loop)
     running = app.router.lifespan_context(app)
     loop.run_until_complete(running.__aenter__())
-    respond = Mangum(_guarded(app, tokens), lifespan="off")
+    metadata_url = f"https://{hostname}/.well-known/oauth-protected-resource/mcp"
+    metadata_body = {
+        "resource": f"https://{hostname}/mcp",
+        "authorization_servers": [verifier.issuer],
+        "scopes_supported": [verifier.required_scope],
+        "bearer_methods_supported": ["header"],
+    }
+    respond = Mangum(_guarded(app, verifier, metadata_url, metadata_body), lifespan="off")
 
     def handle(event: dict, context: object) -> dict:
         started = time.monotonic()
@@ -64,7 +80,7 @@ def start(store: Store, tokens: Tokens, hostname: str, *, folder: Path = Path("/
             answer = _crash(line)
         if "client" in line and "tool" not in line:
             line["method"] = _method(event)
-        line.update(status=answer["statusCode"], bytes=len(answer["body"].encode()),
+        line.update(status=answer["statusCode"], bytes=len(answer.get("body", "").encode()),
                     duration_ms=round((time.monotonic() - started) * 1000))
         write_line(**line)
         return answer
@@ -97,7 +113,7 @@ def _judged(answer: dict, line: dict[str, object]) -> dict:
 
     The status isn't enough for that, because the MCP library sends most errors of the protocol with a 200.
     """
-    status, error = answer["statusCode"], _json_object(answer["body"]).get("error")
+    status, error = answer["statusCode"], _json_object(answer.get("body", "")).get("error")
     if line.get("outcome") in ("refused", "unavailable"):
         return answer
     if status >= 500 or (isinstance(error, dict) and error.get("code") == INTERNAL_ERROR):
@@ -114,30 +130,68 @@ def _crash(line: dict[str, object]) -> dict:
             "body": json.dumps({"error": CRASHED}), "isBase64Encoded": False}
 
 
-def _guarded(app: ASGIApp, tokens: Tokens) -> ASGIApp:
-    """Let only requests with a known token through to `app`. An error in here reaches `_LibraryLog` through Mangum."""
+def _guarded(app: ASGIApp, verifier: OAuthVerifier, metadata_url: str, metadata_body: dict) -> ASGIApp:
+    """Serve public RFC 9728 metadata, and let only verified OAuth tokens reach `app`."""
 
     async def guarded(scope: Scope, receive: Receive, send: Send) -> None:
-        respond = _refusal(scope, tokens, seen.get()) or app
+        line = seen.get()
+        if scope["type"] == "http" and scope.get("path") in _METADATA_PATHS:
+            respond: ASGIApp = _metadata_response(scope.get("method", ""), metadata_body, line)
+        else:
+            respond = _refusal(scope, verifier, metadata_url, line) or app
         await respond(scope, receive, send)
 
     return guarded
 
 
-def _refusal(scope: Scope, tokens: Tokens, line: dict[str, object]) -> JSONResponse | None:
-    """The answer for a request that may not go on. None for a known client, whose name goes into `line`."""
+def _metadata_response(method: str, body: dict, line: dict[str, object]) -> Response:
+    line["endpoint"] = "metadata"
+    if method == "GET":
+        return JSONResponse(body, 200, {**_METADATA_CORS, "cache-control": "public, max-age=3600"})
+    if method == "OPTIONS":
+        return Response(b"", 204, _METADATA_CORS)
+    return _json_error(405, "Method not allowed.", {"allow": "GET, OPTIONS"})
+
+
+def _challenge(metadata_url: str, scope: str, *, error: str | None = None) -> str:
+    if error == "insufficient_scope":
+        return f'Bearer error="insufficient_scope", scope="{scope}", resource_metadata="{metadata_url}"'
+    parts = [f'error="{error}"'] if error is not None else []
+    parts.extend((f'resource_metadata="{metadata_url}"', f'scope="{scope}"'))
+    return "Bearer " + ", ".join(parts)
+
+
+def _refusal(scope: Scope, verifier: OAuthVerifier, metadata_url: str,
+             line: dict[str, object]) -> JSONResponse | None:
+    """The answer for a request that may not go on. None for a verified client, whose name goes into `line`."""
     token = _token(scope)
+    if token is None:
+        line.update(outcome="refused", reason="missing")
+        return _json_error(
+            401, "Authentication required.",
+            {"www-authenticate": _challenge(metadata_url, verifier.required_scope)},
+        )
     try:
-        client = None if token is None else tokens.client_of(token)
+        verified = verifier.verify(token)
     except LoginUnavailable as error:
-        line.update(outcome="unavailable", **describe(error.__cause__))
-        return _json_error(503, "The token can't be checked right now. Try again.")
-    if client is not None:
-        line["client"] = client
-        return None
-    line.update(outcome="refused", reason="missing" if token is None else "unknown")
-    text = "Send a token: 'Authorization: Bearer <token>'." if token is None else "Unknown token."
-    return _json_error(401, text, {"www-authenticate": "Bearer"})
+        line.update(outcome="unavailable", **describe(error.__cause__ or error))
+        return _json_error(503, "The login keys can't be checked right now. Try again.")
+    except AuthError as error:
+        line.update(outcome="refused", reason=error.kind)
+        if error.kind == "wrong_user":
+            return _json_error(403, "Forbidden.")
+        if error.kind == "missing_scope":
+            return _json_error(
+                403, f"Missing required scope: {verifier.required_scope}.",
+                {"www-authenticate": _challenge(metadata_url, verifier.required_scope, error="insufficient_scope")},
+            )
+        text = "Token expired." if error.kind == "expired" else "Invalid token."
+        return _json_error(
+            401, text,
+            {"www-authenticate": _challenge(metadata_url, verifier.required_scope, error="invalid_token")},
+        )
+    line["client"] = verified.name
+    return None
 
 
 def _token(scope: Scope) -> str | None:

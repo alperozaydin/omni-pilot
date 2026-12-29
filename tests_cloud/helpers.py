@@ -645,8 +645,8 @@ def s3_error(code: str) -> ClientError:
 
 
 def gateway_event(body: object, *, token: str | None, version: str, host: str = "mcp.example.com",
-                  method: str = "POST") -> dict:
-    """A request to /mcp as API Gateway sends it (payload format 2.0). `body` is a JSON-RPC message, or any text."""
+                  method: str = "POST", path: str = "/mcp") -> dict:
+    """A request as API Gateway sends it (payload format 2.0). `body` is a JSON-RPC message, or any text."""
     headers = {
         "accept": "application/json, text/event-stream", "content-type": "application/json", "host": host,
         "mcp-protocol-version": version, "user-agent": "test-client/1.0", "x-forwarded-proto": "https",
@@ -661,15 +661,16 @@ def gateway_event(body: object, *, token: str | None, version: str, host: str = 
         headers["mcp-method"] = body["method"]
         if "name" in body["params"]:
             headers["mcp-name"] = body["params"]["name"]
+    route_key = f"ANY {path}" if path == "/mcp" else f"{method} {path}"
     event = {
-        "version": "2.0", "routeKey": "ANY /mcp", "rawPath": "/mcp", "rawQueryString": "", "headers": headers,
+        "version": "2.0", "routeKey": route_key, "rawPath": path, "rawQueryString": "", "headers": headers,
         "requestContext": {
             "apiId": "made-up", "domainName": host, "domainPrefix": host.partition(".")[0],
             "http": {
-                "method": method, "path": "/mcp", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.1",
+                "method": method, "path": path, "protocol": "HTTP/1.1", "sourceIp": "192.0.2.1",
                 "userAgent": "test-client/1.0",
             },
-            "requestId": "made-up=", "routeKey": "ANY /mcp", "stage": "$default",
+            "requestId": "made-up=", "routeKey": route_key, "stage": "$default",
             "time": "05/Jan/2026:12:00:00 +0000", "timeEpoch": 1767614400000,
         },
         "isBase64Encoded": False,
