@@ -4,9 +4,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _PART = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
 _HOSTNAME = re.compile(rf"{_PART}(\.{_PART}){{2,}}")
+_ISSUER_HOST = re.compile(rf"{_PART}(\.{_PART})+")
 _ZONE_ID = re.compile(r"Z[A-Z0-9]+")
 
 
@@ -19,6 +21,8 @@ class DeployValues:
     alert_email: str
     mcp_hostname: str  # in lower case
     hosted_zone_id: str
+    oauth_issuer: str  # https://<lower-case-host>/
+    oauth_subject: str
 
     @property
     def parent_domain(self) -> str:
@@ -37,6 +41,8 @@ def load_deploy_values(path: Path) -> DeployValues:
         alert_email=_filled_in(values, "OMNI_PILOT_ALERT_EMAIL"),
         mcp_hostname=_hostname(_filled_in(values, "OMNI_PILOT_MCP_HOSTNAME")),
         hosted_zone_id=_zone_id(_filled_in(values, "OMNI_PILOT_HOSTED_ZONE_ID")),
+        oauth_issuer=_oauth_issuer(_filled_in(values, "OMNI_PILOT_OAUTH_ISSUER")),
+        oauth_subject=_oauth_subject(_filled_in(values, "OMNI_PILOT_OAUTH_SUBJECT")),
     )
 
 
@@ -56,6 +62,43 @@ def _zone_id(value: str) -> str:
         raise DeployValueError(
             "OMNI_PILOT_HOSTED_ZONE_ID in infra/deploy.env has to be the ID of the hosted zone, "
             "such as Z0123456789EXAMPLE (a Z, then capital letters and digits), not a path."
+        )
+    return value
+
+
+def _oauth_issuer(value: str) -> str:
+    parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = -1
+    host = parsed.hostname
+    if (
+        parsed.scheme != "https"
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or parsed.query
+        or parsed.fragment
+        or "?" in value
+        or "#" in value
+        or parsed.path not in ("", "/")
+        or host is None
+        or parsed.netloc.lower() != host
+        or not _ISSUER_HOST.fullmatch(host)
+    ):
+        raise DeployValueError(
+            "OMNI_PILOT_OAUTH_ISSUER in infra/deploy.env has to be an https issuer URL such as "
+            "https://tenant.eu.auth0.com/, with a domain name and no path, query, fragment, port or credentials."
+        )
+    return f"https://{host.lower()}/"
+
+
+def _oauth_subject(value: str) -> str:
+    if any(ch.isspace() for ch in value):
+        raise DeployValueError(
+            "OMNI_PILOT_OAUTH_SUBJECT in infra/deploy.env has to be a single Auth0 user ID (JWT sub claim) "
+            "such as auth0|0123456789abcdef, without whitespace."
         )
     return value
 

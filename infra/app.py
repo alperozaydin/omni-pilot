@@ -50,6 +50,8 @@ OmniPilotServerStack(
     hostname=values.mcp_hostname,
     parent_domain=values.parent_domain,
     hosted_zone_id=values.hosted_zone_id,
+    oauth_issuer=values.oauth_issuer,
+    oauth_subject=values.oauth_subject,
     micronutrients_switched_on=MICRONUTRIENTS_SWITCHED_ON,
     env=env,
 )
