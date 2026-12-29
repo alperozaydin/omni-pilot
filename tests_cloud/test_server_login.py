@@ -183,6 +183,18 @@ def test_wrong_user_is_rejected_with_wrong_user_kind(oauth, clock):
     assert raised.value.kind == "wrong_user"
 
 
+def test_non_ascii_subject_compares_without_type_error(oauth, clock):
+    verifier = oauth.verifier(now=clock)
+    non_ascii_token = oauth.token(now=clock(), sub="auth0|üser")
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(non_ascii_token)
+    assert raised.value.kind == "wrong_user"
+
+    unicode_oauth = TestOAuth(subject="auth0|üser")
+    unicode_verifier = unicode_oauth.verifier(now=clock)
+    assert unicode_verifier.verify(unicode_oauth.token(now=clock())) == VerifiedClient(name=unicode_oauth.CLIENT_ID)
+
+
 @pytest.mark.parametrize("scope", ["", "openid profile", "mcp:read_extra", None, 123])
 def test_missing_scope_is_rejected(oauth, clock, scope):
     verifier = oauth.verifier(now=clock)

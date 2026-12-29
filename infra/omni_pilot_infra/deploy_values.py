@@ -66,12 +66,20 @@ def _zone_id(value: str) -> str:
     return value
 
 
+_OAUTH_ISSUER_ERROR = (
+    "OMNI_PILOT_OAUTH_ISSUER in infra/deploy.env has to be an https issuer URL such as "
+    "https://tenant.eu.auth0.com/, with a domain name and no path, query, fragment, port or credentials."
+)
+
+
 def _oauth_issuer(value: str) -> str:
-    parsed = urlsplit(value)
+    if any(ch.isspace() for ch in value):
+        raise DeployValueError(_OAUTH_ISSUER_ERROR)
     try:
+        parsed = urlsplit(value)
         port = parsed.port
     except ValueError:
-        port = -1
+        raise DeployValueError(_OAUTH_ISSUER_ERROR) from None
     host = parsed.hostname
     if (
         parsed.scheme != "https"
@@ -87,10 +95,7 @@ def _oauth_issuer(value: str) -> str:
         or parsed.netloc.lower() != host
         or not _ISSUER_HOST.fullmatch(host)
     ):
-        raise DeployValueError(
-            "OMNI_PILOT_OAUTH_ISSUER in infra/deploy.env has to be an https issuer URL such as "
-            "https://tenant.eu.auth0.com/, with a domain name and no path, query, fragment, port or credentials."
-        )
+        raise DeployValueError(_OAUTH_ISSUER_ERROR)
     return f"https://{host.lower()}/"
 
 

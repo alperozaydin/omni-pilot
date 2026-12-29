@@ -141,7 +141,9 @@ class OAuthVerifier:
             raise AuthError("invalid") from None
 
         subject = claims.get("sub")
-        if not isinstance(subject, str) or not hmac.compare_digest(subject, self._allowed_subject):
+        if not isinstance(subject, str) or not hmac.compare_digest(
+            subject.encode("utf-8"), self._allowed_subject.encode("utf-8")
+        ):
             raise AuthError("wrong_user")
 
         scope_claim = claims.get("scope")

@@ -149,6 +149,10 @@ def test_the_client_waits_for_the_whole_run_and_never_tries_twice():
     assert config.tcp_keepalive is True
 
 
+def test_the_ssm_client_uses_the_apps_region():
+    assert commands.ssm_client().meta.region_name == "eu-central-1"
+
+
 def test_main_returns_the_exit_code(monkeypatch):
     client = FakeLambda(({"workouts": 0, "exports": 0, "failed": {"archive/workouts/A.json": "reason"}}, {}))
     monkeypatch.setattr(commands, "lambda_client", lambda: client)

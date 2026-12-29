@@ -99,6 +99,12 @@ def test_refuses_a_zone_id_that_cannot_be_right_without_repeating_it(tmp_path, z
     "tenant.eu.auth0.net",
     "https://bad host.net/",
     "https://tenant.eu.auth0.net:8443/",
+    "https://tenant.\teu.auth0.net/",
+    "https://tenant.eu.auth0.net/?",
+    "https://tenant.eu.auth0.net/#",
+    "https://tenant.eu.auth0.net:/",
+    "https://tenant.eu.auth0.net:abc/",
+    "https://[bad/",
 ])  # not auth0.com, which the error itself has as its example
 def test_refuses_an_oauth_issuer_that_cannot_be_right_without_repeating_it(tmp_path, issuer):
     path = _file(tmp_path, f"{ALERT}\n{HOST}\n{ZONE}\n{SUBJECT}\nOMNI_PILOT_OAUTH_ISSUER={issuer}\n")
