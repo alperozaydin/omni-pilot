@@ -176,7 +176,16 @@ Two kinds of files are kept and made queryable by themselves, once they land in 
 
 An export that `push --export` uploads is merged too. When MacroFactor renames a column, the rest of the export is still used. `make update-mapping` and the food skills skip a file that lacks a column they need and name it.
 
-Files under `workouts/` and `manual/` are deleted after 30 days. Under `macrofactor/` the phone overwrites the same file each time, and the replaced versions are deleted after 30 days. The archive is kept forever, and the ingest function has no right to delete anything.
+Files under `workouts/`, `manual/` and `deleted/` are deleted after 30 days. Under `macrofactor/` the phone overwrites the same file each time, and the replaced versions are deleted after 30 days. The archive is kept forever, with one exception: a workout that you delete in Apple Health. The ingest function has no right to delete anything else.
+
+**A workout you delete in Apple Health** (or in the Fitness app) is deleted here too. `My Workouts` uploads a deletion notice, `deleted/<workout ID>.json`, which holds only the ID and the time. The function keeps it for good as `archive/deleted/<workout ID>.json`, deletes `archive/workouts/<workout ID>.json`, and takes the workout out of the index. As long as the notice is in the archive, no later upload, daily check or rebuild brings the workout back. A file that only disappears from `workouts/`, where `My Workouts` cleans up its own exports, deletes nothing.
+
+S3 keeps the deleted file as an old version for 30 days, so until then you can undo it. In the AWS console, open the bucket `omni-pilot-data`, turn on **Show versions**, and in this order:
+
+1. Under `deleted/`, delete every version of `<workout ID>.json` permanently, and its delete marker if it has one. Otherwise the next daily check would delete the workout again.
+2. Delete `archive/deleted/<workout ID>.json`.
+3. Delete the delete marker of `archive/workouts/<workout ID>.json`, which brings the file back.
+4. Run `make rebuild-index`.
 
 **Renamed exercises:** when MacroFactor calls an exercise something else than before, its history would begin again. To join the names, copy the example, fill it in, and upload it with your AWS login:
 
@@ -229,7 +238,7 @@ The check also [looks up](#what-am-i-low-in) every food that has no nutrients ye
 
 | The email says | It comes |
 | :--- | :--- |
-| A file can't be copied to the archive or added to the index, `exercise_aliases.yaml` is broken, or the index can't be built | every 7 days until it is solved |
+| A file can't be copied to the archive or added to the index, a deletion notice can't be carried out, `exercise_aliases.yaml` is broken, or the index can't be built | every 7 days until it is solved |
 | `supplements.yaml` or `reference_ranges.yaml` is missing or can't be used | every 7 days until it is solved |
 | USDA or Gemini rejects its API key, or the key is missing. Run `make set-api-keys`. It is noticed when a food needs the service | the first morning, then every 7 days until a key works or no food needs it |
 | `custom_foods.yaml`, `food_mappings.yaml` or `food_db.json` can't be used, or a recipe uses a USDA food that no longer exists. The email names the recipe by its number in the file. Correct a broken `custom_foods.yaml` between `make pull` and `make push`, and ask Claude Code about the rest | the first morning, then every 7 days until it is solved |
@@ -238,7 +247,7 @@ The check also [looks up](#what-am-i-low-in) every food that has no nutrients ye
 | MacroFactor's export lacks a column that the backend needs | every 7 days until it is solved |
 | No workout has arrived for 5 days or more. After a rest week, there is nothing to do | every 7 days until one arrives |
 | Nutrition is missing for days that are 30 to 60 days old, or the sets of a strength workout on such a day. It names the day your next export has to start from | every 7 days until an export brings them, or the days are too old to export |
-| A strength session has no workout from the watch | once |
+| A strength session has no workout from the watch. When you deleted that workout yourself, there is nothing to do | once |
 | A file can't be read | once |
 | MacroFactor's export has columns or sheets that the backend doesn't know | once |
 
@@ -340,8 +349,8 @@ Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`),
 
 Three stacks are defined with AWS CDK in `infra/`, all in `eu-central-1`:
 
-- **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and two IAM users. `omni-pilot-app` can list the bucket, read and write the three data files and `exports/`, and delete nothing. `omni-pilot-phone`, for the `My Workouts` app, can upload to `workouts/`, `manual/` and `macrofactor/` and delete under `workouts/`, and can't read or list anything.
-- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5. The function can read the uploads, the archive, the exports, the index, your own files, the three food files and the two [keys for the food lookups](#keys-for-the-food-lookups). It can write the archive, the exports, the index, `food_db.json` and `food_mappings.yaml`, and delete nothing.
+- **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and two IAM users. `omni-pilot-app` can list the bucket, read and write the three data files and `exports/`, and delete nothing. `omni-pilot-phone`, for the `My Workouts` app, can upload to `workouts/`, `manual/`, `macrofactor/` and `deleted/` and delete under `workouts/`, and can't read or list anything.
+- **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5. The function can read the uploads, the archive, the exports, the index, your own files, the three food files and the two [keys for the food lookups](#keys-for-the-food-lookups). It can write the archive, the exports, the index, `food_db.json` and `food_mappings.yaml`, and delete only archived workouts, but not their old versions.
 - **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function is read-only and S3-only (no SSM access): it can read only the Health Index and the archived workouts from S3, and verifies incoming OAuth 2.1 access tokens against Auth0's public signing keys (JWKS). It can write nothing but its own log, and delete nothing.
 
 You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). The server also needs a domain of yours with a hosted zone in Route 53, in the same account, and an Auth0 Free-tier tenant (see the runbook in `docs/specs/2026-12-29-oauth-mcp-server-design.md`). Docker is not needed.

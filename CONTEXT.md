@@ -69,8 +69,12 @@ Where raw exports arrive from the phone. Short-lived: nothing may rely on a file
 _Avoid_: landing zone, staging, uploads folder
 
 **Raw Archive**:
-The permanent, unmodified copy of raw exports, from which the Health Index can always be rebuilt.
+The permanent, unmodified copy of raw exports, from which the Health Index can always be rebuilt. Only a Deletion Notice takes a Watch Workout out of it.
 _Avoid_: backup, history bucket
+
+**Deletion Notice**:
+The phone's message that a Watch Workout was deleted in Apple Health. It erases the workout from the Raw Archive and the Health Index, and is kept so that the workout never comes back. A file that only disappears from the Upload Inbox is none.
+_Avoid_: tombstone, delete request, cleanup
 
 **Ingest Check**:
 The daily comparison of the Upload Inbox, the Raw Archive and the Health Index. It processes what is missing, looks up foods that have no nutrients yet, and tells the user what still needs them.

@@ -28,10 +28,12 @@ from omni_pilot_cloud import (
 _HOURS_WITHOUT_A_CHECK = 26  # one that is late by up to 2 hours sets off no alarm
 
 READABLE = (
-    "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", *IN_PLACE,
+    "workouts/*", "manual/*", "macrofactor/*", "deleted/*", "archive/*", "exports/*", "index/*", *IN_PLACE,
 )
 # The two food files that the lookups write, never custom_foods.yaml.
 WRITABLE = ("archive/*", "exports/*", "index/*", FOOD_DB_KEY, MAPPINGS_KEY)
+# What a Deletion Notice erases. Never with s3:DeleteObjectVersion: the old version is the undo, for 30 days.
+DELETABLE = "archive/workouts/*"
 
 
 class OmniPilotIngestStack(Stack):
@@ -83,7 +85,7 @@ class OmniPilotIngestStack(Stack):
             log_group=log_group,
         )
 
-        # Listing also makes S3 answer 404 for a missing file instead of 403. Nothing may be deleted.
+        # Listing also makes S3 answer 404 for a missing file instead of 403.
         function.add_to_role_policy(
             iam.PolicyStatement(actions=["s3:ListBucket", "s3:ListBucketVersions"], resources=[bucket.bucket_arn])
         )
@@ -97,6 +99,10 @@ class OmniPilotIngestStack(Stack):
             iam.PolicyStatement(
                 actions=["s3:PutObject"], resources=[bucket.arn_for_objects(name) for name in WRITABLE]
             )
+        )
+
+        function.add_to_role_policy(
+            iam.PolicyStatement(actions=["s3:DeleteObject"], resources=[bucket.arn_for_objects(DELETABLE)])
         )
 
         # The keys are encrypted with SSM's default key (aws/ssm), whose policy lets SSM decrypt for this account, so
