@@ -1,23 +1,30 @@
-"""Who a bearer token belongs to, against moto's fake SSM."""
+"""OAuth 2.1 JWT verification and wall-clock JWKS caching."""
+import io
+import json
 import time
+import urllib.request
 
+import jwt
 import pytest
-from botocore.exceptions import ClientError
 
-from omni_pilot_cloud import TOKEN_PATH
-from omni_pilot_cloud.server.login import LoginUnavailable, Tokens, fingerprint
+from omni_pilot_cloud.server.login import (
+    KEYS_VALID_SECONDS,
+    LOOK_AGAIN_SECONDS,
+    AuthError,
+    LoginUnavailable,
+    OAuthVerifier,
+    VerifiedClient,
+    fetch_jwks,
+)
+from tests_cloud.helpers import TestOAuth
 
 
 class Clock:
-    def __init__(self):
-        self.seconds = 0.0
+    def __init__(self, seconds: float | None = None):
+        self.seconds = time.time() if seconds is None else seconds
 
-    def __call__(self):
+    def __call__(self) -> float:
         return self.seconds
-
-
-def add_client(ssm, name, token):
-    ssm.put_parameter(Name=f"{TOKEN_PATH}/{name}", Value=fingerprint(token), Type="SecureString")
 
 
 @pytest.fixture
@@ -26,205 +33,279 @@ def clock():
 
 
 @pytest.fixture
-def looks(ssm):
-    """The calls the client has made to list the tokens."""
+def oauth():
+    return TestOAuth()
+
+
+def test_accepts_valid_token_and_reads_client_name(oauth, clock):
     calls = []
-    ssm.meta.events.register("before-call.ssm.GetParametersByPath", lambda **kwargs: calls.append(1))
-    return calls
+
+    def fetch(url: str) -> dict:
+        calls.append(url)
+        return oauth.jwks()
+
+    verifier = oauth.verifier(fetch=fetch, now=clock)
+    token = oauth.token(now=clock())
+    assert verifier.verify(token) == VerifiedClient(name=oauth.CLIENT_ID)
+    assert calls == [f"{oauth.ISSUER}.well-known/jwks.json"]
 
 
-@pytest.fixture
-def down(ssm):
-    """Switch for making every SSM call fail."""
+def test_accepts_audience_list_and_falls_back_on_client_name(oauth, clock):
+    verifier = oauth.verifier(now=clock)
+    list_aud = oauth.token(now=clock(), aud=[oauth.AUDIENCE, f"{oauth.ISSUER}userinfo"])
+    assert verifier.verify(list_aud) == VerifiedClient(name=oauth.CLIENT_ID)
+
+    via_client_id = oauth.token(now=clock(), drop=("azp",), extra={"client_id": "tpc_abc-123"})
+    assert verifier.verify(via_client_id) == VerifiedClient(name="tpc_abc-123")
+
+    no_client_id = oauth.token(now=clock(), drop=("azp",))
+    assert verifier.verify(no_client_id) == VerifiedClient(name="oauth")
+
+    odd_azp = oauth.token(now=clock(), azp="bad space/char")
+    assert verifier.verify(odd_azp) == VerifiedClient(name="oauth")
+
+    long_azp = oauth.token(now=clock(), azp="a" * 65)
+    assert verifier.verify(long_azp) == VerifiedClient(name="oauth")
+
+
+def test_accepts_jwks_key_without_use_field(oauth, clock):
+    verifier = oauth.verifier(fetch=lambda _url: oauth.jwks(include_use=False), now=clock)
+    assert verifier.verify(oauth.token(now=clock())) == VerifiedClient(name=oauth.CLIENT_ID)
+
+
+def test_ignores_encryption_keys_in_jwks(oauth, clock):
+    jwks = oauth.jwks()
+    jwks["keys"][0]["use"] = "enc"
+    verifier = oauth.verifier(fetch=lambda _url: jwks, now=clock)
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(oauth.token(now=clock()))
+    assert raised.value.kind == "invalid"
+
+
+@pytest.mark.parametrize("bad_token", [
+    "", "not-a-jwt", "a.b.c",
+    jwt.encode({"sub": TestOAuth.SUBJECT, "iss": TestOAuth.ISSUER, "aud": TestOAuth.AUDIENCE,
+                "iat": int(time.time()), "exp": int(time.time()) + 3600, "scope": "mcp:read"},
+               "test-hmac-secret-at-least-32-bytes", algorithm="HS256", headers={"kid": "key-1"}),
+    jwt.encode({"sub": TestOAuth.SUBJECT, "iss": TestOAuth.ISSUER, "aud": TestOAuth.AUDIENCE,
+                "iat": int(time.time()), "exp": int(time.time()) + 3600, "scope": "mcp:read"},
+               None, algorithm="none", headers={"kid": "key-1"}),
+])
+def test_malformed_or_wrong_alg_tokens_never_fetch_jwks(oauth, clock, bad_token):
+    calls = []
+    verifier = oauth.verifier(fetch=lambda url: calls.append(url) or oauth.jwks(), now=clock)
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(bad_token)
+    assert raised.value.kind == "invalid"
+    assert calls == []
+
+
+def test_token_without_kid_never_fetches_jwks(oauth, clock):
+    calls = []
+    verifier = oauth.verifier(fetch=lambda url: calls.append(url) or oauth.jwks(), now=clock)
+    no_kid = jwt.encode(
+        {"iss": oauth.ISSUER, "aud": oauth.AUDIENCE, "sub": oauth.SUBJECT,
+         "iat": int(clock()), "exp": int(clock()) + 3600, "scope": "mcp:read"},
+        oauth._keys["key-1"], algorithm="RS256",
+    )
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(no_kid)
+    assert raised.value.kind == "invalid"
+    assert calls == []
+
+
+def test_rejects_bad_signature_wrong_issuer_wrong_audience_and_missing_claims(oauth, clock):
+    other = TestOAuth(kid="key-1")  # different RSA key with same kid
+    verifier = oauth.verifier(now=clock)
+    cases = [
+        other.token(now=clock()),  # invalid signature
+        oauth.token(now=clock(), iss=oauth.ISSUER.rstrip("/")),  # missing trailing slash
+        oauth.token(now=clock(), iss="https://other.eu.auth0.com/"),
+        oauth.token(now=clock(), aud="https://other.example.com/mcp"),
+        oauth.token(now=clock(), drop=("exp",)),
+        oauth.token(now=clock(), drop=("iat",)),
+        oauth.token(now=clock(), drop=("sub",)),
+        oauth.token(now=clock(), drop=("iss",)),
+        oauth.token(now=clock(), drop=("aud",)),
+    ]
+    for bad in cases:
+        with pytest.raises(AuthError) as raised:
+            verifier.verify(bad)
+        assert raised.value.kind == "invalid"
+
+
+def test_expired_token_and_30s_leeway(oauth, clock):
+    now = time.time()
+    clock.seconds = now
+    verifier = oauth.verifier(now=clock)
+    within_leeway = oauth.token(now=now, exp_offset=-20)
+    assert verifier.verify(within_leeway) == VerifiedClient(name=oauth.CLIENT_ID)
+
+    past_leeway = oauth.token(now=now, exp_offset=-35)
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(past_leeway)
+    assert raised.value.kind == "expired"
+
+
+def test_wrong_user_is_rejected_with_wrong_user_kind(oauth, clock):
+    verifier = oauth.verifier(now=clock)
+    token = oauth.token(now=clock(), sub="auth0|someone-else")
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(token)
+    assert raised.value.kind == "wrong_user"
+
+
+@pytest.mark.parametrize("scope", ["", "openid profile", "mcp:read_extra", None, 123])
+def test_missing_scope_is_rejected(oauth, clock, scope):
+    verifier = oauth.verifier(now=clock)
+    token = oauth.token(now=clock(), scope=scope)
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(token)
+    assert raised.value.kind == "missing_scope"
+
+
+def test_accepts_scope_among_multiple_scopes(oauth, clock):
+    verifier = oauth.verifier(now=clock)
+    token = oauth.token(now=clock(), scope="openid mcp:read offline_access")
+    assert verifier.verify(token) == VerifiedClient(name=oauth.CLIENT_ID)
+
+
+def test_jwks_cached_for_one_hour_and_refetches_after_ttl(oauth, clock):
+    calls = []
+    verifier = oauth.verifier(fetch=lambda url: calls.append(url) or oauth.jwks(), now=clock)
+    token = oauth.token(now=time.time())
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    clock.seconds += KEYS_VALID_SECONDS - 1
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    assert len(calls) == 1
+    clock.seconds += 2
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    assert len(calls) == 2
+
+
+def test_unknown_kid_refetches_at_most_every_ten_seconds_and_supports_key_rotation(oauth, clock):
+    calls = []
+    verifier = oauth.verifier(fetch=lambda url: calls.append(url) or oauth.jwks(), now=clock)
+    now = time.time()
+    assert verifier.verify(oauth.token(now=now)).name == oauth.CLIENT_ID
+    assert len(calls) == 1
+
+    oauth.add_key("key-2")
+    rotated = oauth.token(kid="key-2", now=now)
+    # Within 10 s of the last look, an unknown kid is refused without hitting Auth0 again
+    other = TestOAuth(kid="bogus")
+    clock.seconds += 5
+    with pytest.raises(AuthError) as raised:
+        verifier.verify(other.token(now=now))
+    assert raised.value.kind == "invalid"
+    assert len(calls) == 1
+
+    # After 10 s, unknown kid triggers one refresh and picks up the rotated key
+    clock.seconds += LOOK_AGAIN_SECONDS
+    assert verifier.verify(rotated).name == oauth.CLIENT_ID
+    assert len(calls) == 2
+
+    # Repeated bogus kids within the next 10 s do not refetch
+    for _ in range(5):
+        with pytest.raises(AuthError):
+            verifier.verify(other.token(now=now))
+    assert len(calls) == 2
+
+
+def test_while_jwks_is_down(oauth, clock):
     state = {"fail": False}
+    calls = []
 
-    def maybe_fail(**kwargs):
+    def fetch(url: str) -> dict:
+        calls.append(url)
         if state["fail"]:
-            raise ClientError({"Error": {"Code": "ThrottlingException"}}, "GetParametersByPath")
+            raise OSError("network down")
+        return oauth.jwks()
 
-    ssm.meta.events.register("before-call.ssm.GetParametersByPath", maybe_fail)
-    return state
+    now = time.time()
+    verifier = oauth.verifier(fetch=fetch, now=clock)
+    good = oauth.token(now=now)
+    assert verifier.verify(good).name == oauth.CLIENT_ID
 
+    state["fail"] = True
+    clock.seconds += KEYS_VALID_SECONDS - 1
+    assert verifier.verify(good).name == oauth.CLIENT_ID  # cached key still works
 
-def test_known_and_unknown_tokens(ssm, clock):
-    add_client(ssm, "claude", "secret-1")
-    add_client(ssm, "other", "secret-2")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    assert tokens.client_of("secret-2") == "other"
-    assert tokens.client_of("secret-3") is None
-    assert tokens.client_of("") is None
-
-
-def test_an_empty_token_does_not_ask_ssm(ssm, clock, looks):
-    assert Tokens(ssm, now=clock).client_of("") is None
-    assert looks == []
-
-
-def test_a_new_token_works_at_once(ssm, clock):
-    add_client(ssm, "claude", "secret-1")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    add_client(ssm, "new", "secret-2")
-    clock.seconds = 10
-    assert tokens.client_of("secret-2") == "new"
-
-
-def test_a_removed_token_stops_after_five_minutes(ssm, clock):
-    add_client(ssm, "claude", "secret-1")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    ssm.delete_parameter(Name=f"{TOKEN_PATH}/claude")
-    clock.seconds = 299
-    assert tokens.client_of("secret-1") == "claude"
-    clock.seconds = 301
-    assert tokens.client_of("secret-1") is None
-
-
-def test_wrong_tokens_cause_one_look_in_ten_seconds(ssm, clock, looks):
-    add_client(ssm, "claude", "secret-1")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    assert len(looks) == 1
-    clock.seconds = 20
-    assert [tokens.client_of(f"wrong-{number}") for number in range(20)] == [None] * 20
-    assert len(looks) == 2
-    clock.seconds = 31
-    assert tokens.client_of("wrong") is None
-    assert len(looks) == 3
-
-
-def test_reads_every_page(ssm, clock):
-    for number in range(11):
-        add_client(ssm, f"client-{number}", f"secret-{number}")
-    tokens = Tokens(ssm, now=clock)
-    assert [tokens.client_of(f"secret-{number}") for number in range(11)] == [f"client-{n}" for n in range(11)]
-
-
-def test_while_ssm_is_down(ssm, clock, looks, down):
-    add_client(ssm, "claude", "secret-1")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    down["fail"] = True
-    clock.seconds = 299
-    assert tokens.client_of("secret-1") == "claude"
+    other = TestOAuth(kid="unknown-kid")
     for _ in range(2):
         with pytest.raises(LoginUnavailable) as raised:
-            tokens.client_of("unknown")
-        assert isinstance(raised.value.__cause__, ClientError)
-    assert len(looks) == 2  # the second unknown token was not looked up again
-    assert tokens.client_of("secret-1") == "claude"
-    clock.seconds = 301
+            verifier.verify(other.token(now=now))
+        assert isinstance(raised.value.__cause__, OSError)
+    assert len(calls) == 2  # throttled on second unknown kid
+
+    clock.seconds += 2  # past 1 hour TTL: cached key no longer trusted
     with pytest.raises(LoginUnavailable):
-        tokens.client_of("secret-1")
-    down["fail"] = False
-    assert tokens.client_of("secret-1") == "claude"
+        verifier.verify(good)
+    assert len(calls) == 3
+
+    state["fail"] = False
+    assert verifier.verify(good).name == oauth.CLIENT_ID
 
 
-def test_an_old_list_is_read_again_on_every_request_until_it_works(ssm, clock, looks, down):
-    add_client(ssm, "claude", "secret-1")
-    tokens = Tokens(ssm, now=clock)
-    tokens.client_of("secret-1")
-    down["fail"] = True
-    clock.seconds = 301
-    before = len(looks)
-    for _ in range(3):
-        with pytest.raises(LoginUnavailable):
-            tokens.client_of("secret-1")
-    assert len(looks) == before + 3
-
-
-def test_the_error_text_has_nothing_from_ssm_or_the_token(ssm, clock, down):
-    tokens = Tokens(ssm, now=clock)
-    down["fail"] = True
+def test_invalid_jwks_payload_raises_login_unavailable(oauth, clock):
+    verifier = oauth.verifier(fetch=lambda _url: {"keys": "not-a-list"}, now=clock)
     with pytest.raises(LoginUnavailable) as raised:
-        tokens.client_of("secret-1")
-    assert "secret-1" not in str(raised.value)
-    assert fingerprint("secret-1") not in str(raised.value)
-    assert "Throttling" not in str(raised.value)
+        verifier.verify(oauth.token(now=time.time()))
+    assert raised.value.__cause__ is not None
+    assert oauth.ISSUER not in str(raised.value)
 
 
-def test_a_connection_error_is_unavailable_too(ssm, clock):
-    from botocore.exceptions import EndpointConnectionError
-
-    def refuse(**kwargs):
-        raise EndpointConnectionError(endpoint_url="https://ssm.example.com")
-
-    ssm.meta.events.register("before-call.ssm.GetParametersByPath", refuse)
-    with pytest.raises(LoginUnavailable) as raised:
-        Tokens(ssm, now=clock).client_of("secret-1")
-    assert isinstance(raised.value.__cause__, EndpointConnectionError)
-
-
-def test_the_fingerprint_is_sha256_hex():
-    assert fingerprint("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-
-
-def test_the_default_clock_is_the_wall_clock(ssm, monkeypatch):
-    """Lambda freezes the process between requests: a clock that stops with it would keep a removed token alive."""
-    add_client(ssm, "claude", "secret-1")
-    seconds = [time.time()]
+def test_the_default_clock_is_the_wall_clock(oauth, monkeypatch):
+    """Lambda freezes the process between requests: wall clock must advance across freezes."""
+    now = time.time()
+    seconds = [now]
+    calls = []
     monkeypatch.setattr(time, "time", lambda: seconds[0])
-    tokens = Tokens(ssm)
-    assert tokens.client_of("secret-1") == "claude"
-    ssm.delete_parameter(Name=f"{TOKEN_PATH}/claude")
-    seconds[0] += 301
-    assert tokens.client_of("secret-1") is None
+    verifier = OAuthVerifier(oauth.ISSUER, oauth.AUDIENCE, oauth.SUBJECT,
+                             fetch=lambda url: calls.append(url) or oauth.jwks())
+    token = oauth.token(now=now)
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    seconds[0] += KEYS_VALID_SECONDS + 1
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    assert len(calls) == 2
 
 
-def test_a_clock_set_back_never_extends_the_list(ssm, clock, looks):
-    add_client(ssm, "claude", "secret-1")
-    clock.seconds = 1000
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    ssm.delete_parameter(Name=f"{TOKEN_PATH}/claude")
-    clock.seconds = 500
-    assert tokens.client_of("secret-1") is None  # the list is outdated, so it was read again
-    assert len(looks) == 2
+def test_a_clock_set_back_never_extends_cache(oauth, clock):
+    calls = []
+    clock.seconds = 2_000_000_000.0
+    verifier = oauth.verifier(fetch=lambda url: calls.append(url) or oauth.jwks(), now=clock)
+    token = oauth.token(now=time.time())
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    clock.seconds -= 500
+    assert verifier.verify(token).name == oauth.CLIENT_ID
+    assert len(calls) == 2
 
 
-def test_a_clock_set_back_looks_again_for_an_unknown_token(ssm, clock, looks, down):
-    clock.seconds = 1000
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") is None
-    down["fail"] = True
-    clock.seconds = 1020
-    with pytest.raises(LoginUnavailable):
-        tokens.client_of("secret-1")
-    down["fail"] = False
-    add_client(ssm, "claude", "secret-1")
-    clock.seconds = 1015  # the list from 1000 is valid, but the last look is 5 s in the future, not 5 s ago
-    assert tokens.client_of("secret-1") == "claude"
-    assert len(looks) == 3
+def test_fetch_jwks_reads_json_with_timeout(monkeypatch):
+    seen = {}
+
+    class FakeResponse(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(request, *, timeout):
+        seen["url"] = request.full_url
+        seen["accept"] = request.get_header("Accept")
+        seen["timeout"] = timeout
+        return FakeResponse(json.dumps({"keys": []}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert fetch_jwks("https://tenant.eu.auth0.com/.well-known/jwks.json") == {"keys": []}
+    assert seen == {
+        "url": "https://tenant.eu.auth0.com/.well-known/jwks.json",
+        "accept": "application/json",
+        "timeout": 5,
+    }
 
 
-def test_a_failure_on_the_second_page(ssm, clock, looks):
-    for number in range(11):
-        add_client(ssm, f"client-{number}", f"secret-{number}")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-10") == "client-10"
-    pages = []
-
-    def fail_second_page(**kwargs):
-        pages.append(1)
-        if len(pages) == 2:
-            raise ClientError({"Error": {"Code": "ThrottlingException"}}, "GetParametersByPath")
-
-    ssm.meta.events.register("before-call.ssm.GetParametersByPath", fail_second_page)
-    clock.seconds = 20
-    with pytest.raises(LoginUnavailable):
-        tokens.client_of("unknown")
-    assert [tokens.client_of(f"secret-{number}") for number in range(11)] == [f"client-{n}" for n in range(11)]
-
-
-def test_an_answer_without_parameters_leaves_no_wrong_state(ssm, clock, looks):
-    add_client(ssm, "claude", "secret-1")
-    tokens = Tokens(ssm, now=clock)
-    assert tokens.client_of("secret-1") == "claude"
-    ssm.meta.events.register("after-call.ssm.GetParametersByPath", lambda parsed, **kwargs: parsed.pop("Parameters"))
-    clock.seconds = 20
-    with pytest.raises(KeyError):
-        tokens.client_of("unknown")
-    with pytest.raises(KeyError):  # not None: the next request looks again
-        tokens.client_of("unknown")
-    assert len(looks) == 3
+def test_fetch_jwks_rejects_non_https():
+    with pytest.raises(ValueError):
+        fetch_jwks("http://tenant.eu.auth0.com/.well-known/jwks.json")

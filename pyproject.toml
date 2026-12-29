@@ -37,7 +37,7 @@ ingest = [
     "tzdata>=2026.1",
 ]
 # Packed into the server function (infra/build.sh).
-server = ["mcp>=2.4.0", "mangum>=0.22.0", "tzdata>=2026.1"]
+server = ["mcp>=2.4.0", "mangum>=0.22.0", "pyjwt[crypto]>=2.10.0", "tzdata>=2026.1"]
 cloud = [
     { include-group = "ingest" },
     { include-group = "server" },
