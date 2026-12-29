@@ -252,6 +252,16 @@ def test_a_missed_notice_is_picked_up(store):
     assert workout_ids(store) == ["B"]
 
 
+def test_a_missed_notice_that_has_expired_is_picked_up(store):
+    send(store, lift("A"), lift("B"))
+    name, body = deletion_notice("A")
+    upload(store, name, body)
+    store.delete(name)  # as the lifecycle rule does: the notice is only there as an old version
+    assert repair(store, TODAY).not_archived == []
+    assert store.list_keys("archive/") == [marker("A"), key("B")]
+    assert workout_ids(store) == ["B"]
+
+
 def test_a_missed_upload_and_its_missed_notice(store):
     upload(store, "workouts/2026-01-05/a.json", watch_file(lift("A")))
     upload(store, *deletion_notice("A"))

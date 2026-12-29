@@ -280,7 +280,8 @@ def _no_workout_for(connection: sqlite3.Connection, today: date) -> Iterable[Pro
             consequence = "they don't count here"
         yield Problem(
             f"no_workout_for:{on}", "no_workout_for", False, f"T{what}.",
-            "Export that day's workout from My Workouts by hand.", f"t{what}, so {consequence}",
+            "Nothing, if you deleted that workout yourself. Otherwise export it from My Workouts by hand.",
+            f"t{what}, so {consequence}",
             (Affected("recordings", on, on),))
 
 

@@ -177,7 +177,7 @@ def test_the_text_about_sessions_without_a_workout(tmp_path):
     assert problem == Problem(
         "no_workout_for:2026-02-27", "no_workout_for", False,
         "The Strength Session on Fri 27 Feb 2026 has no Watch Workout.",
-        "Export that day's workout from My Workouts by hand.",
+        "Nothing, if you deleted that workout yourself. Otherwise export it from My Workouts by hand.",
         "the Strength Session on Fri 27 Feb 2026 has no Watch Workout, so it doesn't count here",
         (Affected("recordings", "2026-02-27", "2026-02-27"),))
     another = strength_set(ago(2), workout="Test Program (Upper)", duration=1000)
