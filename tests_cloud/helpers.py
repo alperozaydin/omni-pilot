@@ -451,6 +451,12 @@ def sample_week() -> bytes:
     return export_file(days, foods, made="2026-01-04T14:00:00")
 
 
+def deletion_notice(workout_id: str) -> tuple[str, bytes]:
+    """Key and body of the Deletion Notice that the phone uploads."""
+    notice = {"schemaVersion": 1, "workoutId": workout_id, "deletedAt": "2026-01-06T08:00:00+01:00"}
+    return f"deleted/{workout_id}.json", json.dumps(notice).encode()
+
+
 def upload(store, key: str, body: bytes) -> str:
     """Put a file into the bucket like the phone does. Returns the version ID that S3 names in its event."""
     return store._client.put_object(Bucket=store._bucket, Key=key, Body=body)["VersionId"]

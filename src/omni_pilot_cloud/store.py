@@ -102,6 +102,10 @@ class Store:
                 raise WriteConflict("the file in S3 changed at the same time") from None
             raise
 
+    def delete(self, key: str) -> None:
+        """Delete the object; S3 keeps it as an old version. No error when it doesn't exist."""
+        self._client.delete_object(Bucket=self._bucket, Key=key)
+
     def list_keys(self, prefix: str) -> list[str]:
         pages = self._client.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
         return sorted(item["Key"] for page in pages for item in page.get("Contents", []))

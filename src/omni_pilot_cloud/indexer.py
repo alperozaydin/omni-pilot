@@ -95,6 +95,21 @@ def rebuild(store: Store) -> RebuildResult:
     return _update(store, lambda stored, path: (True, _build(store, path)))
 
 
+def remove_workout(store: Store, archive_key: str) -> None:
+    """Take a workout that was deleted from the archive out of the index too, and link its day again. Without a usable
+    index, build it from all files."""
+
+    def change(stored: StoredObject | None, path: Path):
+        connection = _open(stored, path)
+        if connection is None:
+            _build(store, path)
+            return True, None
+        with closing(connection):
+            return health_index.remove_file(connection, archive_key), None
+
+    _update(store, change)
+
+
 def refresh_catalog(store: Store) -> None:
     """Bring the Food Catalog up to date with the food files in S3. Without a usable index, build it from all files."""
 

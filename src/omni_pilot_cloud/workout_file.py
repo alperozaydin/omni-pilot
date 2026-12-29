@@ -17,7 +17,7 @@ from omni_pilot_cloud.errors import FieldError, UnreadableFile
 _NOT_INDEXED = ("series", "routes", "conventions")
 
 # The ID becomes a file name in the archive.
-_SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,200}")
+SAFE_ID = re.compile(r"[A-Za-z0-9._-]{1,200}")
 
 # How the watch app writes numbers that JSON doesn't have.
 _NO_NUMBER = {"NaN", "Infinity", "-Infinity"}
@@ -87,7 +87,7 @@ def _parse(body: bytes) -> dict:
 def _identity(document: dict) -> Identity:
     workout = document.get("workout")
     workout_id = workout.get("id") if isinstance(workout, dict) else None
-    if not isinstance(workout_id, str) or not _SAFE_ID.fullmatch(workout_id):
+    if not isinstance(workout_id, str) or not SAFE_ID.fullmatch(workout_id):
         raise UnreadableFile("workout.id is missing or can't be a file name")
     exported_at = _point_in_time(document.get("exportedAt"))
     if exported_at is None:

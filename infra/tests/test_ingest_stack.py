@@ -93,10 +93,10 @@ def test_new_files_start_the_function(template):
     assert notifications["BucketName"] == BUCKET_NAME
     assert notifications["Managed"] is False  # other notifications of the bucket stay
     triggers = notifications["NotificationConfiguration"]["LambdaFunctionConfigurations"]
-    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 10
+    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 11
     rules = [trigger["Filter"]["Key"]["FilterRules"] for trigger in triggers]
     assert rules == [[{"Name": "prefix", "Value": prefix}] for prefix in (
-        "workouts/", "manual/", "macrofactor/", "archive/workouts/", "exports/", "exercise_aliases.yaml",
+        "workouts/", "manual/", "macrofactor/", "deleted/", "archive/workouts/", "exports/", "exercise_aliases.yaml",
         "supplements.yaml", "reference_ranges.yaml", "food_mappings.yaml", "custom_foods.yaml")]
 
 

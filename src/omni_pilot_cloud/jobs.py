@@ -14,11 +14,20 @@ import time
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORTS_PREFIX, IN_PLACE, INBOX_PREFIXES, MAPPINGS_KEY, RECIPES_KEY
+from omni_pilot_cloud import (
+    ARCHIVE_PREFIX,
+    DELETED_INBOX_PREFIX,
+    EXPORTS_PREFIX,
+    IN_PLACE,
+    INBOX_PREFIXES,
+    MAPPINGS_KEY,
+    RECIPES_KEY,
+)
 from omni_pilot_cloud.archiver import archive_upload
+from omni_pilot_cloud.deletions import erase
 from omni_pilot_cloud.errors import FieldError, IngestError
 from omni_pilot_cloud.food_lookup import WRITTEN_BY_US, LookedUp, Lookups, look_up_foods
-from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild, refresh_catalog
+from omni_pilot_cloud.indexer import RebuildResult, index_file, rebuild, refresh_catalog, remove_workout
 from omni_pilot_cloud.logs import describe, write_line
 from omni_pilot_cloud.store import Store
 
@@ -51,11 +60,13 @@ def is_no_file(key: str) -> bool:
 
 
 def run_file(store: Store, key: str, version_id: str | None = None) -> FileRun:
-    """Archive or index one file. Logs and returns the outcome, and raises nothing."""
+    """Archive or index one file, or erase the workout that a Deletion Notice names. Logs and returns the outcome, and
+    raises nothing."""
     started = time.monotonic()
     failed: dict[str, str] = {}
     if key.startswith(INBOX_PREFIXES):
-        job, known = "archive", {"folder": key.rpartition("/")[0]}
+        job = "delete" if key.startswith(DELETED_INBOX_PREFIX) else "archive"
+        known = {"folder": key.rpartition("/")[0]}
     else:
         job, known = "index", safe_name(key)
     try:
@@ -63,6 +74,11 @@ def run_file(store: Store, key: str, version_id: str | None = None) -> FileRun:
             outcome = "ignored"
         elif key.startswith(IN_PLACE) and key not in IN_PLACE:  # S3 only knows how a key begins
             outcome = "ignored"
+        elif job == "delete":
+            workout_id = erase(store, key, version_id)
+            known |= {"workout_id": workout_id}
+            remove_workout(store, f"{ARCHIVE_PREFIX}{workout_id}.json")
+            outcome = "deleted"
         elif job == "archive":
             archived = archive_upload(store, key, version_id)
             outcome = archived.outcome

@@ -86,7 +86,7 @@ def test_app_user_can_only_list_and_use_its_own_files(template):
 
 def test_phone_user_can_only_upload_and_delete_its_workouts(template):
     assert _rights(template, "omni-pilot-phone") == {
-        "s3:PutObject": _objects(template, "workouts/*", "manual/*", "macrofactor/*"),
+        "s3:PutObject": _objects(template, "workouts/*", "manual/*", "macrofactor/*", "deleted/*"),
         "s3:DeleteObject": _objects(template, "workouts/*"),
     }
 

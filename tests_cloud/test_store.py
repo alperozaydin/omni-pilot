@@ -31,6 +31,14 @@ def test_reads_the_metadata_of_an_overwritten_version(store):
     assert store.head("k", old) is None
 
 
+def test_a_deleted_file_keeps_its_old_version(store):
+    old = upload(store, "k", b"1")
+    store.delete("k")
+    assert store.get("k") is None
+    assert store.get("k", old).body == b"1"
+    store.delete("nope")  # no error
+
+
 def test_an_object_has_the_time_of_its_upload(store):
     before = datetime.now(UTC).replace(microsecond=0)
     store.put("k", b"1")
