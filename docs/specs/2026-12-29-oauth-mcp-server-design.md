@@ -2,7 +2,7 @@
 
 **Document Version:** 1.0
 **Date:** 2026-12-29
-**Status:** Draft (pending approval)
+**Status:** Approved
 **Related:** `docs/specs/2026-12-23-workout-mcp-server-design.md` (BAR-147)
 
 Terms are the ones in `CONTEXT.md`. All domains, IDs and examples here are made up.
