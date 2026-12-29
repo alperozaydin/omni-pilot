@@ -14,6 +14,7 @@ from omni_pilot.parser import generate_food_mappings
 from omni_pilot.translator import (
     GEMINI_ATTEMPTS,
     GeminiRun,
+    UnusableAnswer,
     cached_food_names,
     normalise_query,
     resolve_and_sync_mappings,
@@ -390,8 +391,7 @@ class TestTranslatingNewFoods:
         assert mappings == self.stored() == {food: f"{food}, raw" for food in foods}
 
     @pytest.mark.parametrize("bad", [
-        ["beans"], None, {"a": "b"}, "beans",
-        json.JSONDecodeError("no JSON", "", 0), ValueError(), KeyError("candidates"), IndexError(), TypeError(),
+        ["beans"], None, {"a": "b"}, "beans", UnusableAnswer("KeyError"),
     ])
     def test_a_bad_answer_costs_only_the_food_behind_it(self, bad):
         """The rest of its group is asked for again in halves, after all other groups."""
@@ -716,6 +716,28 @@ class TestTheGeminiKey:
         self.post.return_value = answer
         assert self.resolve(["A"]) == {"A"}
         assert (self.run.key_refused, self.run.key_accepted) == (False, True)
+
+    @pytest.mark.parametrize("body", [
+        {}, [], None, {"candidates": []}, {"candidates": None}, {"candidates": [{"finishReason": "SAFETY"}]},
+        *({"candidates": [{"content": {"parts": [{"text": text}]}}]} for text in ("no JSON", "", None)),
+    ], ids=str)
+    def test_an_answer_in_another_form_costs_only_its_foods(self, body, caplog):
+        self.post.side_effect = lambda *args, json, **kwargs: (
+            _answer(200, body) if "Food 30" in str(json) else _texts(*["beans"] * str(json).count("Food ")))
+        foods = [f"Food {n:02}" for n in range(60)]
+
+        assert self.resolve(foods) == {"Food 30"}
+        assert "No usable answer from Gemini" in caplog.text
+
+    @pytest.mark.parametrize("template, bug", [("{foods_json} {typo}", KeyError), ("{foods_json} {", ValueError)])
+    def test_a_bug_in_our_request_is_not_blamed_on_gemini(self, mocker, caplog, template, bug):
+        mocker.patch("omni_pilot.translator.GEMINI_PROMPT_TEMPLATE", template)
+
+        with pytest.raises(bug):
+            self.resolve(["A", "B"])
+
+        assert self.post.call_count == 0
+        assert "Gemini" not in caplog.text
 
     def test_a_refused_key_is_logged_without_the_answer(self, caplog):
         self.post.return_value = _answer(400, _KEY_REFUSED)

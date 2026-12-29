@@ -1,6 +1,7 @@
 """What the app needs from a MacroFactor xlsx export, on top of the shared reader (macrofactor.py)."""
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import Iterable, Iterator
@@ -15,6 +16,8 @@ from omni_pilot.macrofactor import (
     MacroFactorError,
     read_food_log,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class FoodEntry(TypedDict):
@@ -128,10 +131,13 @@ def generate_food_mappings(
         try:
             with open(output_path) as f:
                 existing_file_data = yaml.safe_load(f)
-            if isinstance(existing_file_data, dict) and existing_file_data.get("mappings") == merged:
-                return False
-        except Exception:
-            pass
+        except (OSError, ValueError, yaml.YAMLError) as e:  # ValueError: no UTF-8, or a date that doesn't exist
+            existing_file_data = None
+            # Only the kind of error, because its text can quote the file
+            logger.warning("%s can't be read (%s) and is written again.",
+                           os.path.basename(output_path), type(e).__name__)
+        if isinstance(existing_file_data, dict) and existing_file_data.get("mappings") == merged:
+            return False
 
     data = {
         "mappings": merged,

@@ -112,6 +112,30 @@ class TestGenerateFoodMappings:
         mtime_after = os.path.getmtime(output_path)
         assert mtime_after == mtime_before
 
+    @pytest.mark.parametrize("content", [
+        b"mappings: [Secret Food", b"mappings: \xff", b"mappings: {Secret Food: 2026-99-99}",
+    ], ids=["no YAML", "no UTF-8", "no date"])
+    def test_a_file_that_cannot_be_read_is_replaced_with_a_warning(self, tmp_path, caplog, content):
+        path = tmp_path / "food_mappings.yaml"
+        path.write_bytes(content)
+
+        assert generate_food_mappings([], {"Banana": "banana"}, str(path)) is True
+
+        assert yaml.safe_load(path.read_text())["mappings"] == {"Banana": "banana"}
+        [record] = caplog.records
+        assert record.levelname == "WARNING" and "food_mappings.yaml" in record.message
+        assert "Secret Food" not in caplog.text
+
+    def test_a_bug_while_comparing_is_no_unreadable_file(self, tmp_path, mocker):
+        path = tmp_path / "food_mappings.yaml"
+        path.write_text("mappings: {Banana: banana}")
+        mocker.patch("omni_pilot.parser.yaml.safe_load", side_effect=AttributeError("a bug"))
+
+        with pytest.raises(AttributeError, match="a bug"):
+            generate_food_mappings([], {"Apple": "apple"}, str(path))
+
+        assert path.read_text() == "mappings: {Banana: banana}"
+
 
 class TestPlaceholderWeight:
     @pytest.mark.parametrize("serving_g, total_g, p, f, c, expected", [
