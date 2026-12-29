@@ -149,6 +149,10 @@ def test_the_client_waits_for_the_whole_run_and_never_tries_twice():
     assert config.tcp_keepalive is True
 
 
+def test_the_ssm_client_uses_the_apps_region():
+    assert commands.ssm_client().meta.region_name == "eu-central-1"
+
+
 def test_main_returns_the_exit_code(monkeypatch):
     client = FakeLambda(({"workouts": 0, "exports": 0, "failed": {"archive/workouts/A.json": "reason"}}, {}))
     monkeypatch.setattr(commands, "lambda_client", lambda: client)
@@ -156,17 +160,11 @@ def test_main_returns_the_exit_code(monkeypatch):
     assert len(client.calls) == 1
 
 
-def test_main_needs_a_known_command(capsys):
+@pytest.mark.parametrize("argv", [["something-else"], ["mcp-token", "claude"], ["mcp-token-remove", "claude"]])
+def test_main_needs_a_known_command(capsys, argv):
     with pytest.raises(SystemExit) as stopped:
-        commands.main(["something-else"])
+        commands.main(argv)
     assert stopped.value.code == 2
-
-
-def test_the_token_commands_need_a_name(capsys):
-    for command in ("mcp-token", "mcp-token-remove"):
-        with pytest.raises(SystemExit) as stopped:
-            commands.main([command])
-        assert stopped.value.code == 2
 
 
 NOW = datetime(2026, 1, 5, 12, tzinfo=UTC)

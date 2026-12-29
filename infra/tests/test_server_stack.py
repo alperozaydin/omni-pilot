@@ -11,16 +11,19 @@ from omni_pilot_infra.ingest_stack import OmniPilotIngestStack
 from omni_pilot_infra.server_stack import OmniPilotServerStack
 from template_helpers import objects, only, resources
 
-from omni_pilot_cloud import MICRONUTRIENTS_SETTING, REGION, SERVER_FUNCTION_NAME, TOKEN_PATH
+from omni_pilot_cloud import MICRONUTRIENTS_SETTING, REGION, SERVER_FUNCTION_NAME
 
 ENV = Environment(account="123456789012", region=REGION)
 HOSTNAME = "mcp.example.com"
+ISSUER = "https://tenant.eu.auth0.com/"
+SUBJECT = "auth0|test-owner"
 
 
 def _server_stack(app: App, code: Path, *, micronutrients_switched_on: bool) -> OmniPilotServerStack:
     return OmniPilotServerStack(
         app, "OmniPilotServer", bucket_name=BUCKET_NAME, code_path=str(code), hostname=HOSTNAME,
         parent_domain="example.com", hosted_zone_id="Z0123456789EXAMPLE",
+        oauth_issuer=ISSUER, oauth_subject=SUBJECT,
         micronutrients_switched_on=micronutrients_switched_on, env=ENV,
     )
 
@@ -59,7 +62,13 @@ def test_function(template):
         "FunctionName": SERVER_FUNCTION_NAME, "Runtime": "python3.14", "Architectures": ["arm64"],
         "Handler": "omni_pilot_cloud.server.handler.handler", "MemorySize": 512, "Timeout": 30,
         "ReservedConcurrentExecutions": 10,
-        "Environment": {"Variables": {"BUCKET": BUCKET_NAME, "MCP_HOSTNAME": HOSTNAME, "MICRONUTRIENTS": "off"}},
+        "Environment": {"Variables": {
+            "BUCKET": BUCKET_NAME,
+            "MCP_HOSTNAME": HOSTNAME,
+            "MICRONUTRIENTS": "off",
+            "OAUTH_ISSUER": ISSUER,
+            "OAUTH_SUBJECT": SUBJECT,
+        }},
     }
     assert {key: function[key] for key in expected} == expected
 
@@ -92,9 +101,6 @@ def test_role(template):
     assert policy["Roles"] == [{"Ref": role}]
     assert policy["PolicyDocument"]["Statement"] == [
         {"Action": "s3:GetObject", "Effect": "Allow", "Resource": [objects("index/*"), objects("archive/workouts/*")]},
-        {"Action": "ssm:GetParametersByPath", "Effect": "Allow", "Resource": {"Fn::Join": ["", [
-            "arn:", {"Ref": "AWS::Partition"}, f":ssm:{REGION}:123456789012:parameter{TOKEN_PATH}",
-        ]]}},
     ]
 
 
@@ -103,9 +109,9 @@ def test_only_these_resources_exist(template):
     kinds = Counter(item["Type"] for item in template.to_json()["Resources"].values())
     assert kinds == {
         "AWS::ApiGatewayV2::Api": 1, "AWS::ApiGatewayV2::ApiMapping": 1, "AWS::ApiGatewayV2::DomainName": 1,
-        "AWS::ApiGatewayV2::Integration": 1, "AWS::ApiGatewayV2::Route": 1, "AWS::ApiGatewayV2::Stage": 1,
+        "AWS::ApiGatewayV2::Integration": 1, "AWS::ApiGatewayV2::Route": 5, "AWS::ApiGatewayV2::Stage": 1,
         "AWS::CertificateManager::Certificate": 1, "AWS::IAM::Policy": 1, "AWS::IAM::Role": 1,
-        "AWS::Lambda::Function": 1, "AWS::Lambda::Permission": 1, "AWS::Logs::LogGroup": 2,
+        "AWS::Lambda::Function": 1, "AWS::Lambda::Permission": 5, "AWS::Logs::LogGroup": 2,
         "AWS::Route53::RecordSet": 1,
     }
 
@@ -113,14 +119,26 @@ def test_only_these_resources_exist(template):
 def test_only_the_api_may_call_the_function(template):
     function, _ = _function(template)
     api, _ = only(template, "AWS::ApiGatewayV2::Api")
-    _, permission = only(template, "AWS::Lambda::Permission")
-    assert permission == {
-        "Action": "lambda:InvokeFunction", "FunctionName": {"Fn::GetAtt": [function, "Arn"]},
-        "Principal": "apigateway.amazonaws.com",
-        "SourceArn": {"Fn::Join": ["", [
-            "arn:", {"Ref": "AWS::Partition"}, f":execute-api:{REGION}:123456789012:", {"Ref": api}, "/*/*/mcp",
-        ]]},
-    }
+    permissions = list(resources(template, "AWS::Lambda::Permission").values())
+    expected_suffixes = [
+        "/*/*/mcp",
+        "/*/*/.well-known/oauth-protected-resource",
+        "/*/*/.well-known/oauth-protected-resource",
+        "/*/*/.well-known/oauth-protected-resource/mcp",
+        "/*/*/.well-known/oauth-protected-resource/mcp",
+    ]
+    actual_suffixes = []
+    for permission in permissions:
+        assert set(permission) == {"Action", "FunctionName", "Principal", "SourceArn"}
+        assert permission["Action"] == "lambda:InvokeFunction"
+        assert permission["FunctionName"] == {"Fn::GetAtt": [function, "Arn"]}
+        assert permission["Principal"] == "apigateway.amazonaws.com"
+        assert permission["SourceArn"]["Fn::Join"][0] == ""
+        assert permission["SourceArn"]["Fn::Join"][1][:-1] == [
+            "arn:", {"Ref": "AWS::Partition"}, f":execute-api:{REGION}:123456789012:", {"Ref": api},
+        ]
+        actual_suffixes.append(permission["SourceArn"]["Fn::Join"][1][-1])
+    assert sorted(actual_suffixes) == sorted(expected_suffixes)
 
 
 def test_api(template):
@@ -128,7 +146,13 @@ def test_api(template):
     _, api = only(template, "AWS::ApiGatewayV2::Api")
     assert (api["Name"], api["ProtocolType"]) == (SERVER_FUNCTION_NAME, "HTTP")
     assert api["DisableExecuteApiEndpoint"] is True
-    assert [route["RouteKey"] for route in resources(template, "AWS::ApiGatewayV2::Route").values()] == ["ANY /mcp"]
+    assert sorted(route["RouteKey"] for route in resources(template, "AWS::ApiGatewayV2::Route").values()) == [
+        "ANY /mcp",
+        "GET /.well-known/oauth-protected-resource",
+        "GET /.well-known/oauth-protected-resource/mcp",
+        "OPTIONS /.well-known/oauth-protected-resource",
+        "OPTIONS /.well-known/oauth-protected-resource/mcp",
+    ]
     _, stage = only(template, "AWS::ApiGatewayV2::Stage")
     assert stage["StageName"] == "$default"
     assert stage["DefaultRouteSettings"] == {"ThrottlingRateLimit": 2, "ThrottlingBurstLimit": 20}
@@ -179,7 +203,9 @@ def test_logs_are_kept_30_days(template):
 def test_outputs_have_no_hostname(template):
     outputs = template.find_outputs("*")
     assert set(outputs) == {"FunctionName", "LogGroupName", "AccessLogGroupName"}
-    assert "example.com" not in json.dumps(outputs)
+    rendered = json.dumps(outputs)
+    for forbidden in ("example.com", "auth0", "test-owner"):
+        assert forbidden not in rendered
 
 
 def test_no_stack_needs_the_other(stacks):

@@ -8,7 +8,7 @@ from botocore.config import Config
 
 from omni_pilot_cloud import MICRONUTRIENTS_SETTING
 from omni_pilot_cloud.server.app import start
-from omni_pilot_cloud.server.login import Tokens
+from omni_pilot_cloud.server.login import OAuthVerifier
 from omni_pilot_cloud.store import Store
 
 
@@ -18,5 +18,10 @@ def _client(service: str, read_timeout: int):
     return boto3.client(service, config=config)
 
 
-handler = start(Store(_client("s3", 5), os.environ["BUCKET"]), Tokens(_client("ssm", 3)), os.environ["MCP_HOSTNAME"],
-                micronutrients=os.environ.get(MICRONUTRIENTS_SETTING) == "on")
+_hostname = os.environ["MCP_HOSTNAME"]
+handler = start(
+    Store(_client("s3", 5), os.environ["BUCKET"]),
+    OAuthVerifier(os.environ["OAUTH_ISSUER"], f"https://{_hostname}/mcp", os.environ["OAUTH_SUBJECT"]),
+    _hostname,
+    micronutrients=os.environ.get(MICRONUTRIENTS_SETTING) == "on",
+)

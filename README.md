@@ -313,40 +313,26 @@ Ask "What am I low in?" or "Do I get enough iron?", and also "Which foods does m
 
 **To turn all of this off,** set `MICRONUTRIENTS_SWITCHED_ON` in `infra/app.py` to `False` and deploy `OmniPilotIngest` and `OmniPilotServer`. No client sees the tool then, `make analyze` only says that it is switched off, and the cloud looks up no food and sends no email about foods. Everything else works as before.
 
-### Connect Claude
+### Connect a Client
 
-The `OmniPilotServer` stack has to be deployed first (see [Deploying the AWS Stacks](#deploying-the-aws-stacks)).
+The `OmniPilotServer` stack has to be deployed first, with your Auth0 tenant configured (see [Deploying the AWS Stacks](#deploying-the-aws-stacks) and the one-time Auth0 setup runbook in `docs/specs/2026-12-29-oauth-mcp-server-design.md`).
 
-1. Create a token on the Mac, with your AWS login:
-   ```bash
-   make mcp-token NAME=claude
-   ```
-   The token lands on the clipboard and is never shown. AWS stores only its fingerprint, so the token can't be looked up later. Each client gets a token of its own.
-2. In Claude's settings, add a custom connector with the address `https://<your hostname>/mcp`, such as `https://mcp.example.com/mcp`. As its token, paste what is on the clipboard, **without** the word "Bearer" in front.
+The server authenticates clients with **OAuth 2.1** using Auth0 as the Authorization Server and RFC 9728 Protected Resource Metadata discovery (`/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource`). It accepts only RS256 access tokens issued by your Auth0 tenant for `https://<your hostname>/mcp`, belonging to your single configured Auth0 user, and carrying the `mcp:read` scope.
+
+1. In Claude, Antigravity or Codex, add a remote MCP server with the address `https://<your hostname>/mcp`, such as `https://mcp.example.com/mcp`. The client discovers Auth0 through the metadata endpoint and opens your browser to sign in.
+2. In Gemini Web, add the same address together with the pre-registered Auth0 application's Client ID and Client Secret (see the runbook in `docs/specs/2026-12-29-oauth-mcp-server-design.md`).
 3. Set the connector's tools to "Always allow", so that no device asks each time. This is a safe choice here, because every tool only reads.
-
-The connector then works on the web, the iPhone and the Apple Watch, and appears in Claude Code by itself. Antigravity gets the same address and its own token (`make mcp-token NAME=antigravity`). A client that asks for the whole header instead of the token needs `Authorization: Bearer <token>`.
-
-### Replace a Token
-
-Create the new token under a second name and remove the old one last, so that the client is never cut off:
-
-```bash
-make mcp-token NAME=claude-2        # works within 10 seconds
-# switch the client: in Claude, remove the connector and add it again with the new token
-make mcp-token-remove NAME=claude   # the old token stops working within 5 minutes
-```
-
-A name that already exists is refused, because a new token under it would cut off the client that uses the old one.
 
 ### When Something Is Wrong
 
-- **401:** no token arrived, or the server doesn't know it: it was removed, copied wrong, or pasted with "Bearer" in front. Create a new one (see [Replace a Token](#replace-a-token)) and connect the client again.
+- **401:** no access token arrived, the token has expired, or its signature, issuer or audience doesn't match. Sign in again in the client (it refreshes or re-runs the OAuth flow automatically).
+- **403:** the token belongs to a different Auth0 user (`sub` doesn't match `OMNI_PILOT_OAUTH_SUBJECT`) or lacks the `mcp:read` scope.
+- **503:** Auth0's signing keys (JWKS) could not be fetched and no valid cached key is available. Try again once Auth0 is reachable.
 - **"The Health Index has to be rebuilt":** run `make rebuild-index`.
 - **"Open problem: …" at the end of an answer:** the [daily check](#the-daily-check) found that something is missing from the data behind this answer. `make ingest-check` shows what to do about it. The line goes away when a check no longer finds the problem, or 2 days after the last check.
 - **The data ends earlier than expected:** the last line of each answer names the last day of each kind of data, such as `Data has arrived up to: workouts Mon 5 Jan 2026, nutrition Sun 4 Jan 2026, strength sessions Sat 3 Jan 2026.` A later workout or export hasn't reached the bucket yet, or its file couldn't be read. The log of `omni-pilot-ingest` has a line for every file that arrived.
 
-Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`), with the client, the tool, the outcome, the size and the duration of each request, and API Gateway's (`/aws/apigateway/omni-pilot-server`), with the time, the method, the status and the duration, also of requests it refused because there were too many. Neither ever holds a token, a detail of a question such as a date, a figure, a food or an exercise from an answer, or an IP address.
+Two logs are kept for 30 days: the function's (`/aws/lambda/omni-pilot-server`), with the client, the tool, the outcome, the size and the duration of each request, and API Gateway's (`/aws/apigateway/omni-pilot-server`), with the time, the method, the status and the duration, also of requests it refused because there were too many. Neither ever holds a token, an Auth0 domain or user ID, a detail of a question such as a date, a figure, a food or an exercise from an answer, or an IP address.
 
 ---
 
@@ -356,9 +342,9 @@ Three stacks are defined with AWS CDK in `infra/`, all in `eu-central-1`:
 
 - **`OmniPilotData`**: the private, versioned bucket `omni-pilot-data` and two IAM users. `omni-pilot-app` can list the bucket, read and write the three data files and `exports/`, and delete nothing. `omni-pilot-phone`, for the `My Workouts` app, can upload to `workouts/`, `manual/` and `macrofactor/` and delete under `workouts/`, and can't read or list anything.
 - **`OmniPilotIngest`**: the function `omni-pilot-ingest`, what starts it (new files, and the schedule of the [daily check](#the-daily-check)), its log, the SNS topic `omni-pilot-alerts` for the check's emails, the alarm `omni-pilot-ingest-check` for when no check finishes, and a budget that sends an email when the AWS account costs more than $3 or $5 in a month, or is about to reach $5. The function can read the uploads, the archive, the exports, the index, your own files, the three food files and the two [keys for the food lookups](#keys-for-the-food-lookups). It can write the archive, the exports, the index, `food_db.json` and `food_mappings.yaml`, and delete nothing.
-- **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function can read the Health Index, the archived workouts and the fingerprints of the tokens. It can write nothing but its own log, and delete nothing.
+- **`OmniPilotServer`**: the function `omni-pilot-server`, the API Gateway that passes requests to it on your own hostname, and the two logs. The function is read-only and S3-only (no SSM access): it can read only the Health Index and the archived workouts from S3, and verifies incoming OAuth 2.1 access tokens against Auth0's public signing keys (JWKS). It can write nothing but its own log, and delete nothing.
 
-You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). The server also needs a domain of yours with a hosted zone in Route 53, in the same account. Docker is not needed.
+You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm install -g aws-cdk`, at least as new as the `aws-cdk-lib` in `uv.lock`). The server also needs a domain of yours with a hosted zone in Route 53, in the same account, and an Auth0 Free-tier tenant (see the runbook in `docs/specs/2026-12-29-oauth-mcp-server-design.md`). Docker is not needed.
 
 1. Once per account and region, bootstrap CDK:
    ```bash
@@ -368,10 +354,12 @@ You need the AWS CLI with a profile for your account and the `cdk` CLI (`npm ins
    ```bash
    cp infra/deploy.env.example infra/deploy.env
    ```
-   Fill in all three. Every stack command needs all of them, also with `STACK=…`, and stops with the name of a missing one:
+   Fill in all five. Every stack command needs all of them, also with `STACK=…`, and stops with the name of a missing one:
    - `OMNI_PILOT_ALERT_EMAIL`: the email address for the budget, the daily check and its alarm.
    - `OMNI_PILOT_MCP_HOSTNAME`: the hostname of the MCP server, exactly one level below the domain of your hosted zone, such as `mcp.example.com`.
    - `OMNI_PILOT_HOSTED_ZONE_ID`: the ID of the Route 53 hosted zone for that domain (`example.com`).
+   - `OMNI_PILOT_OAUTH_ISSUER`: the Auth0 issuer URL for OAuth 2.1 login, such as `https://tenant.eu.auth0.com/`.
+   - `OMNI_PILOT_OAUTH_SUBJECT`: the single Auth0 user ID (JWT `sub` claim) allowed to call the MCP server, such as `auth0|...`.
 
    The stack makes the wildcard certificate (`*.example.com`) and the DNS record of the hostname itself, in your own hosted zone. There is nothing to prepare there.
 3. Review what will change. This first builds one package per function (`infra/build.sh`):

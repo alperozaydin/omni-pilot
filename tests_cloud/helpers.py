@@ -645,8 +645,8 @@ def s3_error(code: str) -> ClientError:
 
 
 def gateway_event(body: object, *, token: str | None, version: str, host: str = "mcp.example.com",
-                  method: str = "POST") -> dict:
-    """A request to /mcp as API Gateway sends it (payload format 2.0). `body` is a JSON-RPC message, or any text."""
+                  method: str = "POST", path: str = "/mcp") -> dict:
+    """A request as API Gateway sends it (payload format 2.0). `body` is a JSON-RPC message, or any text."""
     headers = {
         "accept": "application/json, text/event-stream", "content-type": "application/json", "host": host,
         "mcp-protocol-version": version, "user-agent": "test-client/1.0", "x-forwarded-proto": "https",
@@ -661,15 +661,16 @@ def gateway_event(body: object, *, token: str | None, version: str, host: str = 
         headers["mcp-method"] = body["method"]
         if "name" in body["params"]:
             headers["mcp-name"] = body["params"]["name"]
+    route_key = f"ANY {path}" if path == "/mcp" else f"{method} {path}"
     event = {
-        "version": "2.0", "routeKey": "ANY /mcp", "rawPath": "/mcp", "rawQueryString": "", "headers": headers,
+        "version": "2.0", "routeKey": route_key, "rawPath": path, "rawQueryString": "", "headers": headers,
         "requestContext": {
             "apiId": "made-up", "domainName": host, "domainPrefix": host.partition(".")[0],
             "http": {
-                "method": method, "path": "/mcp", "protocol": "HTTP/1.1", "sourceIp": "192.0.2.1",
+                "method": method, "path": path, "protocol": "HTTP/1.1", "sourceIp": "192.0.2.1",
                 "userAgent": "test-client/1.0",
             },
-            "requestId": "made-up=", "routeKey": "ANY /mcp", "stage": "$default",
+            "requestId": "made-up=", "routeKey": route_key, "stage": "$default",
             "time": "05/Jan/2026:12:00:00 +0000", "timeEpoch": 1767614400000,
         },
         "isBase64Encoded": False,
@@ -684,3 +685,80 @@ def call(handle, tool: str, arguments: dict, *, token: str, version: str) -> tup
     message = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
     answer = handle(gateway_event(message, token=token, version=version), None)
     return answer["statusCode"], json.loads(answer["body"])
+
+
+class TestOAuth:
+    """In-memory RSA keypair, JWKS and JWT minting for OAuth server tests."""
+
+    __test__ = False
+    ISSUER = "https://tenant.eu.auth0.com/"
+    AUDIENCE = "https://mcp.example.com/mcp"
+    SUBJECT = "auth0|test-owner"
+    CLIENT_ID = "test-client-1"
+
+    def __init__(self, *, issuer: str = ISSUER, audience: str = AUDIENCE, subject: str = SUBJECT,
+                 kid: str = "key-1"):
+        self.issuer = issuer
+        self.audience = audience
+        self.subject = subject
+        self.kid = kid
+        self._keys: dict[str, object] = {}
+        self.add_key(kid)
+
+    def add_key(self, kid: str) -> None:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        self._keys[kid] = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    def remove_key(self, kid: str) -> None:
+        self._keys.pop(kid, None)
+
+    def jwks(self, *, include_use: bool = True) -> dict:
+        import jwt as pyjwt
+
+        keys = []
+        for kid, private in self._keys.items():
+            jwk = json.loads(pyjwt.algorithms.RSAAlgorithm.to_jwk(private.public_key()))
+            jwk["kid"] = kid
+            jwk["alg"] = "RS256"
+            if include_use:
+                jwk["use"] = "sig"
+            keys.append(jwk)
+        return {"keys": keys}
+
+    def token(self, *, kid: str | None = None, now: float | None = None, exp_offset: int = 3600,
+              iat_offset: int = 0, iss: object = ..., aud: object = ..., sub: object = ...,
+              scope: object = "mcp:read", azp: object = ..., extra: dict | None = None,
+              drop: tuple[str, ...] = ()) -> str:
+        import time as time_mod
+
+        import jwt as pyjwt
+
+        chosen_kid = self.kid if kid is None else kid
+        issued = int(time_mod.time() if now is None else now)
+        claims: dict[str, object] = {
+            "iss": self.issuer if iss is ... else iss,
+            "aud": self.audience if aud is ... else aud,
+            "sub": self.subject if sub is ... else sub,
+            "iat": issued + iat_offset,
+            "exp": issued + exp_offset,
+            "scope": scope,
+            "azp": self.CLIENT_ID if azp is ... else azp,
+        }
+        if extra:
+            claims.update(extra)
+        for key in drop:
+            claims.pop(key, None)
+        headers = {"kid": chosen_kid} if chosen_kid else {}
+        return pyjwt.encode(claims, self._keys[chosen_kid], algorithm="RS256", headers=headers)
+
+    def verifier(self, *, fetch=None, now=None):
+        from omni_pilot_cloud.server.login import OAuthVerifier
+
+        return OAuthVerifier(
+            self.issuer,
+            self.audience,
+            self.subject,
+            fetch=fetch or (lambda _url: self.jwks()),
+            now=now,
+        )

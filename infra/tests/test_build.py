@@ -64,7 +64,10 @@ def test_each_function_has_only_the_code_of_the_app_it_uses(builds):
 
 @pytest.mark.parametrize(
     ("name", "wanted"),
-    [("ingest", {"openpyxl", "yaml", "requests", "tenacity", "tinydb"}), ("server", {"mcp", "mangum", "tzdata"})],
+    [
+        ("ingest", {"openpyxl", "yaml", "requests", "tenacity", "tinydb"}),
+        ("server", {"mcp", "mangum", "tzdata", "jwt", "cryptography"}),
+    ],
 )
 def test_holds_the_function_and_only_what_lambda_lacks(builds, name, wanted):
     folder = builds[0] / name

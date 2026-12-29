@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import runpy
+import urllib.error
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
@@ -15,13 +16,14 @@ import pytest
 from mcp.server import MCPServer
 from mcp.types import METHOD_NOT_FOUND
 
-from omni_pilot_cloud import INDEX_KEY, MICRONUTRIENTS_SETTING, TOKEN_PATH
+from omni_pilot_cloud import INDEX_KEY, MICRONUTRIENTS_SETTING
 from omni_pilot_cloud.server import get_micronutrients as get_micronutrients_module
 from omni_pilot_cloud.server import get_workout as get_workout_module
 from omni_pilot_cloud.server import tools
 from omni_pilot_cloud.server.app import _token, start
-from omni_pilot_cloud.server.login import Tokens, fingerprint
+from omni_pilot_cloud.server.login import OAuthVerifier
 from tests_cloud.helpers import (
+    TestOAuth,
     archive,
     call,
     export_file,
@@ -40,6 +42,10 @@ from tests_cloud.helpers import (
 )
 
 HOST = "mcp.example.com"
+OAUTH = TestOAuth()
+GOOD = OAUTH.token()
+CLIENT = OAUTH.CLIENT_ID
+METADATA_URL = f"https://{HOST}/.well-known/oauth-protected-resource/mcp"
 VERSIONS = ["2025-11-25", "2026-07-28"]
 CRASHED = "Something went wrong on the server."
 LIBRARIES = ("mcp", "mangum", "opentelemetry", "asyncio")
@@ -54,30 +60,25 @@ def version(request):
     return request.param
 
 
-def add_token(ssm, name, token):
-    ssm.put_parameter(Name=f"{TOKEN_PATH}/{name}", Value=fingerprint(token), Type="SecureString")
-
-
-def start_server(store, ssm, folder, **options):
-    return start(store, Tokens(ssm), HOST, folder=folder, now=lambda: datetime(2026, 1, 6, 23, 30, tzinfo=UTC),
-                 **options)
+def start_server(store, folder, *, verifier=None, **options):
+    return start(store, verifier or OAUTH.verifier(), HOST, folder=folder,
+                 now=lambda: datetime(2026, 1, 6, 23, 30, tzinfo=UTC), **options)
 
 
 @pytest.fixture
-def app(store, ssm, tmp_path, keep_running):
-    """A running server with a week of runs. The client `claude` has the token GOOD."""
-    add_token(ssm, "claude", "GOOD")
+def app(store, tmp_path, keep_running):
+    """A running server with a week of runs. The client `CLIENT` has the token `GOOD`."""
     store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), *sample_past(3)))
-    return keep_running(start_server(store, ssm, tmp_path / "server"))
+    return keep_running(start_server(store, tmp_path / "server"))
 
 
 @pytest.fixture
-def switched_on(app, store, ssm, tmp_path, keep_running):
+def switched_on(app, store, tmp_path, keep_running):
     """The same server with get_micronutrients, and a day of food in the index."""
     export = export_file(foods=[food("2026-01-05", "PRIVATE-FOOD", grams=100), food("2026-01-05", "PRIVATE-CAKE")])
     files = food_files({"PRIVATE-FOOD": {"nutrients": {"vitamin_c_mg": 55}}})
     store.put(INDEX_KEY, index_file_of(tmp_path, sample_run(), *sample_past(3), export, food=files))
-    return keep_running(start_server(store, ssm, tmp_path / "switched-on", micronutrients=True))
+    return keep_running(start_server(store, tmp_path / "switched-on", micronutrients=True))
 
 
 @pytest.fixture
@@ -124,13 +125,13 @@ def assert_crashed(answer, log):
 
 def ask(app, tool, arguments, version):
     """Call a tool with a good token. Returns if the answer is an error, and its text."""
-    status, body = call(app, tool, arguments, token="GOOD", version=version)
+    status, body = call(app, tool, arguments, token=GOOD, version=version)
     assert status == 200
     [content] = body["result"]["content"]
     return body["result"]["isError"], content["text"]
 
 
-def send(app, body=LIST_TOOLS, *, token="GOOD", version="2025-11-25", authorization=None, **options):
+def send(app, body=LIST_TOOLS, *, token=GOOD, version="2025-11-25", authorization=None, **options):
     """Send any request. `authorization` is the whole header."""
     event = gateway_event(body, token=token, version=version, **options)
     if authorization is not None:
@@ -144,7 +145,7 @@ def crash(monkeypatch, error):
 
 
 def test_answers_a_tool_call_once(app, version):
-    status, body = call(app, "get_workout", {}, token="GOOD", version=version)
+    status, body = call(app, "get_workout", {}, token=GOOD, version=version)
     assert status == 200
     result = body["result"]
     assert result["isError"] is False
@@ -445,27 +446,100 @@ def test_a_crash_is_hidden_from_the_client_and_named_in_the_log(app, version, ca
     assert "SECRET" not in output.out + output.err
 
 
-@pytest.mark.parametrize(("header", "status", "reason"), [
-    (None, 401, "missing"), ("Bearer", 401, "missing"), ("Bearer  ", 401, "missing"), ("Basic x", 401, "missing"),
-    ("GOOD", 401, "missing"), ("Bearer wrong", 401, "unknown"), ("Bearer GOOD,Bearer GOOD", 401, "unknown"),
-    ("Bearer good", 401, "unknown"), ("Bearer GOOD", 200, None), ("bearer GOOD", 200, None),
+MISSING_CHALLENGE = f'Bearer resource_metadata="{METADATA_URL}", scope="mcp:read"'
+INVALID_CHALLENGE = f'Bearer error="invalid_token", resource_metadata="{METADATA_URL}", scope="mcp:read"'
+SCOPE_CHALLENGE = f'Bearer error="insufficient_scope", scope="mcp:read", resource_metadata="{METADATA_URL}"'
+
+
+@pytest.mark.parametrize(("header", "status", "reason", "challenge"), [
+    (None, 401, "missing", MISSING_CHALLENGE),
+    ("Bearer", 401, "missing", MISSING_CHALLENGE),
+    ("Bearer  ", 401, "missing", MISSING_CHALLENGE),
+    ("Basic x", 401, "missing", MISSING_CHALLENGE),
+    (GOOD, 401, "missing", MISSING_CHALLENGE),
+    ("Bearer wrong", 401, "invalid", INVALID_CHALLENGE),
+    (f"Bearer {GOOD},Bearer {GOOD}", 401, "invalid", INVALID_CHALLENGE),
+    (f"Bearer {OAUTH.token(iss='https://other.example.com/')}", 401, "invalid", INVALID_CHALLENGE),
+    (f"Bearer {TestOAuth().token()}", 401, "invalid", INVALID_CHALLENGE),
+    (f"Bearer {OAUTH.token(exp_offset=-60)}", 401, "expired", INVALID_CHALLENGE),
+    (f"Bearer {OAUTH.token(sub='auth0|other')}", 403, "wrong_user", None),
+    (f"Bearer {OAUTH.token(scope='openid')}", 403, "missing_scope", SCOPE_CHALLENGE),
+    (f"Bearer {GOOD}", 200, None, None),
+    (f"bearer {GOOD}", 200, None, None),
 ])
-def test_login(app, s3_calls, log, header, status, reason):
+def test_login(app, s3_calls, log, header, status, reason, challenge):
     s3_calls.clear()
     answer = send(app, LAST_WORKOUT, token=None, authorization=header)
     assert answer["statusCode"] == status
     [line] = log()
     assert line.get("reason") == reason
-    if status == 401:
-        assert answer["headers"]["www-authenticate"] == "Bearer"
-        assert list(json.loads(answer["body"])) == ["error"]
+    if status in (401, 403):
+        if challenge is None:
+            assert "www-authenticate" not in answer["headers"]
+        else:
+            assert answer["headers"]["www-authenticate"] == challenge
+        expected_error = {
+            "missing": "Authentication required.",
+            "invalid": "Invalid token.",
+            "expired": "Token expired.",
+            "wrong_user": "Forbidden.",
+            "missing_scope": "Missing required scope: mcp:read.",
+        }[reason]
+        assert json.loads(answer["body"]) == {"error": expected_error}
         assert line["outcome"] == "refused"
         assert s3_calls == []
-        # The MCP code would answer 421 and 405.
-        assert send(app, token=None, authorization=header, host="other.example.com")["statusCode"] == 401
-        assert send(app, None, token=None, authorization=header, method="GET")["statusCode"] == 401
+        # The MCP code would answer 421 and 405, and the challenge URL stays on HOST even with another Host header.
+        wrong_host = send(app, token=None, authorization=header, host="other.example.com")
+        assert wrong_host["statusCode"] == status
+        if challenge is not None:
+            assert wrong_host["headers"]["www-authenticate"] == challenge
+        assert send(app, None, token=None, authorization=header, method="GET")["statusCode"] == status
     else:
+        assert line["client"] == CLIENT
         assert s3_calls != []
+
+
+@pytest.mark.parametrize("path", [
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+])
+def test_protected_resource_metadata(app, s3_calls, log, path):
+    s3_calls.clear()
+    answer = send(app, None, token=None, host="other.example.com", method="GET", path=path)
+    assert answer["statusCode"] == 200
+    assert json.loads(answer["body"]) == {
+        "resource": f"https://{HOST}/mcp",
+        "authorization_servers": [OAUTH.ISSUER],
+        "scopes_supported": ["mcp:read"],
+        "bearer_methods_supported": ["header"],
+    }
+    headers = answer["headers"]
+    assert headers["cache-control"] == "public, max-age=3600"
+    assert headers["access-control-allow-origin"] == "*"
+    assert headers["access-control-allow-methods"] == "GET, OPTIONS"
+    assert headers["access-control-allow-headers"] == "MCP-Protocol-Version"
+    assert s3_calls == []
+    [line] = log()
+    assert (line["endpoint"], line["outcome"], line["status"]) == ("metadata", "answered", 200)
+    assert "client" not in line and "method" not in line and "tool" not in line
+
+    preflight = send(app, None, token=None, method="OPTIONS", path=path)
+    assert preflight["statusCode"] == 204
+    assert preflight.get("body", "") == ""
+    assert preflight["headers"]["access-control-allow-origin"] == "*"
+    assert preflight["headers"]["access-control-allow-methods"] == "GET, OPTIONS"
+    assert preflight["headers"]["access-control-allow-headers"] == "MCP-Protocol-Version"
+    [line] = log()
+    assert (line["endpoint"], line["outcome"], line["status"], line["bytes"]) == ("metadata", "answered", 204, 0)
+    assert "client" not in line and "method" not in line and "tool" not in line
+
+    posted = send(app, LIST_TOOLS, token=None, method="POST", path=path)
+    assert posted["statusCode"] == 405
+    assert posted["headers"]["allow"] == "GET, OPTIONS"
+    assert list(json.loads(posted["body"])) == ["error"]
+    [line] = log()
+    assert (line["endpoint"], line["outcome"], line["status"]) == ("metadata", "rejected", 405)
+    assert "client" not in line and "method" not in line and "tool" not in line
 
 
 def test_the_token_comes_from_exactly_one_header():
@@ -474,23 +548,22 @@ def test_the_token_comes_from_exactly_one_header():
     assert _token({"headers": [good, other]}) is None  # API Gateway joins them, but nobody promises that
 
 
-def test_login_unavailable_is_a_503(app, ssm, s3_calls, log):
-    def fail(**kwargs):
-        raise s3_error("ThrottlingException")
-
-    ssm.meta.events.register("before-call.ssm.GetParametersByPath", fail)
+def test_login_unavailable_is_a_503(store, tmp_path, keep_running, s3_calls, log_of_everything):
+    verifier = OAUTH.verifier(fetch=Mock(side_effect=urllib.error.URLError("PRIVATE-URL")))
+    unavailable = keep_running(start_server(store, tmp_path / "unavailable", verifier=verifier))
     s3_calls.clear()
-    answer = send(app, LAST_WORKOUT)
+    answer = send(unavailable, LAST_WORKOUT)
     assert answer["statusCode"] == 503
-    assert list(json.loads(answer["body"])) == ["error"]
+    assert "www-authenticate" not in answer["headers"]
+    assert json.loads(answer["body"]) == {"error": "The login keys can't be checked right now. Try again."}
     assert s3_calls == []
-    [line] = log()
-    assert (line["outcome"], line["error"]) == ("unavailable", "ClientError ThrottlingException")
+    [line] = log_of_everything()  # also checks PRIVATE is absent
+    assert (line["outcome"], line["error"]) == ("unavailable", "URLError")
     assert any(place.startswith("login.py:") for place in line["at"])
 
 
 def test_an_error_outside_of_a_tool_is_a_500(app, log_of_everything, monkeypatch):
-    monkeypatch.setattr(Tokens, "client_of", Mock(side_effect=ValueError("PRIVATE 150")))
+    monkeypatch.setattr(OAuthVerifier, "verify", Mock(side_effect=ValueError("PRIVATE 150")))
     line = assert_crashed(send(app, LAST_WORKOUT), log_of_everything)
     assert line["error"] == "ValueError"
     assert any(place.startswith("app.py:") for place in line["at"])
@@ -518,13 +591,13 @@ def test_an_event_of_another_kind_is_a_500(app, log_of_everything, event):
 def test_an_error_inside_the_mcp_library_is_a_500(app, log_of_everything, monkeypatch, version):
     monkeypatch.setattr(MCPServer, "list_tools", Mock(side_effect=ValueError("PRIVATE 150 bpm")))
     line = assert_crashed(send(app, version=version), log_of_everything)
-    assert (line["client"], line["method"], line["error"]) == ("claude", "tools/list", "ValueError")
+    assert (line["client"], line["method"], line["error"]) == (CLIENT, "tools/list", "ValueError")
 
 
 def test_an_answer_that_cannot_be_sent_is_a_500(app, log_of_everything, monkeypatch):
     monkeypatch.setattr(tools, "workout_answer", Mock(return_value="PRIVATE \ud800"))  # no text in UTF-8
     line = assert_crashed(send(app, LAST_WORKOUT), log_of_everything)
-    assert (line["client"], line["tool"]) == ("claude", "get_workout")
+    assert (line["client"], line["tool"]) == (CLIENT, "get_workout")
 
 
 @pytest.mark.parametrize("body", ["PRIVATE", "[]"])
@@ -556,7 +629,7 @@ def test_an_error_outside_of_a_request_has_its_own_line(app, log_of_everything, 
 ])
 def test_trace_data_of_a_client_is_not_read(app, log_of_everything, version, meta):
     """The MCP library hands it to OpenTelemetry, which logs what it can't parse, or fails."""
-    event = gateway_event(LIST_TOOLS, token="GOOD", version=version)
+    event = gateway_event(LIST_TOOLS, token=GOOD, version=version)
     message = json.loads(event["body"])
     message["params"]["_meta"] = {**message["params"].get("_meta", {}), **meta}
     event["body"] = json.dumps(message)
@@ -586,8 +659,8 @@ def test_a_subscription_is_refused_at_once(app, version):
     assert json.loads(answer["body"])["error"]["code"] == METHOD_NOT_FOUND
 
 
-def test_two_servers_in_one_process(app, store, ssm, tmp_path, keep_running, version):
-    other = keep_running(start_server(store, ssm, tmp_path / "other"))
+def test_two_servers_in_one_process(app, store, tmp_path, keep_running, version):
+    other = keep_running(start_server(store, tmp_path / "other"))
     assert [send(handle, LAST_WORKOUT, version=version)["statusCode"] for handle in (app, other, app)] == [200] * 3
     send(other)
     asyncio.get_event_loop().close()  # the other server's
@@ -606,9 +679,9 @@ def test_log_lines(app, log, store, monkeypatch, version):
     def tool_call(name, **arguments):
         return {**LAST_WORKOUT, "params": {"name": name, "arguments": arguments}}
 
-    answered = {"client": "claude", "tool": "get_workout", "outcome": "answered"}
+    answered = {"client": CLIENT, "tool": "get_workout", "outcome": "answered"}
     error = {**answered, "outcome": "error"}
-    answered_list = {"client": "claude", "method": "tools/list", "outcome": "answered"}
+    answered_list = {"client": CLIENT, "method": "tools/list", "outcome": "answered"}
     rejected = {**answered_list, "outcome": "rejected"}
     assert line_of(LAST_WORKOUT) == answered
     assert line_of(LIST_TOOLS) == answered_list
@@ -634,7 +707,7 @@ def test_log_lines(app, log, store, monkeypatch, version):
     initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
     assert line_of(initialized) == {**answered_list, "method": "notifications/initialized"}
     assert line_of(LIST_TOOLS, token=None) == {"outcome": "refused", "reason": "missing"}
-    assert line_of(LIST_TOOLS, token="wrong") == {"outcome": "refused", "reason": "unknown"}
+    assert line_of(LIST_TOOLS, token="wrong") == {"outcome": "refused", "reason": "invalid"}
 
     with monkeypatch.context() as patch:
         crash(patch, s3_error("SlowDown"))
@@ -657,7 +730,7 @@ def test_only_what_looks_like_a_method_is_logged(app, log, method, logged):
 
 
 def test_the_method_is_read_from_a_body_in_base64(app, log):
-    event = gateway_event(LIST_TOOLS, token="GOOD", version="2025-11-25")
+    event = gateway_event(LIST_TOOLS, token=GOOD, version="2025-11-25")
     event.update(body=base64.b64encode(event["body"].encode()).decode(), isBase64Encoded=True)
     assert app(event, None)["statusCode"] == 200
     [line] = log()
@@ -688,10 +761,13 @@ def test_logs_hold_nothing_private(app, store, tmp_path, log_of_everything, monk
     assert ask(app, "get_workout_series", {"workout_id": "TEST-1", "metrics": ["PRIVATE-METRIC"]}, version)[0]
     assert ask(app, "PRIVATE-TOOL", {}, version)[0]
     assert send(app, token="PRIVATE-TOKEN", version=version)["statusCode"] == 401
+    assert send(app, token=OAUTH.token(sub="auth0|PRIVATE-SUB"), version=version)["statusCode"] == 403
+    metadata = send(app, None, token=None, method="GET", path="/.well-known/oauth-protected-resource/mcp")
+    assert metadata["statusCode"] == 200
     assert send(app, {**LIST_TOOLS, "method": "PRIVATE METHOD"}, version=version)["statusCode"] in (200, 404)
     assert send(app, "PRIVATE BODY", version=version)["statusCode"] == 400
     assert send(app, host="PRIVATE-HOST", version=version)["statusCode"] == 421
-    event = gateway_event(LIST_TOOLS, token="GOOD", version=version)
+    event = gateway_event(LIST_TOOLS, token=GOOD, version=version)
     event["headers"]["origin"] = "https://PRIVATE-ORIGIN"
     assert app(event, None)["statusCode"] == 403
     state = {**LAST_WORKOUT, "params": {"name": "get_workout", "requestState": "PRIVATE-STATE"}}
@@ -702,27 +778,29 @@ def test_logs_hold_nothing_private(app, store, tmp_path, log_of_everything, monk
     assert ask(app, "get_workout", {}, version) == (True, CRASHED)
 
     lines = log_of_everything()
-    assert len(lines) == 27
+    assert len(lines) == 29
     written = json.dumps(lines).upper()
-    for private in ("PRIVATE", "GOOD", fingerprint("GOOD").upper(), "TEST-1", "BPM", "2026-01-0", "NO WORKOUT", "JAN",
-                    "2000", "77.7", "43.25", "SECRET"):
+    for private in ("PRIVATE", GOOD.upper(), OAUTH.SUBJECT.upper(), OAUTH.ISSUER.upper(), "TEST-1", "BPM",
+                    "2026-01-0", "NO WORKOUT", "JAN", "2000", "77.7", "43.25", "SECRET"):
         assert private not in written
 
 
-def test_starting_leaves_the_log_setup_alone(store, ssm, tmp_path, keep_running, monkeypatch):
+def test_starting_leaves_the_log_setup_alone(store, tmp_path, keep_running, monkeypatch):
     monkeypatch.setattr(logging.getLogger(), "handlers", [])  # with a handler there, the SDK would change nothing
-    keep_running(start_server(store, ssm, tmp_path))
+    keep_running(start_server(store, tmp_path))
     assert logging.getLogger().handlers == []
 
 
 @pytest.mark.parametrize(("value", "switched_on"), [("on", True), ("off", False), ("ON", False), (None, False)])
-def test_the_switch_comes_from_the_environment(monkeypatch, store, ssm, keep_running, value, switched_on):
+def test_the_switch_comes_from_the_environment(monkeypatch, store, keep_running, value, switched_on):
     monkeypatch.setenv("BUCKET", "omni-pilot-data")
     monkeypatch.setenv("MCP_HOSTNAME", HOST)
+    monkeypatch.setenv("OAUTH_ISSUER", OAUTH.ISSUER)
+    monkeypatch.setenv("OAUTH_SUBJECT", OAUTH.SUBJECT)
     monkeypatch.delenv(MICRONUTRIENTS_SETTING, raising=False)
     if value is not None:
         monkeypatch.setenv(MICRONUTRIENTS_SETTING, value)
-    add_token(ssm, "claude", "GOOD")
+    monkeypatch.setattr("omni_pilot_cloud.server.login.fetch_jwks", lambda _url: OAUTH.jwks())
     handler = keep_running(runpy.run_module("omni_pilot_cloud.server.handler")["handler"])
     assert ("get_micronutrients" in tools_of(handler)) is switched_on
 
@@ -730,12 +808,12 @@ def test_the_switch_comes_from_the_environment(monkeypatch, store, ssm, keep_run
 def test_the_entry_starts_from_the_environment(monkeypatch, store, keep_running):
     monkeypatch.setenv("BUCKET", "omni-pilot-data")
     monkeypatch.setenv("MCP_HOSTNAME", HOST)
+    monkeypatch.setenv("OAUTH_ISSUER", OAUTH.ISSUER)
+    monkeypatch.setenv("OAUTH_SUBJECT", OAUTH.SUBJECT)
     clients = Mock(wraps=boto3.client)
     monkeypatch.setattr(boto3, "client", clients)
     handler = runpy.run_module("omni_pilot_cloud.server.handler")["handler"]
     assert send(keep_running(handler), token=None)["statusCode"] == 401
     limits = {made.args[0]: made.kwargs["config"] for made in clients.call_args_list}
-    assert {name: (limit.connect_timeout, limit.read_timeout) for name, limit in limits.items()} == {
-        "s3": (2, 5), "ssm": (2, 3),
-    }
-    assert [limit.retries["total_max_attempts"] for limit in limits.values()] == [2, 2]
+    assert {name: (limit.connect_timeout, limit.read_timeout) for name, limit in limits.items()} == {"s3": (2, 5)}
+    assert [limit.retries["total_max_attempts"] for limit in limits.values()] == [2]

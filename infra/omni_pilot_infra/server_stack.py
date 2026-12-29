@@ -12,7 +12,7 @@ from aws_cdk import aws_route53_targets as targets
 from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
-from omni_pilot_cloud import ARCHIVE_PREFIX, INDEX_KEY, MICRONUTRIENTS_SETTING, SERVER_FUNCTION_NAME, TOKEN_PATH
+from omni_pilot_cloud import ARCHIVE_PREFIX, INDEX_KEY, MICRONUTRIENTS_SETTING, SERVER_FUNCTION_NAME
 
 READABLE = (INDEX_KEY.split("/")[0] + "/*", ARCHIVE_PREFIX + "*")  # index/*, archive/workouts/*
 
@@ -42,6 +42,8 @@ class OmniPilotServerStack(Stack):
         hostname: str,
         parent_domain: str,
         hosted_zone_id: str,
+        oauth_issuer: str,
+        oauth_subject: str,
         micronutrients_switched_on: bool,
         **kwargs,
     ) -> None:
@@ -69,6 +71,8 @@ class OmniPilotServerStack(Stack):
             environment={
                 "BUCKET": bucket_name,
                 "MCP_HOSTNAME": hostname,
+                "OAUTH_ISSUER": oauth_issuer,
+                "OAUTH_SUBJECT": oauth_subject,
                 MICRONUTRIENTS_SETTING: "on" if micronutrients_switched_on else "off",
             },
             log_group=log_group,
@@ -79,12 +83,6 @@ class OmniPilotServerStack(Stack):
         # function's own log.
         function.add_to_role_policy(
             iam.PolicyStatement(actions=["s3:GetObject"], resources=[bucket.arn_for_objects(name) for name in READABLE])
-        )
-        function.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["ssm:GetParametersByPath"],
-                resources=[self.format_arn(service="ssm", resource="parameter", resource_name=TOKEN_PATH.lstrip("/"))],
-            )
         )
 
         zone = route53.HostedZone.from_hosted_zone_attributes(
@@ -100,11 +98,14 @@ class OmniPilotServerStack(Stack):
         api = apigw.HttpApi(
             self, "Api", api_name=SERVER_FUNCTION_NAME, create_default_stage=False, disable_execute_api_endpoint=True
         )
-        api.add_routes(
-            path="/mcp",
-            methods=[apigw.HttpMethod.ANY],
-            integration=integrations.HttpLambdaIntegration("ServerIntegration", function),
-        )
+        integration = integrations.HttpLambdaIntegration("ServerIntegration", function)
+        api.add_routes(path="/mcp", methods=[apigw.HttpMethod.ANY], integration=integration)
+        for metadata_path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
+            api.add_routes(
+                path=metadata_path,
+                methods=[apigw.HttpMethod.GET, apigw.HttpMethod.OPTIONS],
+                integration=integration,
+            )
         stage = apigw.HttpStage(
             self,
             "Stage",

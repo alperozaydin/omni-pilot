@@ -612,6 +612,7 @@ cloud = [
     { name = "mcp" },
     { name = "moto", extra = ["s3", "ssm"] },
     { name = "openpyxl" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "pyyaml" },
     { name = "requests" },
     { name = "rich" },
@@ -639,6 +640,7 @@ ingest = [
 server = [
     { name = "mangum" },
     { name = "mcp" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "tzdata" },
 ]
 
@@ -658,6 +660,7 @@ cloud = [
     { name = "mcp", specifier = ">=2.4.0" },
     { name = "moto", extras = ["s3", "ssm"], specifier = ">=5.2.7" },
     { name = "openpyxl", specifier = ">=3.1.0" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "rich", specifier = ">=13.0.0" },
@@ -685,6 +688,7 @@ ingest = [
 server = [
     { name = "mangum", specifier = ">=0.22.0" },
     { name = "mcp", specifier = ">=2.4.0" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10.0" },
     { name = "tzdata", specifier = ">=2026.1" },
 ]
 
