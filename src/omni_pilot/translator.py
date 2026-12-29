@@ -84,6 +84,10 @@ Input foods:
 """
 
 
+class UnusableAnswer(Exception):
+    """Gemini answered, but not with a list of texts in the form we asked for."""
+
+
 class GeminiKeyRefused(requests.RequestException):
     """Gemini doesn't take the API key, so no other request would work either."""
 
@@ -101,7 +105,7 @@ class GeminiRun:
     wait=wait_exponential(multiplier=1, min=2, max=5),
     # A server that can't be reached now won't be two seconds later either, and a refused key stays refused.
     retry=(
-        retry_if_exception_type((requests.RequestException, json.JSONDecodeError, KeyError, IndexError))
+        retry_if_exception_type((requests.RequestException, UnusableAnswer))
         & retry_if_not_exception_type((requests.ConnectionError, GeminiKeyRefused))
     ),
     reraise=True,
@@ -111,7 +115,8 @@ def translate_new_foods(
 ) -> list[str]:
     """Translate and clean food log queries for USDA FoodData Central search using Gemini REST API.
 
-    Notes in `run` what the answer says about the key. Raises GeminiKeyRefused when Gemini refuses it.
+    Notes in `run` what the answer says about the key. Raises GeminiKeyRefused when Gemini refuses it, and
+    UnusableAnswer when the texts can't be read from its answer. Any other error but a failed request is a bug.
     """
     run = run or GeminiRun()
     prompt = GEMINI_PROMPT_TEMPLATE.format(foods_json=json.dumps(foods_list))
@@ -138,8 +143,10 @@ def translate_new_foods(
         run.key_accepted = True
     resp.raise_for_status()
     data = resp.json()
-    raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(raw_text)
+    try:
+        return json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise UnusableAnswer(type(e).__name__) from e  # only the kind, because this is logged
 
 
 def _refuses_key(resp: requests.Response) -> bool:
@@ -226,15 +233,14 @@ def _translated_groups(
         group = groups.popleft()
         try:
             answers = translate_new_foods(group, api_key, model=model, run=run)
-        # First, because requests' JSONDecodeError and a key that can't be encoded are ValueErrors too
         except (requests.RequestException, UnicodeError) as e:
             # Only these two quote the key; the others name the URL or the status
             quotes_key = isinstance(e, (requests.exceptions.InvalidHeader, UnicodeError))
             logger.warning("Gemini request failed: %s. No more foods are translated in this run.",
                            type(e).__name__ if quotes_key else e)
             return
-        except (ValueError, KeyError, IndexError, TypeError) as e:
-            problem = type(e).__name__
+        except UnusableAnswer as e:
+            problem = str(e)
         else:
             usable = isinstance(answers, list) and len(answers) == len(group)
             problem = None if usable else "no list of as many translations"
