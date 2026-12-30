@@ -16,8 +16,11 @@ MICRONUTRIENTS_SETTING = "MICRONUTRIENTS"
 GEMINI_MODEL_SETTING = "GEMINI_MODEL"  # environment variable of the ingest function: which model translates new foods
 
 EXPORT_INBOX_PREFIX = "macrofactor/"
-INBOX_PREFIXES = ("workouts/", "manual/", EXPORT_INBOX_PREFIX)  # the Upload Inbox
+DELETED_INBOX_PREFIX = "deleted/"  # Deletion Notices: which workouts were deleted in Apple Health
+# The Upload Inbox. The notices come last, so the Ingest Check processes a missed one after the uploads.
+INBOX_PREFIXES = ("workouts/", "manual/", EXPORT_INBOX_PREFIX, DELETED_INBOX_PREFIX)
 ARCHIVE_PREFIX = "archive/workouts/"
+DELETED_PREFIX = "archive/deleted/"  # each notice again, as the permanent marker that its workout stays deleted
 EXPORTS_PREFIX = "exports/"  # MacroFactor exports: the app writes and reads them here too
 ALIASES_KEY = "exercise_aliases.yaml"  # old names of exercises, written and uploaded by the user
 SUPPLEMENTS_KEY = "supplements.yaml"  # daily supplements, edited by the user with `make edit-config`

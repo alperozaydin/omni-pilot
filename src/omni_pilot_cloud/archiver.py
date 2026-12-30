@@ -8,6 +8,7 @@ from typing import Literal
 from urllib.parse import quote
 
 from omni_pilot_cloud import ARCHIVE_PREFIX, EXPORT_INBOX_PREFIX, UNREADABLE_PREFIX
+from omni_pilot_cloud.deletions import is_deleted
 from omni_pilot_cloud.errors import IngestError, UnreadableFile, WriteConflict
 from omni_pilot_cloud.export_file import read_export_file
 from omni_pilot_cloud.store import Store
@@ -22,14 +23,15 @@ _LONG_AGO = datetime.min.replace(tzinfo=UTC)
 
 @dataclass(frozen=True)
 class Archived:
-    outcome: Literal["archived", "not_newer", "already_archived", "unreadable"]
+    outcome: Literal["archived", "not_newer", "already_archived", "unreadable", "deleted"]
     content: str  # the start of the file's SHA-256, to name it in the log
     workout_id: str | None
     export_key: str | None = None
 
 
 def archive_upload(store: Store, key: str, version_id: str | None = None) -> Archived:
-    """Copy one uploaded file to the Raw Archive, unless the same or a newer copy is there."""
+    """Copy one uploaded file to the Raw Archive, unless the same or a newer copy is there or the workout was deleted
+    in Apple Health."""
     uploaded = store.get(key, version_id)
     if uploaded is None:
         raise IngestError("the uploaded file no longer exists")
@@ -61,6 +63,8 @@ def _archive(store: Store, body: bytes, is_export: bool) -> Archived:
         identity = read_identity(body)
     except UnreadableFile:
         return Archived("unreadable", digest[:8], None)
+    if is_deleted(store, identity.workout_id):
+        return Archived("deleted", digest[:8], identity.workout_id)
 
     archive_key = f"{ARCHIVE_PREFIX}{identity.workout_id}.json"
     metadata = {_EXPORTED_AT: identity.exported_at.isoformat()}

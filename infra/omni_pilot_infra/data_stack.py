@@ -37,6 +37,7 @@ class OmniPilotDataStack(Stack):
                 # The Upload Inbox: everything in it is in archive/ within minutes.
                 s3.LifecycleRule(prefix="workouts/", expiration=Duration.days(30)),
                 s3.LifecycleRule(prefix="manual/", expiration=Duration.days(30)),
+                s3.LifecycleRule(prefix="deleted/", expiration=Duration.days(30)),
                 # The index is rewritten for every file and can be built again. S3 uses the shorter of two rules.
                 s3.LifecycleRule(prefix="index/", noncurrent_version_expiration=Duration.days(3)),
             ],

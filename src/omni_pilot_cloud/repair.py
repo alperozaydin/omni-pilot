@@ -11,6 +11,8 @@ from datetime import date, datetime, timedelta
 
 from omni_pilot_cloud import (
     ARCHIVE_PREFIX,
+    DELETED_INBOX_PREFIX,
+    DELETED_PREFIX,
     EXPORT_INBOX_PREFIX,
     EXPORTS_PREFIX,
     IN_PLACE,
@@ -70,14 +72,16 @@ def repair(store: Store, today: date) -> Repaired:
 
 
 def _archive_uploads(store: Store, today: date) -> list[FailedFile]:
-    """Run the Archiver for every upload, also overwritten and deleted ones, whose content isn't archived yet."""
+    """Run the Archiver for every upload, also overwritten and deleted ones, whose content isn't archived yet, and
+    then every Deletion Notice whose workout isn't erased yet."""
     known = {file.etag for prefix in (ARCHIVE_PREFIX, EXPORTS_PREFIX, UNREADABLE_PREFIX)
              for file in store.list_files(prefix)}
+    erased = _erased_by(store)
     failed = []
     for prefix in INBOX_PREFIXES:
         for upload in store.list_versions(prefix):
             age = today - today_in_berlin(upload.uploaded_at)
-            if is_no_file(upload.key) or upload.etag in known or age.days > INBOX_DAYS:
+            if is_no_file(upload.key) or upload.etag in known or upload.key in erased or age.days > INBOX_DAYS:
                 continue
             run = run_file(store, upload.key, upload.version_id)
             if run.failed:
@@ -86,6 +90,14 @@ def _archive_uploads(store: Store, today: date) -> list[FailedFile]:
             else:
                 known.add(upload.etag)
     return failed
+
+
+def _erased_by(store: Store) -> set[str]:
+    """The keys of the Deletion Notices with nothing left to do in the archive. One whose archived file is still there
+    was interrupted. Rows left in the index are found like those of any file that is gone."""
+    archived = set(store.list_keys(ARCHIVE_PREFIX))
+    names = [marker.removeprefix(DELETED_PREFIX) for marker in store.list_keys(DELETED_PREFIX)]
+    return {DELETED_INBOX_PREFIX + name for name in names if ARCHIVE_PREFIX + name not in archived}
 
 
 def _gone_on(upload: StoredVersion) -> date | None:

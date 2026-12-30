@@ -93,10 +93,10 @@ def test_new_files_start_the_function(template):
     assert notifications["BucketName"] == BUCKET_NAME
     assert notifications["Managed"] is False  # other notifications of the bucket stay
     triggers = notifications["NotificationConfiguration"]["LambdaFunctionConfigurations"]
-    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 10
+    assert [trigger["Events"] for trigger in triggers] == [["s3:ObjectCreated:*"]] * 11
     rules = [trigger["Filter"]["Key"]["FilterRules"] for trigger in triggers]
     assert rules == [[{"Name": "prefix", "Value": prefix}] for prefix in (
-        "workouts/", "manual/", "macrofactor/", "archive/workouts/", "exports/", "exercise_aliases.yaml",
+        "workouts/", "manual/", "macrofactor/", "deleted/", "archive/workouts/", "exports/", "exercise_aliases.yaml",
         "supplements.yaml", "reference_ranges.yaml", "food_mappings.yaml", "custom_foods.yaml")]
 
 
@@ -113,11 +113,13 @@ def test_role_reads_and_writes_only_what_it_needs(template):
         **dict.fromkeys(["s3:ListBucket", "s3:ListBucketVersions"], [BUCKET_ARN]),
         **dict.fromkeys(["sns:Publish", "sns:GetTopicAttributes"], [{"Ref": only(template, "AWS::SNS::Topic")[0]}]),
         **dict.fromkeys(["s3:GetObject", "s3:GetObjectVersion"], [objects(name) for name in (
-            "workouts/*", "manual/*", "macrofactor/*", "archive/*", "exports/*", "index/*", "exercise_aliases.yaml",
-            "supplements.yaml", "reference_ranges.yaml", "custom_foods.yaml", "food_mappings.yaml", "food_db.json",
+            "workouts/*", "manual/*", "macrofactor/*", "deleted/*", "archive/*", "exports/*", "index/*",
+            "exercise_aliases.yaml", "supplements.yaml", "reference_ranges.yaml",
+            "custom_foods.yaml", "food_mappings.yaml", "food_db.json",
         )]),
         "s3:PutObject": [objects(name) for name in (
             "archive/*", "exports/*", "index/*", "food_db.json", "food_mappings.yaml")],
+        "s3:DeleteObject": [objects("archive/workouts/*")],
         "ssm:GetParameters": [
             {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, f":ssm:eu-central-1:123456789012:parameter{name}"]]}
             for name in (USDA_KEY_PARAMETER, GEMINI_KEY_PARAMETER)
@@ -125,15 +127,16 @@ def test_role_reads_and_writes_only_what_it_needs(template):
     }
 
 
-def test_nothing_may_delete(template):
+def test_only_archived_workouts_may_be_deleted(template):
+    """And no old version of them, which is what a mistake is undone from."""
     actions = [
-        action
+        (action, as_list(statement["Resource"]))
         for policy in resources(template, "AWS::IAM::Policy").values()
         for statement in policy["PolicyDocument"]["Statement"]
         for action in as_list(statement["Action"])
     ]
-    assert actions
-    assert not [action for action in actions if "Delete" in action or action in ("*", "s3:*")]
+    assert [(action, on) for action, on in actions if "Delete" in action or "*" in action] == [
+        ("s3:DeleteObject", [objects("archive/workouts/*")])]
 
 
 def test_emails(template):

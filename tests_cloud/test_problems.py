@@ -177,7 +177,7 @@ def test_the_text_about_sessions_without_a_workout(tmp_path):
     assert problem == Problem(
         "no_workout_for:2026-02-27", "no_workout_for", False,
         "The Strength Session on Fri 27 Feb 2026 has no Watch Workout.",
-        "Export that day's workout from My Workouts by hand.",
+        "Nothing, if you deleted that workout yourself. Otherwise export it from My Workouts by hand.",
         "the Strength Session on Fri 27 Feb 2026 has no Watch Workout, so it doesn't count here",
         (Affected("recordings", "2026-02-27", "2026-02-27"),))
     another = strength_set(ago(2), workout="Test Program (Upper)", duration=1000)
@@ -271,6 +271,18 @@ def test_an_upload_that_is_not_archived(tmp_path):
     assert problem.advice == ASK
     assert problem.affects == (
         Affected("nutrition", ago(12), "2026-02-20"), Affected("strength", ago(12), "2026-02-20"))
+
+
+def test_a_deletion_notice_that_fails(tmp_path):
+    """The workout may be from any day, and it is still there, not missing."""
+    failed = FailedFile("deleted/SECRET.json", "ClientError SlowDown", UPLOADED, "v1", date(2026, 4, 21))
+    [problem] = found(tmp_path, repaired=replace(FINE, not_archived=[failed]), kind="not_archived")
+    assert problem == Problem(
+        f"not_archived:{hashed('deleted/SECRET.json')}:v1", "not_archived", True,
+        "A deletion notice uploaded on Fri 20 Feb 2026 can't be carried out: ClientError SlowDown.",
+        f"{ASK}\nS3 deletes its last copy on Tue 21 Apr 2026.",
+        "a deletion notice uploaded on Fri 20 Feb 2026 couldn't be carried out, so a workout that was deleted in "
+        "Apple Health may still be here", (Affected("workouts"), Affected("strength")))
 
 
 def test_a_file_that_is_not_indexed(tmp_path):

@@ -34,6 +34,7 @@ def test_lifecycle_rules(template):
     rules = bucket["Properties"]["LifecycleConfiguration"]["Rules"]
     assert sorted(rules, key=lambda rule: rule.get("Prefix", "")) == [
         {"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 30}, "ExpiredObjectDeleteMarker": True},
+        {"Status": "Enabled", "Prefix": "deleted/", "ExpirationInDays": 30},
         {"Status": "Enabled", "Prefix": "index/", "NoncurrentVersionExpiration": {"NoncurrentDays": 3}},
         {"Status": "Enabled", "Prefix": "manual/", "ExpirationInDays": 30},
         {"Status": "Enabled", "Prefix": "workouts/", "ExpirationInDays": 30},
@@ -86,7 +87,7 @@ def test_app_user_can_only_list_and_use_its_own_files(template):
 
 def test_phone_user_can_only_upload_and_delete_its_workouts(template):
     assert _rights(template, "omni-pilot-phone") == {
-        "s3:PutObject": _objects(template, "workouts/*", "manual/*", "macrofactor/*"),
+        "s3:PutObject": _objects(template, "workouts/*", "manual/*", "macrofactor/*", "deleted/*"),
         "s3:DeleteObject": _objects(template, "workouts/*"),
     }
 
